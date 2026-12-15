@@ -42,7 +42,8 @@ export function learnedQuestions(messages:any[],{exclude=new Set<string>(),limit
   .sort((a,b)=>b.count-a.count).slice(0,limit);
 }
 
-const converted=(conversation:any)=>!!(conversation?.booking_link_clicked_at||conversation?.lead_id||(Array.isArray(conversation?.callback_request_ids)&&conversation.callback_request_ids.length)||conversation?.bd_state==='requested');
+// Build six: a click on a link in a next-step message counts as a positive outcome too.
+const converted=(conversation:any)=>!!(conversation?.booking_link_clicked_at||conversation?.next_step_link_clicked_at||conversation?.lead_id||(Array.isArray(conversation?.callback_request_ids)&&conversation.callback_request_ids.length)||conversation?.bd_state==='requested');
 
 // For each question the assistant asked: how often it was asked, answered, and part of a conversation with an outcome.
 export function questionPerformance(conversations:any[]){

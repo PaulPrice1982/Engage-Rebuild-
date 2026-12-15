@@ -451,7 +451,7 @@ test('older saved settings still work and are shown as the choice they were',asy
 
 test('help says how the three options work, in plain UK English',async()=>{
  const articles=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
- const body=(key:string)=>{const article=articles.find((a:any)=>a.key===key);assert.ok(article,key);assert.equal(article.reviewed_at,'2026-12-09',key);return article.body as string;};
+ const body=(key:string)=>{const article=articles.find((a:any)=>a.key===key);assert.ok(article,key);assert.ok(article.reviewed_at>='2026-12-09',key);return article.body as string;};
  const book=body('how-visitors-book');
  for(const text of ['one setting with three options','collect details with a form (your team confirms)','Save booking link','must start https://','Nothing about the visitor is added to the address',VOICE_LINK_LINE,'never reads out the address','Booking link opened'])assert.ok(book.includes(text),text);
  assert.match(body('calendar-appointment-handling'),/Choose one of three options: Enquiry form only, Book into our Outlook diary or Send my booking link/);

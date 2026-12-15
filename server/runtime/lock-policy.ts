@@ -59,7 +59,7 @@ export const SCOPED:Record<string,string>={
  importConversationTranscript:'transcript-import',manageKnowledgeSource:'knowledge-source',deleteKnowledgeSource:'knowledge-source',
  ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
  transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
- manageProactiveMessages:'proactive',
+ manageProactiveMessages:'proactive',manageNextStepMessages:'next-step-messages',
  manageTeamCalendars:'team-calendars',manageContent:'content',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).

@@ -70,8 +70,10 @@ export function questionConcept(sentence:string,questions:any[]=[]){
 
 // The plan for this turn. ops change the conversation record when the turn is saved; factOps are the visitor's own
 // answers (kept even if a newer message replaces the reply), turnOps are route and question records (not kept then).
-export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
- text:string,channel?:'text'|'voice',proactive?:any}){
+// pace (build six, Helpful first only): {questionAllowed, offerAllowed, nextStep} from shared/pace.ts and the next-step
+// message chosen for this turn. Without it (Book actively) the plan is exactly as before.
+export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null,pace=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
+ text:string,channel?:'text'|'voice',proactive?:any,pace?:{questionAllowed?:boolean,offerAllowed?:boolean,nextStep?:boolean}|null}){
  const questions=Array.isArray(engagement?.questions)?engagement.questions:[];
  const factOps:any[]=[],turnOps:any[]=[];let working=readState({conversation_state:state});
  const fact=(op:any)=>{working=op(working);factOps.push(op);},turn=(op:any)=>{working=op(working);turnOps.push(op);};
@@ -127,6 +129,10 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   if(next)askNext=[conceptFor(next)];
  }
  askNext=askNext.filter(concept=>!settled.has(concept));
+ // Build six: Helpful first holds qualifying questions until the visitor shows interest (pace.ts), and a turn that sends
+ // a next-step message asks nothing else.
+ const paced=!!pace&&(pace.questionAllowed===false||pace.nextStep===true);
+ if(paced)askNext=[];
  const declined=Object.entries<any>(working.facts||{}).filter(([,f])=>f?.status==='declined').map(([c])=>c);
  const settledList=[...settled];
  const lines:string[]=[];
@@ -141,8 +147,10 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  if(settledList.length)lines.push('- Already settled, never ask about these again: '+settledList.map(conceptLabel).join(', ')+'.');
  if(declined.length)lines.push('- The visitor declined to give: '+declined.map(c=>conceptLabel(c).toLowerCase()).join(', ')+'. Do not ask for it again and do not suggest anything that needs it.');
  if(pending&&!unanswerable)lines.push('- Your last question was: "'+pending.wording+'". If this message answers it, save the answer with record_details in the same response.');
+ if(pace?.nextStep)lines.push('- The business\'s own next-step message is shown straight after your reply this turn. Answer the visitor\'s question only: do not ask a question, do not offer a booking and do not repeat what that message covers.');
+ else if(pace&&pace.offerAllowed===false&&!onlyAnswers)lines.push('- Do not offer a booking, appointment or callback this turn unless the visitor asks for one.');
  return {repeat:null,pending,unanswerable,factOps,turnOps,guidance,askNext,settled:settledList,declined,
-  web:route&&node?{route,node}:null,
+  web:route&&node?{route,node}:null,paced,
   instructions:lines.length?'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):\n'+lines.join('\n'):''};
 }
 // v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.

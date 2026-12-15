@@ -4,6 +4,7 @@ import {ASSISTANT_LOCALE} from './tenant-preferences.mjs';
 import {capabilityEnabled} from './capabilities.ts';
 import {guidanceStage,permittedGuidance} from './guidance-retirement.ts';
 import {scriptForChannel,channelOf} from './form-details.ts';
+import {helpfulFirst,workspacePace} from './pace.ts';
 
 export const SECTORS = [
   {
@@ -106,6 +107,27 @@ export const SECTORS = [
 
 export const SECTOR_KEYS = SECTORS.map((sector) => sector.key);
 
+// Build six: Helpful first (shared/pace.ts). A workspace still holding its sector's template script
+// unedited is given this wording of it: the steps that moved towards a booking now wait until the visitor is ready or
+// asks. Book actively, and any script the business has written or edited itself, is used exactly as before.
+const HELPFUL_FIRST_STEPS: [string, string][] = [
+  ['4. Move towards a consultation and ask for a preferred day or time.', '4. When the visitor is ready, or asks, offer a consultation and ask for a preferred day or time.'],
+  ['3. For a bride choosing a dress, learn what matters', '3. For a bride choosing a dress who is happy to talk it through, learn what matters'],
+  ['and offer the earliest appointment or a callback.', 'and mention the earliest appointment or a callback if they would like one.'],
+  ['6. Offer the right appointment:', '6. When the visitor is ready, or asks, offer the right appointment:'],
+  ['4. Offer a discovery call.', '4. When the visitor is ready, or asks, offer a discovery call.'],
+];
+export function helpfulFirstScript(script: string) {
+  return HELPFUL_FIRST_STEPS.reduce((text, [from, to]) => text.split(from).join(to), String(script || ''));
+}
+// The script given to the assistant for this workspace and pace.
+export function pacedScript(workspace) {
+  const script = String(workspace?.sector_script || '');
+  const template = sectorTemplate(workspace?.sector);
+  if (!template || script.trim() !== template.script.trim() || !helpfulFirst({ goal: 'qualify_and_book', ...(workspace?.assistant_behaviour || {}), pace: workspacePace(workspace) })) return script;
+  return helpfulFirstScript(script);
+}
+
 // Sector scripts as worded before v0.7 (spec v3.2 D3). A workspace still holding one of these unedited is treated as
 // holding the template, so a sector change still refreshes it.
 export const PREVIOUS_SECTOR_SCRIPTS: Record<string, string[]> = {
@@ -150,8 +172,11 @@ const clean = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().sl
 
 // Reviewed moves distilled from the synthetic 100 Conversations Between Friends collection.
 // Only the behaviour is shared. No dialogue, identities or example facts belong in the prompt.
+const UNSURE_VISITOR = 'An unsure visitor: give a useful starting point, then ask which practical preference would narrow their options.';
+// Build six: the same move under Helpful first, without the push for a narrowing question.
+const UNSURE_VISITOR_HELPFUL = 'An unsure visitor: give a useful starting point, and ask about a practical preference only if it helps them choose.';
 const CONVERSATION_PATTERNS = [
-  'An unsure visitor: give a useful starting point, then ask which practical preference would narrow their options.',
+  UNSURE_VISITOR,
   'A short reply: treat it as an answer to your last question, connect it to their earlier goal, and build on it.',
   'A correction or changed mind: accept it briefly, keep the details that still apply, and continue from the revised request.',
   'A budget, time or access constraint: acknowledge it plainly and use it to narrow the next step. Ask only about a trade-off that matters.',
@@ -187,10 +212,11 @@ export function profileGuidance(workspace, guidance = [], { channel = 'text' } =
   if (clean(workspace?.agent_instructions, 4000)) lines.push('Client instructions: ' + clean(workspace.agent_instructions, 4000));
   if (client.length) lines.push('Approved client improvements (highest precedence): ' + client.join(' '));
   if (shared.length) lines.push('Shared sector guidance (use only where it does not conflict with the client instructions above): ' + shared.join(' '));
-  if (clean(workspace?.sector_script, 4000)) lines.push('Business script to follow where it fits the question: ' + clean(scriptForChannel(workspace.sector_script, channel), 4400));
+  if (clean(workspace?.sector_script, 4000)) lines.push('Business script to follow where it fits the question: ' + clean(scriptForChannel(pacedScript(workspace), channel), 4400));
   if (channelOf(channel) === 'text') lines.push('Contact details: in a typed chat the on-screen form collects the visitor name, email and phone. Never ask for them in the chat.');
   if (capabilityEnabled('conversation_examples')) {
-    lines.push('Conversation examples teach these moves. Apply the one that fits the current turn and the workspace instructions. Use natural, concise language and keep one useful next question at most.\n' + CONVERSATION_PATTERNS);
+    const patterns = helpfulFirst({ goal: 'qualify_and_book', ...(workspace?.assistant_behaviour || {}), pace: workspacePace(workspace) }) ? CONVERSATION_PATTERNS.replace(UNSURE_VISITOR, UNSURE_VISITOR_HELPFUL) : CONVERSATION_PATTERNS;
+    lines.push('Conversation examples teach these moves. Apply the one that fits the current turn and the workspace instructions. Use natural, concise language and keep one useful next question at most.\n' + patterns);
   }
   if (!lines.length) return '';
   return 'ASSISTANT PROFILE (shapes wording, follow-up questions and tone only):\n' + lines.join('\n') +

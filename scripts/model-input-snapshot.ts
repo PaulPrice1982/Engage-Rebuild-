@@ -11,6 +11,11 @@
 //   node --import tsx scripts/model-input-snapshot.ts --base <ref>    run this corpus on <ref> too and compare the two
 //   node --import tsx scripts/model-input-snapshot.ts --write         rewrite the committed baseline (base commit only)
 //   node --import tsx scripts/model-input-snapshot.ts --out <file>    write this run's snapshot to <file>
+//   ... --pace book_actively                                           run with both workspaces on Book actively and compare
+//                                                                      with evaluation/model-input-baseline-book-actively.json
+//   ... --pace helpful_first                                           run with both workspaces on Helpful first (a new
+//                                                                      workspace's default) and compare with
+//                                                                      evaluation/model-input-baseline-helpful-first.json
 // Exit code 0 means identical model input; 1 means a difference (printed per request); 2 means the harness failed.
 //
 // Deterministic: a fixed clock (Date is frozen at FIXED_NOW), a seeded Math.random, scripted provider replies, a fixed
@@ -26,7 +31,16 @@ import {registerHooks,syncBuiltinESMExports,createRequire} from 'node:module';
 import {EventEmitter} from 'node:events';
 
 const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-export const BASELINE=join(ROOT,'evaluation','model-input-baseline.json');
+// Build six: --pace book_actively runs the corpus with both workspaces set to Book actively. Its baseline is the model input
+// from before build six (release 2026.12.11v0.1, commit 3e6eab9), kept unchanged: Book actively must give exactly the
+// model input the assistant had then. The plain run (no --pace) has workspaces with no pace saved, as every workspace
+// that existed before build six, and must match evaluation/model-input-baseline.json from before build six unchanged.
+// --pace helpful_first is the pace a workspace created from build six on starts with; its baseline records the
+// intended differences (docs/BUILD6-BASELINE-CHANGES.md).
+const PACE_ARG=(()=>{const a=process.argv.slice(2);const i=a.indexOf('--pace');return i>=0?a[i+1]:'';})();
+export const BOOK_ACTIVELY_BASELINE=join(ROOT,'evaluation','model-input-baseline-book-actively.json');
+export const HELPFUL_FIRST_BASELINE=join(ROOT,'evaluation','model-input-baseline-helpful-first.json');
+export const BASELINE=PACE_ARG==='book_actively'?BOOK_ACTIVELY_BASELINE:PACE_ARG==='helpful_first'?HELPFUL_FIRST_BASELINE:join(ROOT,'evaluation','model-input-baseline.json');
 export const FIXED_NOW=Date.parse('2026-06-10T08:00:00.000Z');// a Wednesday, 09:00 in London
 const ORIGIN='https://snapshot.example.invalid';
 const args=process.argv.slice(2);
@@ -210,6 +224,9 @@ async function run(){
  await store.entity('KnowledgeSource').create({workspace_id:garden.id,title:'Rooms and prices',approved:true,status:'ready',type:'text',
   content:'Synthetic Garden Rooms designs and installs insulated garden offices across Surrey, including Guildford and Woking. The small garden office (2.5 by 3 metres) starts from £12,900 including VAT. A 3 by 4 metre garden room starts from £18,500 including VAT, excluding groundworks on sloping gardens. Most rooms under 2.5 metres high do not need planning permission; listed buildings always need consent.'});
  const keys:any={bridal:bridal.embed_key,garden:garden.embed_key};
+ if(PACE_ARG==='book_actively'||PACE_ARG==='helpful_first'){const {readAssistantBehaviour}=await import('../server/shared/assistant-behaviour.mjs');
+  const service={entities:new Proxy({},{get:(_:any,name:string)=>store.entity(name)})};
+  for(const id of [bridal.id,garden.id]){const row=await store.entity('Workspace').get(id);await store.entity('Workspace').update(id,{assistant_behaviour:{...await readAssistantBehaviour(service,row),pace:PACE_ARG}});}}
  const workspaces:any={bridal:await store.entity('Workspace').get(bridal.id),garden:await store.entity('Workspace').get(garden.id)};
 
  const results:any[]=[];
@@ -293,7 +310,7 @@ function runOn(ref:string){
   if(add.status!==0)throw new Error('git worktree add failed: '+add.stderr);
   mkdirSync(join(tree,'scripts'),{recursive:true});copyFileSync(fileURLToPath(import.meta.url),join(tree,'scripts','model-input-snapshot.ts'));
   if(!existsSync(join(tree,'node_modules')))symlinkSync(join(ROOT,'node_modules'),join(tree,'node_modules'),'dir');
-  const ran=spawnSync(process.execPath,['--import','tsx','scripts/model-input-snapshot.ts','--out',out],{cwd:tree,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:300_000});
+  const ran=spawnSync(process.execPath,['--import','tsx','scripts/model-input-snapshot.ts','--out',out,...(PACE_ARG?['--pace',PACE_ARG]:[])],{cwd:tree,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:300_000});
   if(!existsSync(out))throw new Error('the snapshot did not run on '+ref+': '+(ran.stderr||'').slice(-2000));
   return JSON.parse(readFileSync(out,'utf8'));
  }finally{spawnSync('git',['worktree','remove','--force',tree],{cwd:ROOT});rmSync(dir,{recursive:true,force:true});}
@@ -310,7 +327,7 @@ if(main){
   const ref=option('--base');
   const base=ref?runOn(ref):JSON.parse(readFileSync(BASELINE,'utf8'));
   const result=compare(base,head);
-  console.log((ref?'Base '+ref+' vs this checkout\n':'Baseline evaluation/model-input-baseline.json vs this checkout\n')+result.report);
+  console.log((ref?'Base '+ref+' vs this checkout\n':'Baseline evaluation/'+BASELINE.split(/[\\/]/).pop()+' vs this checkout\n')+result.report);
   process.exit(result.pass?0:1);
  }catch(error:any){console.error('Model-input snapshot failed: '+(error?.stack||error));process.exit(2);}
 }

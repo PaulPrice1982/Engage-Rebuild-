@@ -3,6 +3,7 @@ import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.
 import {validateElevenVoice} from '../../shared/elevenlabs.ts';
 import {renderAgentSpeech} from '../../shared/agent-speech.ts';
 import {withUsageContext} from '../../shared/usage.ts';
+import {spokenNextStep,withoutUrls} from '../../shared/next-step-messages.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req),body=await req.json().catch(()=>({}));
@@ -11,7 +12,9 @@ export default async function(req) {
   if(!await validVoiceSession(base44,auth.workspace,body.conversationId,body.sessionToken))return Response.json({error:'Start a new conversation to continue with voice.'},{status:403});
   const message=await base44.asServiceRole.entities.Message.get(String(body.messageId||'')).catch(()=>null);
   if(!message||message.workspace_id!==auth.workspace.id||message.conversation_id!==body.conversationId||message.role!=='agent')return Response.json({error:'That assistant reply is unavailable.'},{status:404});
-  const input=String(message.content||'');
+  // Build six: a next-step message is spoken as its short spoken version (never a web address); the full text and links
+  // stay on screen.
+  const input=message.next_step?withoutUrls(String(message.spoken_text||'')||spokenNextStep({message:String(message.content||'')})):String(message.content||'');
   if(!input||input.length>2500)return Response.json({error:'This reply is available as text only.'},{status:400});
   if(!await reserveVoiceUse(base44,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. The answer is available as text.'},{status:429});
   await validateElevenVoice(auth.workspace);

@@ -1,0 +1,120 @@
+{
+  "_comment": "Build six: the six next-step messages for The Dressing Rooms Bridal demo workspace, word for word as approved (line breaks, capitals, sign-offs and links kept). Seeded by server/shared/configure-demo-next-steps.ts into that workspace only.",
+  "messages": [
+    {
+      "id": "tdr-dress-enquiries",
+      "name": "Dress enquiries",
+      "triggers": [
+        "What wedding dress styles do you have?",
+        "Which designers do you stock?",
+        "What silhouettes do you have?",
+        "Do you have A-line dresses?",
+        "Do you have fitted or fishtail dresses?",
+        "What styles would suit me?",
+        "Do you have boho or lace dresses?",
+        "Which wedding dress designers do you carry?"
+      ],
+      "strict": false,
+      "timing": "after_repeats",
+      "repeats": 2,
+      "message": "We've loved chatting all things wedding dresses with you. If you're ready to have a little look at what's out there, why not explore our beautiful collection of over 600 wedding dresses? You can browse different styles, designers and find a little inspiration for your bridal era!\nYou can also download our FREE Wedding Dress Guide, packed with helpful advice to help you understand different dress styles, silhouettes and find out what you might love.\nExplore our dresses: https://www.thedressingroomsbridal.co.uk/dresses\nDownload your FREE guide: https://www.thedressingroomsbridal.co.uk/freeguide\n\nHappy dress dreaming! Love, Team TDR x",
+      "spoken": "We've loved chatting all things wedding dresses with you. You can explore our collection and download our free Wedding Dress Guide, and I've put both links on screen for you.",
+      "active_from": "",
+      "active_to": ""
+    },
+    {
+      "id": "tdr-newly-engaged",
+      "name": "Newly engaged",
+      "triggers": [
+        "We've just got engaged",
+        "I just got engaged",
+        "I'm newly engaged",
+        "Where do I start with wedding dress shopping?",
+        "I don't know where to begin",
+        "How do I start looking for a wedding dress?",
+        "When should I start dress shopping?"
+      ],
+      "strict": false,
+      "timing": "immediate",
+      "repeats": 2,
+      "message": "Firstly, HUGE congratulations on your engagement! How exciting! If you're just starting your wedding dress journey, we've got something lovely to help you get started. Our FREE Wedding Dress Guide is full of helpful hints, tips and advice to help you understand different dress styles, explore your options and feel a little more confident about finding the one. There's no rush, just lots of lovely inspiration to get you started.\nDownload your FREE guide here: https://www.thedressingroomsbridal.co.uk/freeguide\n\nHappy planning! Love, Team TDR x",
+      "spoken": "Huge congratulations on your engagement! Our free Wedding Dress Guide is a lovely place to start, and I've put the link on screen for you.",
+      "active_from": "",
+      "active_to": ""
+    },
+    {
+      "id": "tdr-alterations",
+      "name": "Alterations",
+      "triggers": [
+        "Do you do alterations?",
+        "How much do alterations cost?",
+        "How do fittings work?",
+        "Do you have a seamstress?",
+        "How many fittings will I need?",
+        "Can my dress be altered?"
+      ],
+      "strict": false,
+      "timing": "immediate",
+      "repeats": 2,
+      "message": "We know that alterations are an important part of making sure your wedding dress feels just right. At TDR, we have our own dedicated in-house alterations team who are here to help make sure your gown fits beautifully for your special day.\nIf you'd like to find out more about our alterations service, how the process works and information about costs, we've put together a helpful page with everything you need to know.\n\nFind out more about TDR alterations here: https://www.thedressingroomsbridal.co.uk/alterations\n\nLove, Team TDR x",
+      "spoken": "We have our own in-house alterations team, and I've put a link on screen with how it works and the costs.",
+      "active_from": "",
+      "active_to": ""
+    },
+    {
+      "id": "tdr-experience",
+      "name": "The TDR experience",
+      "triggers": [
+        "What happens at an appointment?",
+        "What should I expect at my appointment?",
+        "How long is an appointment?",
+        "How do I book an appointment?",
+        "What makes TDR different?",
+        "Is the appointment free?"
+      ],
+      "strict": false,
+      "timing": "immediate",
+      "repeats": 2,
+      "message": "We'd LOVE to welcome you to TDR! Your wedding dress appointment should be so much more than simply trying on dresses. Every TDR bride enjoys a complimentary 2-hour VIP appointment in one of our beautiful private suites, with your own dedicated stylist there to guide you every step of the way. It's relaxed, personal, full of happy moments and, of course, a little bit of TDR Magic. You can discover everything about the experience here: Find out about the TDR experience: https://www.thedressingroomsbridal.co.uk/the-experience\nAnd when you're ready, we'd love you to come and see us Book your FREE 2-hour VIP appointment here: https://www.thedressingroomsbridal.co.uk/book-appointment\n\nWe can't wait to meet you! Love, Team TDR x",
+      "spoken": "Every TDR bride enjoys a complimentary two-hour VIP appointment with her own stylist. I've put the details and the booking link on screen for you.",
+      "active_from": "",
+      "active_to": ""
+    },
+    {
+      "id": "tdr-three-next-steps",
+      "name": "Three next steps",
+      "triggers": [
+        "Thanks, that's all",
+        "Thank you, that's really helpful",
+        "That's everything, bye",
+        "No more questions"
+      ],
+      "strict": false,
+      "timing": "conversation_end",
+      "repeats": 2,
+      "message": "It's been lovely chatting with you! Whatever stage you're at in your wedding dress journey, we've got something to help you take your next step.\n\nJUST GETTING STARTED?\nNewly engaged or not quite sure where to begin? Download our FREE Wedding Dress Guide, full of inspiration, advice and everything you need to get started.\nhttps://www.thedressingroomsbridal.co.uk/freeguide\n\nREADY TO LOOK FOR DRESSES?\nTake a peek at our beautiful collection of over 600 wedding dresses from some of the most incredible designers. Your dream dress might be waiting!\nhttps://www.thedressingroomsbridal.co.uk/dresses\n\nREADY TO BOOK AN APPOINTMENT?\nWe'd LOVE to welcome you to TDR! Book your complimentary 2-hour VIP appointment and let your wedding dress adventure begin.\nhttps://www.thedressingroomsbridal.co.uk/book-appointment\n\nWhatever stage you're at, we're here to make your bridal experience an unforgettable one.\nLove, Team TDR x",
+      "spoken": "It's been lovely chatting with you. I've put three next steps on screen: our free guide, our dress collection and booking your VIP appointment.",
+      "active_from": "",
+      "active_to": ""
+    },
+    {
+      "id": "tdr-christmas-hours",
+      "name": "Christmas hours",
+      "triggers": [
+        "Are you open over Christmas?",
+        "What are your Christmas opening hours?",
+        "When do you reopen after Christmas?",
+        "Are you open on Boxing Day?",
+        "What are your festive opening times?",
+        "Can I visit between Christmas and New Year?"
+      ],
+      "strict": false,
+      "timing": "immediate",
+      "repeats": 2,
+      "message": "We're taking a little Christmas break to spend some special time with our loved ones, but don't worry, you can still browse all of our beautiful wedding dresses and book your appointment online while we're away.\nYou can find all our festive opening hours, reopening information and everything you need to know here:\nView our Christmas opening hours: https://www.thedressingroomsbridal.co.uk/festive-break\n\nWe can't wait to welcome you back and make lots more wedding dress magic in the New Year!",
+      "spoken": "We're taking a little Christmas break, but you can still browse our dresses and book online. I've put our festive opening hours on screen for you.",
+      "active_from": "2026-12-01",
+      "active_to": "2027-01-06"
+    }
+  ]
+}
