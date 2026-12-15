@@ -11,6 +11,16 @@
 // staff who are not on the workspace are refused: moving a customer's appointment is the business's decision, as with
 // how appointment requests are handled.
 //
+// The Move booking switch (build six, 15/12/2026): the business can switch moving bookings off for its workspace
+// ("Let your team move bookings", on Calendar under Moving bookings). It is on unless booking_move_enabled is false on
+// the workspace, so every workspace, existing or new, starts with it on. Only the business's own owner or admins change
+// it (setMoveSwitch); Detent staff see it but cannot change it, as with how appointment requests are handled. While it
+// is off, moveTimes and moveBooking refuse with 403 MOVE_SWITCHED_OFF before anything is read or changed, and a move is
+// checked again under the booking lock as it claims the new time, where the switch is also changed: a move that claimed
+// its time before the switch went off finishes (or is undone) as normal, and one that had not is refused untouched. The
+// switch never stops recovery: the booking maintenance sweep (settleInterruptedMoves) finishes or undoes an interrupted
+// move and sends its emails whatever the switch says, so no booking is ever left half-moved.
+//
 // Rules: only a reserved, future booking moves (status Scheduled, Contacted or Needs follow-up: a booking the team has
 // already spoken to, or flagged to check, still holds its time and can be moved); only to a time a visitor could book now
 // (working hours, notice, horizon, unavailable time, other bookings and, for a connected diary, its busy times), with
@@ -31,6 +41,7 @@ import {activeHolds} from './callback-service.ts';
 import {callbackSnapshot} from './callback-config.ts';
 import {peopleFor,teamCalendarsActive} from './team-calendars.ts';
 import {queueMoveNotice,moveNoticeRecipients} from './handover.ts';
+import {recordStaffAudit} from './staff-audit.ts';
 
 const DIARIES=['internal','outlook','google-calendar'];
 const KEY=/^[a-zA-Z0-9-]{16,80}$/;
@@ -54,6 +65,31 @@ const lower=(value:any)=>String(value||'').trim().toLowerCase();
 export function teamMember(workspace:any,user:any){
  const email=lower(user?.email);
  return !!email&&[workspace?.owner_email,...(workspace?.admin_emails||[])].some(value=>lower(value)===email);
+}
+
+// The Move booking switch. Absent (every workspace before build six) means on: only an explicit false switches it off.
+export const MOVE_SWITCHED_OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+export const MOVE_SWITCH_STAFF='This is the customer\'s choice. Detent staff can see it but not change it.';
+export const MOVE_SWITCH_TEAM_ONLY='Only the business\'s owner or an admin can switch moving bookings on or off.';
+export const moveSwitchOn=(workspace:any)=>workspace?.booking_move_enabled!==false;
+function requireMoveSwitch(workspace:any){if(!moveSwitchOn(workspace))fail(403,MOVE_SWITCHED_OFF);}
+// Switches moving bookings on or off for the workspace. The business's own owner or admins only: Detent staff are refused
+// (the customer's choice), as is a pilot share-link session that is not a customer admin. Changed under the booking
+// lock, where a move claims its new time, so a move either claimed its time before the switch went off or is refused.
+// Audited (booking_move.set). Saving the value it already has changes nothing and writes no audit event.
+export async function setMoveSwitch(service:any,workspace:any,user:any,on:any){
+ if(user?.role==='admin')fail(403,MOVE_SWITCH_STAFF);
+ if(!teamMember(workspace,user)||(user?.pilot_workspace_id&&user.pilot_role!=='customer_admin'))fail(403,MOVE_SWITCH_TEAM_ONLY);
+ if(typeof on!=='boolean')fail(400,'Choose whether your team can move bookings.');
+ return atomic(BOOKING_LOCK,async()=>{
+  const fresh=await entity('Workspace').get(workspace.id);
+  const before=moveSwitchOn(fresh);
+  if(before===on)return {enabled:on,changed:fresh?.booking_move_changed||null,unchanged:true};
+  const changed={at:new Date().toISOString(),by:String(user.email||user.id||'').slice(0,254)};
+  await entity('Workspace').update(workspace.id,{booking_move_enabled:on,booking_move_changed:changed});
+  await recordStaffAudit(service,{workspaceId:workspace.id,actor:changed.by,action:'booking_move.set',before:{enabled:before},after:{enabled:on},by:'customer_admin'});
+  return {enabled:on,changed};
+ });
 }
 
 // Why a booking cannot be moved, or '' when it can.
@@ -127,6 +163,7 @@ const labelOf=(workspace:any,row:any,start:any,zone=zoneOf(row))=>slotLabel(star
 
 // The free times on one day (in the booking's time zone) the booking can move to.
 export async function moveTimes(workspace:any,body:any){
+ requireMoveSwitch(workspace);
  const row=await settleInterruptedMove(workspace,await bookingFor(workspace,body.bookingId));
  const refusal=moveRefusal(row);if(refusal)fail(409,refusal);
  const rules=await rulesFor(workspace,row),zone=rules.timezone;
@@ -148,6 +185,7 @@ export async function moveTimes(workspace:any,body:any){
 //  3 finish   "moving" becomes settled under the lock, with the activity, lead and conversation records, exactly once;
 //  4 notices  the emails are claimed ("pending" to "sending") under the lock, then sent, at most once.
 export async function moveBooking(workspace:any,body:any,actor:string){
+ requireMoveSwitch(workspace);
  if(!KEY.test(String(body.idempotencyKey||'')))fail(400,'Refresh the page and try again.');
  const target=new Date(String(body.start||''));if(!Number.isFinite(target.getTime()))fail(400,'Choose a new time.');
  const start=target.toISOString(),key=String(body.idempotencyKey);
@@ -170,6 +208,8 @@ export async function moveBooking(workspace:any,body:any,actor:string){
   const fresh=await entity('CallbackRequest').get(row.id);
   if(fresh.move_state==='moving')fail(409,MOVE_IN_PROGRESS);
   if(fresh.move_key===key&&same(fresh.start,start))return {duplicate:fresh};
+  // The switch may have gone off since this request was checked: read it again here, where it is changed.
+  requireMoveSwitch(await entity('Workspace').get(workspace.id));
   const again=moveRefusal(fresh);if(again)fail(409,again);
   if(!same(fresh.start,row.start))fail(409,'This booking has just changed. Refresh and try again.');
   if(!freeOf(slot,[...await blockedTimes(workspace.id),...await holdsFor(fresh)]))fail(409,MOVE_TAKEN);

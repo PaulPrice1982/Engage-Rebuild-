@@ -52,6 +52,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'BookingHealthBanner',
  // 09/12 move a booking: Calendar, the lead and callback leads open the Move booking window; stubbed like every other child (checked below).
  'MoveBookingDialog',
+ // Build six: Calendar and the staff controls card render the Move booking switch (Moving bookings); stubbed like every other child (checked below).
+ 'BookingMoveSwitch',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -582,7 +584,9 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  const console=fs.readFileSync('src/components/WorkspaceConsole.jsx','utf8');
  // Changed for the Portal follow-up: staff mode is now adminMode or the staff flag Portal passes, so the source looked
  // for changed; the behaviour checked (staff mode reaches Leads and Calendar) is the same.
- check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode||staff}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');
+ // Changed for build six (Move booking switch): Calendar is also given onWorkspaceChange, so the source looked for
+ // changed; the test matched the whole tag rather than the staff prop it checks. The behaviour checked is the same.
+ check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');
  check(fs.readFileSync('src/pages/Portal.jsx','utf8').includes('<WorkspaceConsole key={ws.id} workspace={ws} staff={entry.staff===true}/>'),'Portal passes staff mode for Detent staff opening a customer workspace, so Move booking is hidden');}
 // 09/12 move a booking ("you can't move a booking from the lead"): a lead with a confirmed future booking shows it with
 // Move booking, which opens the move window for that booking; after the move the lead reloads and says what happened.
@@ -638,6 +642,28 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  const contactedCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request:contacted,history:[],messages:[],activity:[]}})}}});
  let cc=contactedCrm.render(cp);await flush();cc=contactedCrm.render(cp);
  check(nodes(cc).some(n=>n.type==='Button'&&words(n)==='Move booking'),'a Contacted callback lead still holding its time offers Move booking');}
+// Build six, the Move booking switch: while the business has switched moving bookings off, a lead and a callback lead
+// with a booking that could otherwise move offer no Move booking (not even a disabled one) and say why.
+{const OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+ const future=new Date(Date.now()+5*86400000).toISOString(),offWorkspace={...workspace,booking_move_enabled:false};
+ const detailData={lead:{id:'L1',name:'Amelia Rose',appointment_request:true,appointment_id:'R1',callback_state:'confirmed'},answers:[],messages:[],activity:[],booking:{id:'R1',start:future,end:future,timezone:'Europe/London',status:'Scheduled',reservation:'reserved',provider:'internal',kind:'appointment',name:'Amelia Rose',movedFrom:''}};
+ const leadGlobals={...components,ArrowLeft:'ArrowLeft',BadgeCheck:'BadgeCheck',StickyNote:'StickyNote',LeadAnswers:'LeadAnswers',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',HandoverPanel:'HandoverPanel',useToast:()=>({toast(){}}),base44:{functions:{invoke:async()=>({data:structuredClone(detailData)})}}};
+ const moveShown=tree=>nodes(tree).some(n=>n.type==='Button'&&/Move booking/.test(words(n)));
+ const offLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);const op={workspace:offWorkspace,leadId:'L1',onClose(){}};let ol=offLead.render(op);await flush();ol=offLead.render(op);
+ check(!moveShown(ol)&&words(ol).includes(OFF),'switched off: a lead with a movable booking offers no Move booking and says why');
+ const onLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);const np={workspace:{...workspace,booking_move_enabled:true},leadId:'L1',onClose(){}};let nl=onLead.render(np);await flush();nl=onLead.render(np);
+ check(moveShown(nl)&&!words(nl).includes(OFF),'switched on: the lead offers Move booking');
+ detailData.booking={...detailData.booking,status:'Cancelled',reservation:'none'};
+ const offCancelled=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);let oc=offCancelled.render(op);await flush();oc=offCancelled.render(op);
+ check(words(oc).includes('A cancelled booking cannot be moved.')&&!words(oc).includes(OFF),'switched off: a booking that could not move anyway keeps its own reason');
+ const request={id:'CR1',name:'Jo Visitor',email:'jo@example.invalid',phone:'+447700900333',status:'Scheduled',reservation_state:'reserved',start:future,end:future,timezone:'Europe/London',appointment_kind:'appointment',answers:{}};
+ const crmGlobals={...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}};
+ const offCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',crmGlobals);const ocp={workspace:offWorkspace,embedded:true,requestId:'CR1',onClose(){}};let ot=offCrm.render(ocp);await flush();ot=offCrm.render(ocp);
+ check(!moveShown(ot)&&words(ot).includes(OFF),'switched off: a callback lead with a movable booking offers no Move booking and says why');
+ const staffCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',crmGlobals);let sc=staffCrm.render({...ocp,staff:true});await flush();sc=staffCrm.render({...ocp,staff:true});
+ check(!moveShown(sc)&&!words(sc).includes(OFF),'Detent staff still see neither Move booking nor the customer note on a callback lead');
+ const consoleSource=fs.readFileSync('src/components/WorkspaceConsole.jsx','utf8');
+ check(consoleSource.includes('<BookingMoveSwitch workspace={ws} enabled={ws.booking_move_enabled!==false} changed={ws.booking_move_changed||null} readOnly/>')&&consoleSource.includes('<CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>'),'the staff controls card shows the switch read-only, and a change on Calendar updates the console\'s workspace for Leads');}
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
@@ -1207,6 +1233,43 @@ console.log('9 small talk staff rule checks passed.');
   at=await openIn({workspace:ws},auditData.items[1]);ok(moveIn(at),'a Contacted booking still holding its time offers Move booking');
   at=await openIn({workspace:ws},auditData.items[2]);ok(!moveIn(at),'a booking with no reservation offers no Move booking');
   at=await openIn({workspace:ws,staff:true},auditData.items[1]);ok(!moveIn(at),'Detent staff do not see Move booking on Calendar');
+  // Build six, the Move booking switch: switched off, Calendar hides Move booking and says why instead of showing a
+  // disabled button; the Moving bookings card shows the switch (read-only for Detent staff); saving it applies at once.
+  {const OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+   const offData={...auditData,moveEnabled:false,moveChanged:{at:'2026-12-15T10:00:00.000Z',by:'owner@example.invalid'}};
+   const offView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:offData})}}});
+   const changes=[];const offProps={workspace:ws,onWorkspaceChange:next=>changes.push(next)};
+   let off=offView.render(offProps);await flush();off=offView.render(offProps);calNodes(off).find(n=>n.type==='CalendarGrid').props.onOpenBooking(offData.items[1]);off=offView.render(offProps);
+   ok(!moveIn(off)&&!calNodes(off).some(n=>n.type==='Button'&&n.props.disabled&&/Move/.test(calWords(n)))&&calWords(off).includes(OFF),'switched off: a movable booking on Calendar offers no Move booking, not even a disabled one, and says why');
+   const card=calNodes(off).find(n=>n.type==='BookingMoveSwitch');
+   ok(card?.props.enabled===false&&card.props.readOnly===false&&card.props.changed?.by==='owner@example.invalid','Calendar shows the Moving bookings switch, off, for the business to change, with who changed it');
+   await card.props.onSaved(true,{at:'2026-12-15T11:00:00.000Z',by:'owner@example.invalid'});off=offView.render(offProps);
+   ok(moveIn(off)&&!calWords(off).includes(OFF)&&calNodes(off).find(n=>n.type==='BookingMoveSwitch')?.props.enabled===true,'switching it back on offers Move booking again at once');
+   ok(changes.at(-1)?.booking_move_enabled===true&&changes.at(-1)?.id===ws.id,'the console\'s copy of the workspace is updated, so Leads follows the switch');
+   const staffOff=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:offData})}}});
+   let so=staffOff.render({workspace:ws,staff:true});await flush();so=staffOff.render({workspace:ws,staff:true});
+   ok(calNodes(so).find(n=>n.type==='BookingMoveSwitch')?.props.readOnly===true,'Detent staff see the switch on Calendar read-only');
+   // Before the list answer says, the workspace record decides: an explicit false is off, a missing setting is on.
+   const early=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:auditData})}}});
+   let ea=early.render({workspace:{...ws,booking_move_enabled:false}});await flush();ea=early.render({workspace:{...ws,booking_move_enabled:false}});calNodes(ea).find(n=>n.type==='CalendarGrid').props.onOpenBooking(auditData.items[1]);ea=early.render({workspace:{...ws,booking_move_enabled:false}});
+   ok(!moveIn(ea)&&calWords(ea).includes(OFF)&&calNodes(ea).find(n=>n.type==='BookingMoveSwitch')?.props.enabled===false,'a workspace saved with the switch off hides Move booking');}
+  // The switch itself: labelled, explained in one line, saved through the calendar, refused changes shown as an alert.
+  {const sent=[];const savedWith=[];let refuse='';
+   const switchView=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{base44:{functions:{invoke:async(name,body)=>{sent.push({name,...body});if(refuse)throw Object.assign(new Error('Request failed'),{response:{data:{error:refuse}}});return {data:{enabled:body.on,changed:{at:'2026-12-15T12:00:00.000Z',by:'owner@example.invalid'}}};}}}});
+   const sp={workspace:ws,enabled:true,changed:{at:'2026-12-14T09:30:00.000Z',by:'admin@example.invalid'},onSaved:(enabled,changed)=>savedWith.push({enabled,changed})};
+   let st=switchView.render(sp);const input=()=>calNodes(st).find(n=>n.type==='input'&&n.props.role==='switch');
+   ok(input()?.props.type==='checkbox'&&input().props.checked===true&&!input().props.disabled&&calWords(st).includes('Let your team move bookings')&&calWords(st).includes('Moving bookings'),'the switch is a labelled on/off control, on by default');
+   ok(calWords(st).includes('Owners and admins can move a confirmed booking to another free time, and the visitor is emailed the new time.')&&calWords(st).includes('Last changed 14/12/2026 09:30 by admin@example.invalid.'),'the switch explains itself in one line and says who changed it last, in UK dates');
+   ok(input().props['aria-describedby']&&calNodes(st).some(n=>n.props?.id===input().props['aria-describedby']),'the explanation is linked to the switch for screen readers');
+   await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
+   ok(sent.at(-1)?.name==='manageInternalCalendar'&&sent.at(-1).action==='setMoveSwitch'&&sent.at(-1).on===false&&sent.at(-1).workspaceId===ws.id,'switching it off is saved through the calendar');
+   ok(savedWith.at(-1)?.enabled===false&&calWords(st).includes('Saved. Move booking is hidden on Calendar and Leads, and no booking can be moved.'),'the change is passed on and confirmed');
+   refuse='Only the business\'s owner or an admin can switch moving bookings on or off.';
+   await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
+   ok(calNodes(st).some(n=>n.props?.role==='alert'&&calWords(n)===refuse)&&savedWith.length===1,'a refused change is shown as an alert and nothing is passed on');
+   const ro=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{base44:{functions:{invoke:async()=>assert.fail('read-only never saves')}}});
+   const rt=ro.render({workspace:ws,enabled:false,readOnly:true});const roInput=calNodes(rt).find(n=>n.type==='input'&&n.props.role==='switch');
+   ok(roInput?.props.disabled===true&&roInput.props.checked===false&&calWords(rt).includes('This is the customer\'s choice. Only the business\'s owner or an admin can change it.')&&calWords(rt).includes('Off: Move booking is hidden on Calendar and Leads'),'read-only (Detent staff): the switch shows the customer\'s setting, cannot be changed and says why');}
   const calls=[];let movedMessage='';
   const times={timezone:z,zone:'UK time',date:'2030-01-07',current:{label:'Monday 7 January at 11:00'},times:[{start:'2030-01-08T14:00:00.000Z',label:'Tuesday 8 January at 14:00'},{start:'2030-01-08T15:00:00.000Z',label:'Tuesday 8 January at 15:00'}]};
   const windowView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async(name,body)=>{calls.push({name,...body});return {data:body.action==='move'?{booking:{id:'b4'},message:'Booking moved.'}:times};}}}});

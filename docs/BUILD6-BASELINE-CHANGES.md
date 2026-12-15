@@ -92,6 +92,25 @@ Live voice instructions also gained one line in the TOPICS IN THIS CONVERSATION 
   and similar abbreviations.
 - No instruction text changed, so no baseline was regenerated.
 
+## Move booking switch (2026.12.15v0.41)
+
+Paul's decision (15/12/2026): the business can switch Move booking on or off for its workspace.
+
+- Where: Calendar, under **Moving bookings**, the switch **Let your team move bookings**. Detent staff see the same
+  switch read-only on the customer's Calendar and in the Staff controls card.
+- Default: on for every workspace, existing and new. It is stored as `booking_move_enabled` on the workspace record
+  (with `booking_move_changed` {at, by}); a missing value is read as on, so no migration or backfill is needed and
+  nothing changes for a workspace until someone switches it off.
+- Who can change it: the business's owner or a workspace admin (manageInternalCalendar `setMoveSwitch`). Detent staff,
+  team members, other customers and pilot share-link sessions that are not customer admins are refused. Each change is
+  in the staff audit log as `booking_move.set`.
+- While it is off: Move booking is hidden on Calendar, on appointment leads and on callback leads (each says why), and
+  the server refuses `moveTimes` and `move` with 403 "Move booking is switched off for this workspace. An owner or admin
+  can switch it on in Calendar, under Moving bookings." before anything is read or changed. A move is checked again under
+  the booking lock when it claims its new time, and the switch is changed under that same lock, so a move either
+  claimed its time before the switch went off (it then finishes or is undone as normal) or is refused untouched. The
+  booking maintenance sweep still finishes or undoes interrupted moves and sends their emails while the switch is off.
+
 ## Tests changed
 
 - tests/server/early-answer.test.ts: the expected early-answer payload no longer carries `sources`. This is a new
@@ -106,5 +125,15 @@ Live voice instructions also gained one line in the TOPICS IN THIS CONVERSATION 
     see the cathedral veils") instead of the source titles ("Cathedral veils", "Garden offices").
   - Topic records written by hand in two tests now carry a name. A topic without one, stored before this fix, is never
     offered.
+
+- tests/customer-ui.mjs (v0.41): the check "the Command Centre passes Detent staff mode to Leads and Calendar" matched
+  the whole `<CalendarPanel .../>` tag, so adding `onWorkspaceChange={update}` (the Move booking switch updates the
+  console's workspace so Leads follows it) broke the text match though staff mode is still passed. The expected tag now
+  includes the new prop; the behaviour checked is the same.
+- tests/server/booking-move.test.ts (v0.41): the fixture's handler service now has `list()` on each entity, as
+  conversation-search-delete.test.ts does, because the switch writes a staff audit event and the audit chain reads its
+  head with `list()`. No existing assertion changed.
+- tests/workspace-navigation.mjs and tests/customer-ui.mjs (v0.41): BookingMoveSwitch is added to the stubbed child
+  components, like every other child.
 
 No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.

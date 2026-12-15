@@ -35,6 +35,7 @@ import LearningPanel from '@/components/conversations/LearningPanel';
 import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
+import BookingMoveSwitch from '@/components/calendar/BookingMoveSwitch';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 import DetentActionsPanel from '@/components/DetentActionsPanel';
 import ProactiveMessagesPanel from '@/components/proactive/ProactiveMessagesPanel';
@@ -106,6 +107,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, staff =
             <SmallTalkStaffSettings workspace={ws} onChange={update}/>
             {/* The customer's own choice of how appointment requests are handled: shown to Detent staff, read-only. */}
             <AppointmentHandling workspace={ws} readOnly/>
+            {/* Build six: the customer's Move booking switch (Calendar, Moving bookings), read-only for staff. */}
+            <BookingMoveSwitch workspace={ws} enabled={ws.booking_move_enabled!==false} changed={ws.booking_move_changed||null} readOnly/>
           </div>
         </details>
         {ws.onboarding?.status==='draft'&&<p className="ep-staff-notice">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
@@ -143,7 +146,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, staff =
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&inPlan&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode||staff}/></div>}
-        {section==='calendar'&&<div><CalendarPanel workspace={ws} staff={adminMode||staff}/></div>}
+        {section==='calendar'&&<div><CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/></div>}
         {section==='live'&&inPlan&&<div><LiveConversations workspace={ws}/></div>}
         {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
         {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}
