@@ -157,6 +157,8 @@ await book('dora',{name:'Dora Double',date:open[2],clock:'10:00',conversation:co
 await book('drew',{name:'Drew Double',date:open[2],clock:'13:00',conversation:conversations[17]});
 await book('mia',{name:'Mia Mobile',date:open[3],clock:'10:00',conversation:conversations[18]});
 await book('sam',{name:'Sam Slow',date:open[3],clock:'13:00',conversation:conversations[19]});
+// Build six: the Move booking switch phase switches moving bookings off and on around this booking.
+await book('tess',{name:'Tess Toggle',date:open[4],clock:'10:00',conversation:conversations[20]});
 console.log(JSON.stringify({seed:true,key:workspace.embed_key,workspaceId:ws,emptyId:empty.id,owner:BRIDAL_OWNER,password:BRIDAL_PASSWORD,conversations,bookings,open,past}));
 await closeDatabase();
 `;
@@ -767,6 +769,95 @@ const PHASES=[
   await page.locator('[data-section="leads"]').getByText(label).first().waitFor({timeout:15000}).catch(()=>{});
   check((await page.locator('[data-section="leads"]').innerText()).includes(label),'the lead shows the time moved on Calendar');
   consoleClean(watch,'Move from Calendar');
+  await context.close();
+ }},
+ // Build six: the Move booking switch ("Let your team move bookings", Calendar, Moving bookings). Switched off on
+ // Calendar while a Move booking window is open: the window shows the server's refusal, the buttons go from the lead and
+ // from Calendar, and a direct API move is refused with nothing changed and nothing sent. A team member cannot change it.
+ // Switched back on, Move booking is offered again and a move works.
+ {name:'Move booking switch: off hides Move booking and the server refuses; on again moves',run:async c=>{
+  const {context,page}=await personPage(c.browser,c.owner);const watch=watchConsole(page,'move-switch');
+  const tess=c.seeded.bookings.tess;
+  const OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+  const mails=()=>outbox().filter(m=>m.to==='tess@example.invalid'&&/has moved/.test(m.subject)).length;
+  const listed=async()=>(await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'list',from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+20*86400000).toISOString()})).data;
+  const tessNow=async()=>(await calendarItems(page,c.ws)).find(r=>r.id===tess.id);
+  check((await listed()).moveEnabled===true,'an existing workspace with no setting saved has moving bookings on');
+  // A team member (not an owner or admin) is refused.
+  const team=await personPage(c.browser,member);
+  const memberTry=await api(team.page,'manageInternalCalendar',{workspaceId:c.ws,action:'setMoveSwitch',on:false});
+  check(memberTry.status===403&&(await listed()).moveEnabled===true,'a team member cannot switch it off',memberTry.status+' '+JSON.stringify(memberTry.data).slice(0,120));
+  await team.context.close();
+  // The owner opens Move booking on the lead, then switches moving bookings off on Calendar in another tab.
+  await openLead(page,c.ws,tess.name);
+  await page.getByRole('button',{name:'Move booking'}).click();
+  const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
+  await chooseDay(dialog,c.seeded.open[5]);
+  await timeButtons(dialog).first().click();
+  const other=await context.newPage();other.setDefaultTimeout(30000);other.setDefaultNavigationTimeout(120000);const otherWatch=watchConsole(other,'move-switch-calendar');
+  await openCalendar(other,c.ws);
+  const toggle=other.getByRole('switch',{name:/Let your team move bookings/});
+  await toggle.scrollIntoViewIfNeeded();
+  check(await other.getByRole('heading',{name:'Moving bookings'}).isVisible()&&await toggle.isChecked()&&await toggle.isEnabled(),'Calendar shows "Let your team move bookings" under Moving bookings, on');
+  const card=other.locator('[data-booking-move-switch]');
+  check((await card.innerText()).includes('Owners and admins can move a confirmed booking to another free time, and the visitor is emailed the new time.'),'the switch is explained in one line');
+  await toggle.click();
+  await card.getByRole('status').filter({hasText:'Saved.'}).waitFor({timeout:15000}).catch(()=>{});
+  check(!(await toggle.isChecked())&&/Saved\. Move booking is hidden on Calendar and Leads, and no booking can be moved\./.test(await card.innerText()),'switching it off is saved and confirmed',(await card.innerText()).replace(/\s+/g,' ').slice(0,200));
+  check((await listed()).moveEnabled===false,'the server holds the switch off');
+  await shot(other,'move-switch-off');
+  textChecks('Calendar with the switch off',await other.locator('[data-section="calendar"]').innerText());
+  // Back in the open window: the move is refused, shown as an alert, and nothing changes.
+  await moveConfirm(dialog).click();
+  const alert=dialog.locator('[role=alert]');await alert.waitFor({timeout:15000}).catch(()=>{});
+  check((await alert.innerText().catch(()=>''))===OFF,'the open Move booking window shows the refusal as an alert',await alert.innerText().catch(()=>'no alert'));
+  check(await dialog.count()===1,'the window stays open with the reason');
+  await shot(page,'move-switch-refused-in-window');
+  let row=await tessNow();
+  check(Date.parse(row.start)===Date.parse(tess.start)&&!row.movedFrom,'the booking keeps its time on the server');
+  await dialog.getByRole('button',{name:'Keep current time'}).click();await dialog.waitFor({state:'detached',timeout:10000}).catch(()=>{});
+  // The lead, reloaded, offers no Move booking and says why.
+  await openLead(page,c.ws,tess.name);
+  await page.locator('[data-section="leads"]').getByText(OFF).first().waitFor({timeout:15000}).catch(()=>{});
+  check(!(await page.getByRole('button',{name:'Move booking'}).count())&&(await page.locator('[data-section="leads"]').innerText()).includes(OFF),'switched off: the lead offers no Move booking and says why');
+  await shot(page,'move-switch-off-lead');
+  // Calendar: the booking window offers no Move booking either.
+  await openCalendar(other,c.ws);
+  const event=await calendarBooking(other,tess.name);await event.click();
+  const detail=other.getByRole('dialog',{name:tess.name});await detail.waitFor({timeout:10000});
+  check(!(await detail.getByRole('button',{name:/Move/}).count())&&(await detail.innerText()).includes(OFF),'switched off: the Calendar booking offers no Move booking and says why');
+  await shot(other,'move-switch-off-calendar');
+  await other.keyboard.press('Escape');await detail.waitFor({state:'detached',timeout:5000}).catch(()=>{});
+  // A direct API move is refused, and so is asking for free times; nothing changes and nothing is sent.
+  const times=await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'moveTimes',bookingId:tess.id,date:c.seeded.open[5]});
+  check(times.status===403&&times.data.error===OFF,'switched off: the server refuses to list times',times.status+' '+JSON.stringify(times.data).slice(0,160));
+  const direct=await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'move',bookingId:tess.id,start:new Date(Date.parse(tess.start)+86400000).toISOString(),idempotencyKey:'switched-off-move-0001'});
+  check(direct.status===403&&direct.data.error===OFF,'switched off: a direct API move is refused',direct.status+' '+JSON.stringify(direct.data).slice(0,160));
+  row=await tessNow();
+  check(Date.parse(row.start)===Date.parse(tess.start)&&!row.movedFrom&&mails()===0,'nothing moved and no email was sent',JSON.stringify({start:row.start,movedFrom:row.movedFrom,mails:mails()}));
+  // Switched back on from Calendar: Move booking is offered again and a move works.
+  const toggleAgain=other.getByRole('switch',{name:/Let your team move bookings/});
+  await toggleAgain.scrollIntoViewIfNeeded();await toggleAgain.click();
+  await other.locator('[data-booking-move-switch]').getByRole('status').filter({hasText:'Saved.'}).waitFor({timeout:15000}).catch(()=>{});
+  check(await toggleAgain.isChecked()&&(await listed()).moveEnabled===true,'switching it back on is saved');
+  const again=await calendarBooking(other,tess.name);await again.click();
+  check(await other.getByRole('dialog',{name:tess.name}).getByRole('button',{name:'Move booking'}).count()===1,'switched on: the Calendar booking offers Move booking again');
+  await other.keyboard.press('Escape');
+  await openLead(page,c.ws,tess.name);
+  await page.getByRole('button',{name:'Move booking'}).click();
+  const reopened=moveDialog(page);await reopened.waitFor({timeout:10000});
+  await chooseDay(reopened,c.seeded.open[5]);
+  const time=timeButtons(reopened).first(),label=(await time.innerText()).trim();
+  await time.click();await moveConfirm(reopened).click();
+  await reopened.waitFor({state:'detached',timeout:20000}).catch(()=>{});
+  check(!(await reopened.count()),'switched on: the move is made from the lead and the window closes');
+  await until(async()=>/moved from/i.test(await page.locator('[data-section="leads"]').innerText()),15000,'the lead to show the move').catch(()=>{});
+  check(/Moved from/.test(await page.locator('[data-section="leads"]').innerText()),'the lead shows "Moved from"');
+  row=await tessNow();
+  check(londonClock(row.start)===label&&!!row.movedFrom,'the server holds the new time',JSON.stringify(row).slice(0,160));
+  await until(()=>mails()===1,10000,'the visitor email').catch(()=>{});
+  check(mails()===1,'the visitor is emailed the new time once',String(mails()));
+  consoleClean(watch,'Move booking switch',['403']);consoleClean(otherWatch,'Move booking switch (Calendar tab)');
   await context.close();
  }},
  // A slow answer for the booking's own day arriving after the answer for the day the owner chose. The window shows

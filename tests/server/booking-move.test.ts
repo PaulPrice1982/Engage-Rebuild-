@@ -58,10 +58,13 @@ async function fixture({user={role:'user',email:'admin@example.com'} as any,seed
  const handoverDeps={...handover,queueMoveNotice:(input:any)=>{if(!queueOn)return Promise.resolve(null);const task=handover.notifyMove(f.service,{...input,send:integrations.sendEmail,lock:atomic});queued.push(task);return task;}};
  const move=await loadSource('server/shared/booking-move.ts',{'../runtime/store.ts':store,'../runtime/errors.ts':errors,'../runtime/integrations.ts':integrations,'./callback-calendar.ts':diary,'./calendar.ts':calendar,
   './callback-service.ts':service,'./callback-config.ts':config,'./team-calendars.ts':team,'./handover.ts':handoverDeps});
+ // The staff audit chain (the Move booking switch is audited) reads its head with list(); the in-memory entity has filter
+ // only, so the handler's service adds it, as conversation-search-delete.test.ts does.
+ const auditable={entities:new Proxy({},{get:(_t,name:string)=>{const entity=f.service.entities[name];return {...entity,list:async(sort='-created_date',limit=20)=>entity.filter({},sort,limit)};}})};
  const file='server/functions/manageInternalCalendar/entry.ts',deps:any={};
  for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
   const ref=match[2];
-  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
+  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:auditable})};
   else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user,revokePilotEmails:async()=>{}};
   else if(ref.endsWith('/runtime/store.ts'))deps[ref]=store;
   else if(ref.endsWith('/shared/callback-calendar.ts'))deps[ref]=diary;
@@ -616,4 +619,125 @@ test('follow-up 3: before going back to its old time, the diary is read once mor
  const g=await fixture({outlook:{...outlook,find:async()=>{finds++;return null;}}});
  const {oldStart}=interrupted(g,{outlook:true});
  assert.equal((await g.move.settleInterruptedMoves(g.tables.Workspace[0])).reverted,1);assert.equal(finds,3);assert.equal(g.row('R1').start,oldStart);
+});
+
+// The Move booking switch (build six, 15/12/2026): "Let your team move bookings" on Calendar, under Moving bookings.
+const SWITCHED_OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+const listCall=(f:any)=>f.call({action:'list',from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+20*86400000).toISOString()});
+const moveAudits=(f:any)=>(f.tables.StaffAuditEvent||[]).filter((e:any)=>e.action==='booking_move.set');
+
+test('Move booking switch: absent means on; off refuses moveTimes and move with 403 and changes and sends nothing; on again moves',async()=>{
+ const f=await fixture();
+ assert.equal('booking_move_enabled' in f.tables.Workspace[0],false,'an existing workspace has no setting saved');
+ let list=await listCall(f);
+ assert.equal(list.status,200,JSON.stringify(list.data));assert.equal(list.data.moveEnabled,true,'absent means on');
+ assert.equal((await f.call({action:'moveTimes',bookingId:'R1',date:f.d2})).status,200,'with the setting absent, times are offered');
+ // Only an explicit false switches it off: an empty or true value is on.
+ for(const value of [null,true]){
+  f.tables.Workspace[0].booking_move_enabled=value;
+  assert.equal((await f.call({action:'moveTimes',bookingId:'R1',date:f.d2})).status,200,'booking_move_enabled '+value+' is on');
+ }
+ delete f.tables.Workspace[0].booking_move_enabled;
+ const off=await f.call({action:'setMoveSwitch',on:false});
+ assert.equal(off.status,200,JSON.stringify(off.data));assert.equal(off.data.enabled,false);
+ assert.equal(f.tables.Workspace[0].booking_move_enabled,false);assert.equal(f.tables.Workspace[0].booking_move_changed.by,'admin@example.com');
+ const audits=moveAudits(f);
+ assert.equal(audits.length,1,'the change is audited');assert.equal(audits[0].workspace_id,'A');assert.equal(audits[0].actor,'admin@example.com');
+ assert.deepEqual(JSON.parse(audits[0].detail),{before:{enabled:true},after:{enabled:false},by:'customer_admin'});
+ list=await listCall(f);assert.equal(list.data.moveEnabled,false,'Calendar is told it is off');assert.equal(list.data.moveChanged.by,'admin@example.com');
+ const before=structuredClone(f.row('R1'));
+ const times=await f.call({action:'moveTimes',bookingId:'R1',date:f.d2});
+ assert.equal(times.status,403);assert.equal(times.data.error,SWITCHED_OFF);
+ const moved=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY});
+ assert.equal(moved.status,403);assert.equal(moved.data.error,SWITCHED_OFF);
+ assert.deepEqual(f.row('R1'),before,'a refused move leaves the booking exactly as it was');
+ assert.equal(f.mails.length,0,'no email is sent');assert.equal(f.tables.LeadActivity.length,0);assert.equal(f.tables.Message.length,0);
+ assert.ok(!f.tables.CallbackActivity.some((a:any)=>/moved/i.test(a.action)));
+ // The other calendar actions are not affected.
+ assert.equal((await listCall(f)).status,200);
+ const on=await f.call({action:'setMoveSwitch',on:true});
+ assert.equal(on.status,200);assert.equal(on.data.enabled,true);assert.equal(f.tables.Workspace[0].booking_move_enabled,true);
+ const again=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY});
+ assert.equal(again.status,200,JSON.stringify(again.data));assert.equal(f.row('R1').start,at(f.d2,'14:00'));
+ assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1);
+ assert.equal(moveAudits(f).length,2);
+});
+
+test('Move booking switch: only the business\'s owner or an admin can change it; Detent staff and anyone else are refused',async()=>{
+ const f=await fixture({seed:{Workspace:[{id:'A',owner_email:'owner@example.com',admin_emails:['admin@example.com'],member_emails:['member@example.com'],status:'active',business_name:'Example Bridal',time_format:'24'}]}});
+ const refused=async(user:any,status:number,error:RegExp|string)=>{
+  f.setUser(user);
+  for(const on of [false,true]){
+   const answer=await f.call({action:'setMoveSwitch',on});
+   assert.equal(answer.status,status,JSON.stringify(user)+' '+JSON.stringify(answer.data));
+   if(typeof error==='string')assert.equal(answer.data.error,error);else assert.match(answer.data.error,error);
+  }
+  assert.equal('booking_move_enabled' in f.tables.Workspace[0],false,'nothing is saved');assert.equal(moveAudits(f).length,0);
+ };
+ await refused({role:'user',email:'member@example.com'},403,/do not have access/);
+ await refused({role:'user',email:'stranger@example.com'},403,/do not have access/);
+ await refused({role:'admin',email:'staff@detent.example'},403,'This is the customer\'s choice. Detent staff can see it but not change it.');
+ // Detent staff listed on the workspace are still not the customer.
+ await refused({role:'admin',email:'admin@example.com'},403,'This is the customer\'s choice. Detent staff can see it but not change it.');
+ // A pilot share-link session that is not a customer admin, even with an admin's address.
+ await refused({id:'pilot:1',role:'user',email:'admin@example.com',pilot_workspace_id:'A',pilot_role:'agent_user'},403,'Only the business\'s owner or an admin can switch moving bookings on or off.');
+ f.setUser({role:'user',email:'admin@example.com'});
+ for(const on of ['false',0,null,undefined]){
+  const bad=await f.call({action:'setMoveSwitch',on});
+  assert.equal(bad.status,400,String(on));assert.equal(bad.data.error,'Choose whether your team can move bookings.');
+ }
+ assert.equal('booking_move_enabled' in f.tables.Workspace[0],false);
+ f.setUser({role:'user',email:'Owner@Example.com'});
+ assert.equal((await f.call({action:'setMoveSwitch',on:false})).status,200,'the owner can switch it off');
+ assert.equal(f.tables.Workspace[0].booking_move_enabled,false);
+ // Saving the value it already has changes nothing and is not audited again.
+ const same=await f.call({action:'setMoveSwitch',on:false});
+ assert.equal(same.status,200);assert.equal(same.data.unchanged,true);assert.equal(moveAudits(f).length,1);
+ f.setUser({role:'user',email:'admin@example.com'});
+ assert.equal((await f.call({action:'setMoveSwitch',on:true})).status,200,'an admin can switch it on');
+ assert.equal(f.tables.Workspace[0].booking_move_enabled,true);assert.equal(moveAudits(f).length,2);
+ // The switch is taken under the booking lock, where a move claims its time.
+ assert.ok(f.lockNames.includes('callback-create'));
+});
+
+test('Move booking switch: switching it off never leaves a booking half-moved',async()=>{
+ // 1. A move that has claimed its new time (its diary update is in progress) finishes, and tells everyone once.
+ let release:any=()=>{};const patches:any[]=[];
+ const outlook={busy:async()=>[],find:async()=>null,move:async(request:any)=>{patches.push(request);await new Promise(resolve=>release=resolve);return {id:request.event_id,start_utc:request.start,end_utc:request.reserved_end};}};
+ const f=await fixture({outlook});outlookRow(f);
+ const moving=f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY});
+ await until(()=>patches.length===1);
+ const off=await f.call({action:'setMoveSwitch',on:false});
+ assert.equal(off.status,200,JSON.stringify(off.data));
+ release();
+ const done=await moving;
+ assert.equal(done.status,200,JSON.stringify(done.data));
+ assert.equal(f.row('R1').start,at(f.d2,'14:00'));assert.equal(f.row('R1').move_state,'');assert.equal(f.row('R1').move_count,1);
+ assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1);
+ const later=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'15:00'),idempotencyKey:'move-request-key-0040'});
+ assert.equal(later.status,403);assert.equal(later.data.error,SWITCHED_OFF);assert.equal(patches.length,1);
+ // 2. Switched off after the request was checked but before it claimed the time: refused under the lock, untouched.
+ const g=await fixture({outlook:{busy:async()=>{g.tables.Workspace[0].booking_move_enabled=false;return [];},find:async()=>null,move:async()=>assert.fail('nothing is written to the diary')}});outlookRow(g);
+ const before=structuredClone(g.row('R1'));
+ const late=await g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY});
+ assert.equal(late.status,403);assert.equal(late.data.error,SWITCHED_OFF);
+ assert.deepEqual(g.row('R1'),before);assert.equal(g.mails.length,0);assert.equal(g.tables.LeadActivity.length,0);
+ // 3. A move cut short before the switch went off is left alone when the booking is opened (nothing changes while it is
+ //    off) and is finished by the maintenance sweep as usual, with each email sent once.
+ const h=await fixture();
+ const {newStart}=interrupted(h);
+ h.tables.Workspace[0].booking_move_enabled=false;
+ const opened=await h.call({action:'moveTimes',bookingId:'R1',date:h.d2});
+ assert.equal(opened.status,403);assert.equal(opened.data.error,SWITCHED_OFF);assert.equal(h.row('R1').move_state,'moving');
+ const swept=await h.move.settleInterruptedMoves(h.tables.Workspace[0]);
+ assert.equal(swept.finished,1);
+ assert.equal(h.row('R1').start,newStart);assert.equal(h.row('R1').move_state,'');
+ assert.deepEqual(sideEffects(h),{lead:1,messages:1,visitor:1,moved:1});
+ // 4. One that cannot be finished goes back to its old time, switch or not, and nobody is told about a move.
+ const k=await fixture({outlook:{busy:async()=>[],find:async()=>null,move:async()=>{throw Object.assign(Error('Calendar provider request failed.'),{providerStatus:400});}}});
+ const {oldStart}=interrupted(k,{outlook:true});
+ k.tables.Workspace[0].booking_move_enabled=false;
+ assert.equal((await k.move.settleInterruptedMoves(k.tables.Workspace[0])).reverted,1);
+ assert.equal(k.row('R1').start,oldStart);assert.equal(k.row('R1').move_state,'');
+ assert.deepEqual(sideEffects(k),{lead:0,messages:0,visitor:0,moved:0});
 });

@@ -16,7 +16,9 @@ import MoveBookingDialog from '@/components/calendar/MoveBookingDialog';
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
 // A booking that still holds its time (Scheduled, Contacted or Needs follow-up, and reserved) and has not started yet
-// can be moved. Detent staff (staff) do not see Move booking.
+// can be moved. Detent staff (staff) do not see Move booking. Build six: while the business has switched moving bookings
+// off (Calendar, Moving bookings; a missing setting means on), Move booking is hidden and the lead says why.
+const MOVE_OFF = 'Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
 const MOVABLE_STATUSES = ['Scheduled', 'Contacted', 'Needs follow-up'];
 const movable = (booking) => MOVABLE_STATUSES.includes(booking?.status) && booking.reservation === 'reserved' && Date.parse(booking.start) > Date.now();
 const labelOf = (rows, value, fallback) => (rows.find(([key]) => key === value) || [null, fallback])[1];
@@ -155,7 +157,7 @@ export default function LeadDetail({ workspace, leadId, onClose, staff = false }
                 <p>{booking.start ? bookedAt(booking.start, booking.timezone) : 'No time booked'}</p>
                 <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.reservation === 'reserved' ? 'Confirmed' + (booking.status !== 'Scheduled' ? ', ' + booking.status.toLowerCase() : '') : 'Awaiting confirmation'}</p>
                 {booking.movedFrom && <p className="text-muted-foreground">Moved from {bookedAt(booking.movedFrom, booking.timezone)}</p>}
-                {staff ? null : movable(booking) ? <Button ref={moveOpener} size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
+                {staff ? null : movable(booking) && workspace.booking_move_enabled === false ? <p className="text-xs text-muted-foreground">{MOVE_OFF}</p> : movable(booking) ? <Button ref={moveOpener} size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
               </div>
               {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} returnFocus={() => moveOpener.current?.focus()} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
             </Section>
