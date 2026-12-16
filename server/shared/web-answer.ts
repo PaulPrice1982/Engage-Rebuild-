@@ -13,8 +13,8 @@
 // The preferred response is a step's approved response (portal: "What the assistant says"), or, for a step made from an
 // uploaded or imported instant-reply row (step id "reply-..."), its suggested response. Either is used only while every
 // figure and claim word in it is still in approved knowledge (the instant reply rule), and an approved response's quotes
-// must still be in approved knowledge (conversation-web.ts validateVariant). Booking steps (a booking outcome or tools)
-// and a visitor asking to book are left to the booking path. Only the PUBLISHED web is used; a draft never reaches
+// must still be in approved knowledge (conversation-web.ts validateVariant). 2026.12.16v0.80: steps that run booking
+// tools, and a visitor asking to book, are left to the booking path. Only the PUBLISHED web is used; a draft never reaches
 // visitors. The latest published web is read (not the version a conversation started on), so a response saved and
 // published while a conversation is open is used on its next message, as an edited instant reply is.
 import {normaliseQuestion} from './answer-cache.ts';
@@ -40,13 +40,18 @@ export async function publishedWeb(service:any,workspace:any){
  return {graph,version:Number(version.version)||0,questions};
 }
 
-// The steps that can answer: each route's entry step that has trigger lines and is not a booking step.
+// The steps that can answer: each route's entry step that has trigger lines and runs no booking action (tools).
+// 2026.12.16v0.80 (Paul: instant replies, then the Conversation Web, then knowledge): a step whose next step is to offer
+// an appointment, a callback or the booking link (its outcome) still answers first. Before this, such a step was
+// skipped and the visitor got a knowledge answer instead, and Build with AI sets that outcome by default. The outcome
+// is unchanged: the visitor is placed on the step, so a booking that follows uses the step's method, and an offer is
+// made under the usual pace rules. A visitor who asks to book still goes to the booking path (bookingAsked).
 function answerSteps(graph:any,state:any=null){
  const nodes=new Map((graph?.nodes||[]).map((n:any)=>[n?.id,n]));
  const out:any[]=[];
  for(const route of graph?.routes||[]){
   const node:any=nodes.get(route?.entry);
-  if(!node||node.outcome||(Array.isArray(node.tools)&&node.tools.length))continue;
+  if(!node||(Array.isArray(node.tools)&&node.tools.length))continue;
   if(state&&!allHold(node.entry,state))continue;
   const phrases=[...(node.phrases||[]),...(node.aliases||[])].map(text).filter(Boolean);
   if(!phrases.length)continue;
@@ -121,11 +126,12 @@ export async function webAnswer({web,workspace,message,approvedText,turn=0,booki
 
 // The checked preferred responses of a published web, for a live voice call (worked out at call start and again when
 // approved knowledge changes), so the per-turn check stays pure. Map of node id to response.
-// Every step except a booking step is included, so the step the server plan chose for Live can use it too.
+// Every step except one that runs a booking action (tools) is included, so the step the server plan chose for Live can
+// use it too. 2026.12.16v0.80: a step with a booking outcome answers first, as in answerSteps.
 export function checkedResponses(web:any,approvedText:string){
  const out=new Map<string,any>();
  for(const node of Array.isArray(web?.graph?.nodes)?web.graph.nodes:[]){
-  if(!node?.id||node.outcome||(Array.isArray(node.tools)&&node.tools.length))continue;
+  if(!node?.id||(Array.isArray(node.tools)&&node.tools.length))continue;
   const preferred=preferredResponse(node,approvedText);if(preferred)out.set(String(node.id),preferred);
  }
  return out;

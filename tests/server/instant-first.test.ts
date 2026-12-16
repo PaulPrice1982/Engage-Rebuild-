@@ -1011,8 +1011,11 @@ test('matching: a one-word trigger enters its route; Live is given the preferred
  // A figure that is not in approved knowledge is never given, and an approved response's quote must still be there.
  assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE),null);
  assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE+' Alterations cost £150.')?.text,'Alterations cost £150.');
- // A booking step, or a visitor asking to book, is left to the booking path.
- assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER),null);
+ // Changed for 2026.12.16v0.80 (this assertion was wrong once Paul set the order: instant replies, then the Conversation
+ // Web, then knowledge): a step whose next step is a callback (its outcome) now answers first, and a step that runs
+ // booking tools is still left to the booking path. A visitor asking to book is covered in the v0.80 tests below.
+ assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER)?.route,'alterations');
+ assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],tools:['create_booking']}]},WEB_TRIGGER),null);
 });
 
 // Build 6.1 integration (16/12/2026): a reply given from the Conversation Web is recorded with answer_source
@@ -1135,3 +1138,42 @@ test('v0.7.2 an owner clearing an imported preferred response stops it being use
  const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>[],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store:()=>({}),web:()=>({web,checked})});
  assert.equal(hooks.instant('Do you sell veils?')?.answer,undefined);
 }));
+
+// 2026.12.16v0.80 (Paul, 16/12/2026): the strict order instant replies, then the Conversation Web, then knowledge.
+// Synthetic data only.
+import {webAnswer,voiceWebReply} from '../../server/shared/web-answer.ts';
+const voiceHooksFor=async(ctx:any,approved:any[]=[])=>{
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const book={web,checked:checkedResponses(web,await approvedTextFor(ctx.service,workspace.id))};
+ const live=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ return voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},web:()=>book});
+};
+
+// A step whose next step is a booking offer (Build with AI's default "Book an appointment" sets it) answers first.
+const OFFER_GRAPH={...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'calendar'}]};
+test('v0.80 order (text): a Conversation Web step that offers an appointment gives its answer first, before knowledge; asking to book goes to booking',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);webLive(calls,seen);
+ await saveAndPublish(ctx,OFFER_GRAPH);
+ const out=await ask(ctx,WEB_TRIGGER);
+ assert.equal(out.status,200);assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(WEB_RESPONSE)),'Live is given the step\'s answer');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');assert.equal(calls.search,0,'not answered from knowledge');
+ assert.equal(readState(ctx.tables.Conversation.find((c:any)=>c.id===out.data.conversationId)).web.node,'alterations','the visitor is on the step, so its appointment method applies to what follows');
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{const plain=await ask(ctx,WEB_TRIGGER);assert.equal(plain.data.answer.startsWith(WEB_RESPONSE),true,'previous engine: the answer first');}
+ finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+ const workspace=ctx.tables.Workspace[0];const web=await publishedWeb(ctx.service,workspace);
+ const booking=await webAnswer({web,workspace,message:'Can I book an appointment for alterations?',approvedText:async()=>WEB_KNOWLEDGE,bookingAsked:true});
+ assert.equal(booking,null,'a visitor asking to book is left to the booking path');
+})));
+
+test('v0.80 order (voice): a step that offers an appointment is spoken first; asking to book goes to booking',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,OFFER_GRAPH);
+ const hooks=await voiceHooksFor(ctx);
+ assert.equal(hooks.instant(WEB_TRIGGER)?.said,WEB_RESPONSE);
+ const workspace=ctx.tables.Workspace[0];const web=await publishedWeb(ctx.service,workspace);
+ assert.equal(voiceWebReply({web,checked:checkedResponses(web,WEB_KNOWLEDGE),workspace,message:WEB_TRIGGER,bookingAsked:true}),null);
+}));
+
