@@ -246,12 +246,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // Build 6.1.1: the phone profile. The answer stops at once on this phone (muted here, and the server told) when the
   // microphone check confirms voice over it; the server then cancels the reply and clears its audio.
   if(realtime&&result.confirmSpeech===true){phoneMode=true;
-   const confirmVoice=()=>{if(closed||!lease)return;debug.log('voice over the answer: stopping it '+JSON.stringify(voiceCheck?.last||{}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
+   const confirmVoice=()=>{if(closed||!lease)return;debug.log('voice over the answer: stopping it '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
     void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).catch(()=>{});};
    touchGuard=(dependencies.createTouchGuard||createTouchGuard)({target:dependencies.touchTarget||globalThis});
    micLevel=(dependencies.createMicLevel||createMicLevel)(stream,dependencies);
-   voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:confirmVoice,onIgnore:reason=>debug.log('not an interruption ('+reason+') '+JSON.stringify(voiceCheck?.last||{}))}):null;
-   if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);}
+   voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:confirmVoice,onIgnore:reason=>debug.log('not an interruption ('+reason+') '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}))}):null;
+   if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);debug.log('microphone check '+(micLevel?'on, audio '+micLevel.state:'unavailable: waiting for words'));}
   if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.

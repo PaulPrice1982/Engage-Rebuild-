@@ -34,6 +34,8 @@ export const PHONE_TURN={threshold:0.8,prefix_padding_ms:400} as const;
 export const MIN_SPEECH_MS=300;
 // When a transcription fails, words may have been lost: the turn is kept only for clearly sustained speech.
 export const FAILED_TRANSCRIPT_MIN_MS=700;
+// A stopped answer is followed by a reply even without words only when the voice lasted this long (v0.101).
+export const BARGE_REPLY_MIN_MS=700;
 const SHORT_ANSWERS=new Set(['yes','yeah','yep','yup','no','nope','ok','okay','sure','stop','wait','hello','hi','hey','pardon','sorry','what']);
 // Fillers and noises on their own are not a turn. Transcribers often write a noise as a bracketed tag ("[coughs]",
 // "(tapping)", "*click*"), which is removed first.
@@ -49,9 +51,19 @@ export function speechDuration(item:{audioStart?:number,audioEnd?:number,started
  if(Number.isFinite(item.startedAt)&&Number.isFinite(item.stoppedAt))return Math.max(0,Number(item.stoppedAt)-Number(item.startedAt)-silenceMs);
  return null;
 }
+// v0.101 (audit): what the transcriber writes for a TV, a radio or room noise when nobody spoke to the phone. Said
+// alone, these count as noise unless the speech lasted HALLUCINATION_MIN_MS or the phone's own microphone heard voice.
+// "yes", "no" and "okay" are not on the list: they are real answers to the assistant's questions, and a quick "okay"
+// must not be lost; they still need MIN_SPEECH_MS or to be the only word.
+const HALLUCINATIONS=new Set(['you','thank you','thanks','thank you very much','thank you so much','thanks for watching','thank you for watching',
+ 'bye','bye bye','goodbye','so','the','i','oh','subtitles','please subscribe','thanks for listening','thank you for listening']);
+export const HALLUCINATION_MIN_MS=800;
+export const likelyHallucination=(text:string)=>HALLUCINATIONS.has(words(text).join(' '));
 // Whether a finished segment is the visitor speaking: real words, and long enough or one short answer word.
-export function confirmedSpeech(text:string,ms:number|null,{minMs=MIN_SPEECH_MS}:{minMs?:number}={}){
+// voiceConfirmed: the phone's microphone heard sustained voice during the segment. ms null: the length is unknown.
+export function confirmedSpeech(text:string,ms:number|null,{minMs=MIN_SPEECH_MS,voiceConfirmed=false}:{minMs?:number,voiceConfirmed?:boolean}={}){
  if(!realWords(text))return false;
+ if(likelyHallucination(text)&&!voiceConfirmed&&(ms===null||ms<HALLUCINATION_MIN_MS))return false;
  if(ms===null||ms>=minMs)return true;
  const list=words(text);return list.length===1&&SHORT_ANSWERS.has(list[0]);
 }
@@ -84,9 +96,8 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
  const forget=(key:string)=>{items.delete(key);if(current===key)current='';};
  const hold=(event:any)=>{const key=keyOf(event)||current;const item=key?items.get(key):undefined;if(!item)return false;
   if(event.type==='input_audio_buffer.speech_stopped'){item.stoppedAt=now();if(Number.isFinite(event.audio_end_ms))item.audioEnd=Number(event.audio_end_ms);event={...event,engage_stopped_at:item.stoppedAt};}
-  // Once the visitor's voice has stopped the answer the turn is theirs, so its events pass straight on. Otherwise the end
-  // of speech waits for the words, so a holding line is never armed for a noise.
-  if(item.confirmed&&item.bargedIn&&!item.events.length){deliver(event);return true;}
+  // The end of speech always waits for the decision, even after the visitor's voice stopped the answer, so a holding
+  // line is never armed for a turn that gets no reply.
   item.events.push(event);return true;};
  return {
   handle(event:any){
@@ -97,14 +108,20 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
      while(items.size>8)items.delete(items.keys().next().value as string);return;}
     case 'input_audio_buffer.speech_stopped':case 'input_audio_buffer.committed':if(hold(event))return;break;
     case 'conversation.item.input_audio_transcription.completed':case 'conversation.item.input_audio_transcription.failed':{
-     const key=keyOf(event)||current,item=key?items.get(key):undefined;if(!item)break;forget(key);
+     const key=keyOf(event)||current,item=key?items.get(key):undefined;
+     // v0.101 (audit): a segment no longer held (more than eight at once) still gets its reply when it has real words,
+     // so the turn is never silent.
+     if(!item){if(!type.endsWith('.failed')&&confirmedSpeech(String(event.transcript||''),null)){send({type:'response.create'});deliver(event);onDecision({item:key,outcome:'reply',reason:'words',speechMs:null});return;}break;}
+     forget(key);
      const failed=type.endsWith('.failed'),ms=speechDuration(item,{prefixMs,silenceMs});
-     const ok=failed?ms!==null&&ms>=FAILED_TRANSCRIPT_MIN_MS:confirmedSpeech(String(event.transcript||''),ms,{minMs});
+     const ok=failed?ms!==null&&ms>=FAILED_TRANSCRIPT_MIN_MS:confirmedSpeech(String(event.transcript||''),ms,{minMs,voiceConfirmed:item.confirmed});
      if(item.confirmed){
       // The visitor's voice already stopped the answer: the turn goes on, and the reply follows even when the words
       // were lost, so the call does not fall silent.
-      if(ok||item.bargedIn){flush(item);send({type:'response.create'});deliver(event);onDecision({item:key,outcome:'barge_in',reason:ok?'words':'voice',speechMs:ms});return;}
-      // Nothing was stopped and no words came: noise after all. The brain only heard that speech started.
+      // v0.101 (audit): the widget is in an iframe, so a scroll of the host page is not seen by the touch guard. When the
+      // stopped answer turns out to have been short and wordless (ms under BARGE_REPLY_MIN_MS), nothing is asked for.
+      if(ok||(item.bargedIn&&ms!==null&&ms>=BARGE_REPLY_MIN_MS)){flush(item);send({type:'response.create'});deliver(event);onDecision({item:key,outcome:'barge_in',reason:ok?'words':'voice',speechMs:ms});return;}
+      // No words came (and nothing was stopped, or only briefly): noise after all. The brain only heard that speech started.
       item.events=[];if(event.item_id)send({type:'conversation.item.delete',item_id:String(event.item_id)});
       onDecision({item:key,outcome:'dropped',reason:'no_words',speechMs:ms});return;}
      if(!ok){item.events=[];if(event.item_id)send({type:'conversation.item.delete',item_id:String(event.item_id)});
@@ -126,7 +143,7 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
   // The phone's browser heard sustained voice (not a touch) while the assistant was speaking: the answer stops now
   // and the brain is told the visitor is speaking, without waiting for the transcript. Returns whether it acted.
   confirmVoice(){const item=current?items.get(current):undefined;if(!item||item.confirmed)return false;
-   item.confirmed=true;item.bargedIn=busy();if(item.bargedIn){stopAnswer();flush(item);}else deliver(item.events.shift());return true;},
+   item.confirmed=true;item.bargedIn=busy();if(item.bargedIn)stopAnswer();if(item.events.length)deliver(item.events.shift());return true;},
   get pending(){return items.size;},
  };
 }

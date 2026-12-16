@@ -6,12 +6,18 @@
 //    the phone's own (echo-cancelled) microphone; voice that lasts VOICE_CONFIRM_MS outside a touch confirms a real
 //    interruption, so the answer stops without waiting for the transcript.
 //  - createVoiceDebug: the ?voicedebug=1 readout. Device class, listening settings and events only: no words, no keys.
+import {sharedAudioContext} from './audioUnlock.js';
 export const TOUCH_GUARD_MS=300;
-export const VOICE_CONFIRM_MS=300;
-export const VOICE_WINDOW_MS=900;
+// v0.101 (audit): a finger counted as down with no touch event for this long is a lost end event, not a touch.
+export const TOUCH_STALE_MS=3000;
+// 220 ms of voice within 1 s of the voice service's speech start. In Chromium with a synthetic voice (2026.12.16), speech
+// that started mid-syllable reached 240 ms in a 900 ms window and was missed at 300 ms; taps and clicks never passed
+// 60 ms. Only the early stop depends on this: the reply still waits for the server to confirm real words.
+export const VOICE_CONFIRM_MS=220;
+export const VOICE_WINDOW_MS=1000;
 
-/** @param {{target?:any,now?:()=>number,guardMs?:number}} [options] */
-export function createTouchGuard({target=globalThis,now=()=>Date.now(),guardMs=TOUCH_GUARD_MS}={}){
+/** @param {{target?:any,now?:()=>number,guardMs?:number,staleMs?:number}} [options] */
+export function createTouchGuard({target=globalThis,now=()=>Date.now(),guardMs=TOUCH_GUARD_MS,staleMs=TOUCH_STALE_MS}={}){
  let down=0,last=-Infinity;
  const touchLike=event=>!event?.pointerType||event.pointerType==='touch'||event.pointerType==='pen';
  const handlers={
@@ -20,25 +26,33 @@ export function createTouchGuard({target=globalThis,now=()=>Date.now(),guardMs=T
   pointerdown:event=>{if(touchLike(event)){down++;last=now();}},pointermove:event=>{if(touchLike(event)&&down>0)last=now();},
   pointerup:event=>{if(touchLike(event)){down=Math.max(0,down-1);last=now();}},pointercancel:()=>{down=0;last=now();},
   scroll:()=>{last=now();},
+  // v0.101 (audit): the page hidden, left or losing focus ends any touch, so a lost end event cannot latch the guard.
+  visibilitychange:()=>{if(target?.document?.visibilityState==='hidden'||globalThis.document?.visibilityState==='hidden')down=0;},
+  pagehide:()=>{down=0;},blur:()=>{down=0;},
  };
  const options={capture:true,passive:true};
  try{for(const [name,handler] of Object.entries(handlers))target?.addEventListener?.(name,handler,options);}catch{}
  return {
-  active(){return down>0||now()-last<guardMs;},
+  active(){const since=now()-last;return (down>0&&since<staleMs)||since<guardMs;},
   dispose(){try{for(const [name,handler] of Object.entries(handlers))target?.removeEventListener?.(name,handler,options);}catch{}},
  };
 }
 
 // The microphone level (root mean square, 0 to 1) from the call's own stream, or null where audio analysis is missing.
+// v0.101 (audit): on the page's shared AudioContext (audioUnlock.js), which the voice button's tap has already resumed.
+// A context made later, outside the tap, can stay suspended on an iPhone and read silence. state is shown in the readout.
 export function createMicLevel(stream,dependencies={}){
- const Context=dependencies.AudioContext||globalThis.AudioContext||globalThis.webkitAudioContext;
- if(!Context||!stream)return null;
+ if(!stream)return null;
+ let context=null;try{context=(dependencies.sharedAudioContext||sharedAudioContext)();}catch{context=null;}
+ if(!context)return null;
  try{
-  const context=new Context(),source=context.createMediaStreamSource(stream),analyser=context.createAnalyser();analyser.fftSize=512;source.connect(analyser);
+  const source=context.createMediaStreamSource(stream),analyser=context.createAnalyser();analyser.fftSize=512;source.connect(analyser);
   const data=new Float32Array(analyser.fftSize);
   return {
-   level(){try{context.resume?.()?.catch?.(()=>{});analyser.getFloatTimeDomainData(data);let sum=0;for(const v of data)sum+=v*v;return Math.sqrt(sum/data.length);}catch{return 0;}},
-   dispose(){try{source.disconnect();}catch{}try{context.close?.()?.catch?.(()=>{});}catch{}},
+   level(){try{if(context.state==='suspended')context.resume?.()?.catch?.(()=>{});analyser.getFloatTimeDomainData(data);let sum=0;for(const v of data)sum+=v*v;return Math.sqrt(sum/data.length);}catch{return 0;}},
+   get state(){return String(context.state||'');},
+   // The shared context stays open for the page's other sound; only this call's nodes are disconnected.
+   dispose(){try{source.disconnect();}catch{}try{analyser.disconnect();}catch{}},
   };
  }catch{return null;}
 }
