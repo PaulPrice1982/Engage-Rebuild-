@@ -597,7 +597,7 @@ export async function liveChatTurn(ctx:any){
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};
  if(pacedRemoved)(turnTrace as any).paced_question_removed=true;
- // 6.1.1: a can't-help reply is a gap for the business (conversation-analysis.ts replyGap no_match): nothing answered it.
+ // 6.1.1: a can't-help reply is a gap for the business (conversation analysis replyGap no_match): nothing answered it.
  if(cantHelpTurn)Object.assign(turnTrace as any,{answer_status:'no_match',answer_source:'none',cant_help:true});
  // Build 6.1: where this reply came from, stored for the business's Conversations view only (never sent to the visitor).
  const sourceOfReply=injection?(injection==='booking_without_form'?replySource('booking','Booking options'):replySource('guard')):plan.repeat?replySource('question',plan.repeat.wording)

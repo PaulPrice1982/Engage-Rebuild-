@@ -229,7 +229,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
  const dir=mkdtempSync(join(tmpdir(),'engage-latency-'));
  const ORIGIN='https://latency.invalid';
  Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
-  PUBLIC_ORIGIN:ORIGIN,OPENAI_API_KEY:'sk-latency-bench-stub-not-a-key',ANSWER_WARM:'off',MEMORY_AND_WARM:'off',ENGAGE_INTERNAL_SECRET:'b'.repeat(48),
+  PUBLIC_ORIGIN:ORIGIN,OPENAI_API_KEY:'sk-synthetic-latency-bench-stub-not-a-key',ANSWER_WARM:'off',MEMORY_AND_WARM:'off',ENGAGE_INTERNAL_SECRET:'b'.repeat(48),
   ENGAGE_CAPABILITIES:'guided_handoff,live_voice,conversation_examples,platform_guardrails',LIVE_VOICE_MAX_SESSIONS:'1000',ENGAGE_VOICE_PLATFORM_CEILING:'1000000'});
  delete process.env.ENGAGE_PROVIDER_STUB;
  const quiet=console.error;console.error=()=>{};
