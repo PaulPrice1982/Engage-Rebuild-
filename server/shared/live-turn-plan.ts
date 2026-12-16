@@ -141,7 +141,9 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  askNext=askNext.filter(concept=>!settled.has(concept));
  // Build six: Helpful first holds qualifying questions until the visitor shows interest (pace.ts), and a turn that sends
  // a next-step message asks nothing else.
- const paced=!!pace&&(pace.questionAllowed===false||pace.nextStep===true||pace.followUp===false);
+ // 2026.12.16v0.79 (release audit, MAJOR): after interest (pace.intent) the stop rules (followUp false) never drop the
+ // flow's or question bank's next required question.
+ const paced=!!pace&&(pace.questionAllowed===false||pace.nextStep===true||(pace.followUp===false&&pace.intent!==true));
  if(paced)askNext=[];
  const declined=Object.entries<any>(working.facts||{}).filter(([,f])=>f?.status==='declined').map(([c])=>c);
  const settledList=[...settled];

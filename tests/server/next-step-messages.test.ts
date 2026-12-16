@@ -910,7 +910,11 @@ test('6.1.1 can\'t help, voice: booking_options with reason cant_help puts the c
 // 2026.12.16v0.74 (release audit of v0.68): the ignored, declined, specific-request and question rules caught too little.
 test('6.1.1 audit: a question of the visitor\'s own, or a short no, ignores the assistant\'s question; the next reply asks none',()=>{
  const asked=said('Do you have lace dresses?','Yes, several. When is the wedding?');
- for(const text of ['do you do alterations','What time do you open?','nah','Nope','no','not yet','Maybe later','later.'])assert.equal(questionIgnored({text,history:asked}),true,text);
+ // 2026.12.16v0.79 (release audit, MAJOR): the test was wrong for the new rule, so it changes. A short "no", "nah" or
+ // "nope" now declines only an offer or invitation, so those three are checked against an offer below; "not yet",
+ // "maybe later" and "later" still decline any question.
+ for(const text of ['do you do alterations','What time do you open?','not yet','Maybe later','later.'])assert.equal(questionIgnored({text,history:asked}),true,text);
+ for(const text of ['nah','Nope','no'])assert.equal(questionIgnored({text,history:said('Do you have lace dresses?','Yes. Would you like to book a fitting?')}),true,text);
  assert.equal(questionIgnored({text:'Next June',history:asked}),false,'An answer is not ignoring it');
  assert.equal(questionIgnored({text:'No, it is in June',history:asked}),false,'A longer reply that answers is not a decline');
  assert.equal(questionIgnored({text:'How long is a fitting?',history:said('Hello','Hello, welcome. How can I help?')}),false,'A question answers an open invitation; it does not ignore it');
@@ -975,3 +979,77 @@ test('6.1.1 audit: guidance with a Conversation Web that gives no step never say
  typed.planPace={};
  assert.deepEqual(await typed.run('conversation_guidance',{visitor_message:'Hello'}),{note:HELPFUL_NO_STEP});
 });
+
+// 2026.12.16v0.79 (release audit of v0.74, MAJOR): a single "no" to a factual question stopped every later question,
+// including the ones a booking needs, for the rest of the conversation.
+test('6.1.1 audit: "no" to a factual question is an answer; "no" to an offer still declines',()=>{
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ const factual=said('Do you have lace dresses?','Yes, several. Is this your first dress fitting?');
+ for(const text of ['no','No.','nah','nope']){
+  assert.equal(questionIgnored({text,history:factual}),false,text);
+  const ignored=questionIgnored({text,history:factual});
+  assert.equal((pacePatch({behaviour,conversation:{},turn:2,asked:false,offer:false,reply:'Lovely, welcome.',ignored}) as any).pace_ignored,undefined,text+': pace_ignored is not stored');
+  assert.equal(followUpAllowed({text,history:factual}),false,text+': still never two in a row');
+ }
+ assert.equal(followUpAllowed({text:'Thanks',history:[...factual,{role:'visitor',content:'no'},{role:'agent',content:'Lovely, welcome.'}]}),true,'A later question is still allowed');
+ for(const offer of ['Would you like to book a fitting?','Shall I arrange a call?','Would you like to see our lace gowns?','Can I find you an appointment?'])
+  assert.equal(questionIgnored({text:'no',history:said('Hi',offer)}),true,offer);
+ for(const text of ['not yet','maybe later','later'])assert.equal(questionIgnored({text,history:factual}),true,text+': still a decline');
+});
+
+test('6.1.1 audit: after interest, pace_ignored and the cap no longer stop questions; twice in a row and a specific request still do',()=>{
+ const ignored={pace_ignored:true};
+ assert.equal(followUpAllowed({text:'I want to book an appointment',history:said('Hi','Lovely.'),interest:true,conversation:ignored}),true);
+ assert.equal(followUpAllowed({text:'next June',history:said('Hi','Lovely.'),conversation:{pace_ignored:true,pace_intent:true}}),true,'pace_intent on the record counts as interest');
+ const sidestep=said('Hi','When is the wedding?','do you do alterations','Yes, in house.');
+ assert.equal(followUpAllowed({text:'next June',history:sidestep}),false,'Before interest an ignored question still stops them');
+ assert.equal(followUpAllowed({text:'We would love to come in',history:sidestep,interest:true}),true,'After interest it does not');
+ assert.equal(followUpAllowed({text:'How much are they?',history:sidestep,interest:true,conversation:ignored}),false,'Never straight after a specific request');
+ assert.equal(followUpAllowed({text:'next June',history:said('Hi','When is the wedding?'),interest:true,conversation:ignored}),false,'Never twice in a row');
+});
+
+test('6.1.1 audit: the turn plan keeps the flow\'s next required question after interest, even when the stop rules hold this turn',()=>{
+ const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'How much does a gown cost?'};
+ const held=liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:false,followUp:false}} as any);
+ assert.equal(held.paced,true,'Before interest the stop rules hold the question');
+ const interested=liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:false,followUp:false,intent:true}} as any);
+ assert.equal(interested.paced,false,'After interest followUp false does not empty askNext');
+ assert.equal(liveTurnPlan({...base,pace:{questionAllowed:false,offerAllowed:false,nextStep:false,followUp:false,intent:true}} as any).paced,true,'The pace gate itself still holds');
+});
+
+test('6.1.1 audit, Live typed: an ignored question earlier, then interest: the question bank\'s next question is still asked',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;
+ try{
+  process.env.OPENAI_API_KEY='test-key';
+  const seen:string[]=[];let reply='';
+  useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+  const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});
+  const session:any={};
+  const turn=async(message:string,text:string)=>{reply=text;const body=await (await ctx.post(ctx.chat,{message,inputMode:'text',...session})).json();
+   if(body.conversationId){session.conversationId=body.conversationId;session.sessionToken=body.sessionToken||session.sessionToken;}return body;};
+  await turn('Hello','Hello, lovely to hear from you. Is this your first dress fitting?');
+  await turn('no','Lovely, welcome.');
+  assert.notEqual(ctx.tables.Conversation[0].pace_ignored,true,'"no" to a factual question is an answer');
+  const asked=await turn('I am looking for a lace dress','Lace is beautiful. When is the wedding?');
+  assert.equal(asked.answer,'Lace is beautiful. When is the wedding?','After "no" the next question is still allowed');
+  await turn('do you do alterations','Yes, we do alterations in house.');
+  assert.equal(ctx.tables.Conversation[0].pace_ignored,true,'A question in place of an answer is still recorded');
+  const body=await turn('We would love to come in and try some dresses','Wonderful. When is the wedding?');
+  assert.equal(body.answer,'Wonderful. When is the wedding?','The question is kept');
+  assert.match(seen.at(-1)!,/If you ask a question this turn, ask about only this: /,'The question bank\'s next question is given');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+// 2026.12.16v0.79 (release audit): regional voices reach chatWithAgent through converseWithAgent with inputMode voice.
+// Those turns are answered by the previous engine, never by Live, so Live's can't-help fallback (typed) and the realtime
+// voice one (live-voice.ts saveAgent) cannot both fire on one turn. This pins that routing.
+test('6.1.1 can\'t help, regional voice through chatWithAgent: the turn never reaches Live, so no fallback fires twice',()=>withKey(async()=>{
+ let liveCalls=0;
+ useLiveTurn(async()=>{liveCalls++;return {reply:CANT_HELP_LINE,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+ const ctx=await fixture({workspaceExtra:{sector:'bridal',assistant_pace:'helpful_first'}});
+ const body=await (await ctx.post(ctx.chat,{message:'Do you do car hire?',inputMode:'voice'})).json();
+ assert.equal(liveCalls,0,'Live is not called for a voice turn here');
+ assert.ok(!String(body.answer||'').includes(CANT_HELP_OFFER)&&!String(body.answer||'').includes(CANT_HELP_OFFER_VOICE),'No can\'t-help offer from Live');
+ const typed=await (await ctx.post(ctx.chat,{message:'Do you do car hire?',inputMode:'text'})).json();
+ assert.equal(liveCalls,1,'The typed turn does reach Live');assert.equal(typed.answer,CANT_HELP_LINE+' '+CANT_HELP_OFFER);
+}));

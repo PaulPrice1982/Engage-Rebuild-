@@ -324,7 +324,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      // 2026.12.16v0.68 (6.1.1): under Helpful first the follow-up also obeys the stop rules (pace.ts followUpAllowed):
      // none after a specific request, twice in a row, once a question is ignored or declined, or after three before interest.
      const paceHistory=earlier.map(m=>({role:String(m.role||''),content:String(m.content||'')}));
-     if(paced?.helpful){ignoredNow=questionIgnored({text:visitorText,history:paceHistory});if(!followUpAllowed({text:visitorText,history:paceHistory,interest:paced.intent===true,conversation}))follow=null;}
+     // 2026.12.16v0.79 (release audit, MAJOR): after interest the flow's own next question is kept (live-turn-plan.ts).
+     if(paced?.helpful){ignoredNow=questionIgnored({text:visitorText,history:paceHistory});if(paced.intent!==true&&!followUpAllowed({text:visitorText,history:paceHistory,interest:false,conversation}))follow=null;}
      // Build 6.1: under Helpful first the flow's follow-up stays as a conversational question unless it is an offer or a
      // repeat the pace holds (pace.ts followUpHeld).
      if(stepDue||followUpHeld(follow,paced))follow=null;

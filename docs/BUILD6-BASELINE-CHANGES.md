@@ -138,6 +138,28 @@ plan gives no step this turn now returns the Helpful first note (as with no Conv
 actively baselines moved in one place each: bridal-reply-to-own-question, request 5, the conversation_guidance tool
 output carries the new note. No reply changed. The Helpful first baseline is unchanged.
 
+### Build 6.1.1 (2026.12.16v0.79): one "no" no longer stops the questions a booking needs
+
+Release audit of v0.74 (MAJOR): a short "no" to a factual question ("Is this your first dress fitting?") was recorded
+as declining it (pace_ignored), and from then on no question was asked for the rest of the conversation, even after
+the visitor asked to book: the flow's and question bank's required questions were dropped. Now a short "no", "nah" or
+"nope" declines only an offer or invitation (book, appointment, call, see, would you like, shall I); "not yet", "maybe
+later" and "later" still decline any question. After interest (buying intent this turn or pace_intent on the
+conversation) an earlier ignored question and the cap of three no longer apply; "never twice in a row", "none straight
+after a specific request" and a decline in the same message still do, and on those turns the flow's next required
+question is no longer dropped (live-turn-plan.ts, the typed strip in live-chat.ts, Live voice's pace, and the
+chatWithAgent instant path). Only the Helpful first baseline moved, in two requests:
+
+- bridal-checked-price and garden-checked-price, request 2 (a price question, which is both interest and a specific
+  request): THIS TURN said to do exactly what the visitor asked and ask no question; it now gives the question bank's
+  next question ("If you ask a question this turn, ask about only this: What they are looking for. One question at
+  most."). Plain and Book actively baselines are unchanged.
+
+One existing test changed because the new rule made it wrong: tests/server/next-step-messages.test.ts "6.1.1 audit: a
+question of the visitor's own, or a short no, ignores the assistant's question" expected "nah", "Nope" and "no" to
+decline "When is the wedding?". Those three are now checked against an offer ("Would you like to book a fitting?");
+"not yet", "Maybe later" and "later." are still checked against the factual question.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by

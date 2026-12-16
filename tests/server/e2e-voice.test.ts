@@ -803,3 +803,19 @@ test('6.1.1 can\'t help, voice: the line said with no tool call still opens the 
  assert.ok(!String(hello.reply.answer||'').includes(CANT_HELP_OFFER_VOICE),'No offer is added after a greeting');
  await c.stop();
 });
+
+// 2026.12.16v0.79 (release audit of v0.74, MAJOR): one ignored question and then interest no longer drops the flow's
+// next required question on a voice call.
+test('6.1.1 audit, voice: an ignored question earlier, then interest: the flow\'s next question is still given to Live',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1'],assistant_behaviour:{goal:'qualify_and_book',pace:'helpful_first',opening:'Hello, welcome to Harbour Gowns.'}});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions from approved prices, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ c.speak('Hello');c.respond([say('Hello! Is this your first dress fitting?')]);await c.turn();
+ c.speak('No');c.respond([say('Lovely, welcome.')]);await c.turn();
+ c.speak('Do you do alterations?');c.respond([say('Yes, we do alterations in house.')]);await c.turn();
+ const guided=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200. When is the wedding?');
+ assert.ok(Array.isArray(guided.outputs[0].ask_next)&&guided.outputs[0].ask_next.length>0,'The flow\'s next question is still asked: '+JSON.stringify(guided.outputs[0]));
+ await c.stop();
+});

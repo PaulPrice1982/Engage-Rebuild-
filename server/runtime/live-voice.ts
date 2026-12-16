@@ -611,7 +611,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   live.pace=(said:any)=>{const text=String(said?.text||lastVisitor.text||'');const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text});
    if(!gate.helpful)return null;
    const followUp=followUpAllowed({text,history:paceHistory,interest:gate.intent===true,conversation});
-   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{})};};
+   // 2026.12.16v0.79 (release audit, MAJOR): intent goes with it, so the flow's next required question is still asked.
+   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{}),...(gate.intent===true?{intent:true}:{})};};
   const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
    const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText),reply:String(reply||''),ignored:questionIgnored({text:String(visitorText||''),history:paceHistory})});
    paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();

@@ -407,7 +407,7 @@ export async function liveChatTurn(ctx:any){
  // false: THIS TURN says to do what was asked and ask nothing, and a trailing question is removed below.
  const paceHistory=(history||[]).map((m:any)=>({role:String(m.role||''),content:String(m.content||'')}));
  const followUp=gate.helpful?followUpAllowed({text:visitorText,history:paceHistory,interest:gate.intent===true,conversation}):undefined;
- const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires,...(followUp===false?{followUp}:{})}:null;
+ const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires,...(followUp===false?{followUp}:{}),...(gate.intent===true?{intent:true}:{})}:null;
  // 2026.12.16v0.7: when the visitor's words enter a Conversation Web route, approved knowledge is read (cached per
  // knowledge revision) so the step's preferred response can be checked and given to Live before knowledge.
  if(graph&&!ctx.webPreferred?.answer&&selectRoute(graph,{message:visitorText,intent:classifyIntent(visitorText),intents:classifyIntents(visitorText),state:live.state}))
@@ -494,6 +494,9 @@ export async function liveChatTurn(ctx:any){
  let cantHelpTurn=false;
  const ownLine=businessCantHelpLine(ctx.behaviour,workspace);
  const saidLine=saidCantHelp(answer)?CANT_HELP_LINE:saysLine(answer,ownLine)?ownLine:'';
+ // 2026.12.16v0.79 (release audit): channel is never 'voice' here in practice. chatWithAgent sends turns with
+ // inputMode voice (the regional voices, through converseWithAgent) to the previous engine, not to Live
+ // (chatWithAgent livePrefetch), and the OpenAI realtime voice saves its own replies in live-voice.ts (saveAgent).
  if(answerStatus==='answered'&&!plan.repeat&&!injection&&channel!=='voice'&&saidLine){
   cantHelpTurn=true;
   if(!live.cantHelp&&ctx.guardrails?.offerHandoffForMissingDetail!==false)await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
@@ -524,7 +527,10 @@ export async function liveChatTurn(ctx:any){
   // callback offer the pace does not allow is removed (withoutPacedQuestion's own offer check). A next-step turn still
   // ends on no qualifying question or offer, as before.
   // 6.1.1: on a turn where no question of its own is allowed (followUp false) any trailing question is removed too.
-  const qualifying=(sentence:string)=>(nextStepDue&&!!questionConcept(sentence,questions))||followUp===false;
+  // 2026.12.16v0.79 (release audit, MAJOR): after interest, a turn whose plan still asks the flow's next required question
+  // keeps it.
+  const keepAsked=gate.intent===true&&(plan.askNext||[]).length>0;
+  const qualifying=(sentence:string)=>(nextStepDue&&!!questionConcept(sentence,questions))||(followUp===false&&!keepAsked);
   const held=withoutPacedQuestion(answer,{isQualifying:qualifying});
   if(held.removed){answer=held.text;pacedRemoved=true;}
  }
