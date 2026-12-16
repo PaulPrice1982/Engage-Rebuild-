@@ -1,6 +1,6 @@
 import {emailDisplay,emailCaption} from '@/lib/contactDisplay';
 import NextStepText from './NextStepText';
-import {ALL_HOLDING_LINES,nextHoldingLine} from '../../../server/shared/holding-lines.mjs';
+import {ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS} from '../../../server/shared/holding-lines.mjs';
 // The line ends with an ellipsis on screen while the reply is being checked.
 const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
 import ConversationForm from './ConversationForm';
@@ -86,6 +86,14 @@ const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{ret
 const withoutSources=message=>{if(!message||typeof message!=='object'||!('sources' in message))return message;const copy={...message};delete copy.sources;return copy;};
 // Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
 const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
+// Build 6.1 sequencing (16/12/2026): resolves once what was just added has been drawn (two frames), or after 50 ms at
+// most (a hidden tab draws no frames). The checked reply replaces an instant reply only after the instant reply is on
+// screen, so the two are never drawn over each other, and the checked reply is held back by one frame at most.
+export const afterPaint=()=>new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve(undefined);}};
+ try{const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);frame(()=>frame(finish));setTimeout(finish,50);}catch{finish();}});
+// Build 6.1 sequencing: the rotating holding line shows only while nothing of the reply is on screen yet. Once an instant
+// or early reply is showing, no hold statement is drawn under or over it.
+export const showsHoldingLine=({busy,restoring=false,slowReply,messages=[]})=>!!busy&&(!!restoring||(!!slowReply&&!messages.some(m=>m?.early)));
 function reportDisplayed(sentAt,body,shownMs=null){
  try{
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
@@ -177,7 +185,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // page and scrolls the launcher's panel, so the chat showed shifted up and left inside its panel, the first message cut
   // off and an empty band at the bottom, until the next message scrolled it back.
   const showLatest = (behavior = 'auto') => {const box=historyRef.current;if(!box)return;atLatestRef.current=true;const top=Math.max(0,box.scrollHeight-box.clientHeight);if(typeof box.scrollTo==='function')box.scrollTo({top,behavior});else box.scrollTop=top;};
-  // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
+  // Holding line: shown only when the reply is still not on screen at the 2 s mark (Build 6.1), so instant replies never flash it.
   const [slowReply, setSlowReply] = useState(false);
   // v0.14: a varied holding line, never the same twice running (Live's own line replaces it when it arrives).
   // RC2.1: the shared set of 50 (server/shared/holding-lines.mjs), none repeated in a conversation until all are used,
@@ -309,8 +317,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, []);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
-    const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));
-    const timer=setTimeout(()=>setSlowReply(true),500);
+    // Build 6.1 sequencing (product owner, 16/12/2026): replaces the line at half a second. The answer is due within 2 s;
+    // only when it is not on screen by then does the holding line appear, at the 2 s mark (TEXT_HOLD_AFTER_MS, drawn by
+    // 2 s), then change to the next line of the rotation every HOLD_ROTATE_MS (one line at a time, in place, never a
+    // repeat) until the answer starts, when it goes at once (showsHoldingLine).
+    const pick=()=>{const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));};
+    let timer=setTimeout(function hold(){if(!busyRef.current)return;pick();setSlowReply(true);timer=setTimeout(hold,HOLD_ROTATE_MS);},TEXT_HOLD_AFTER_MS);
     return ()=>clearTimeout(timer);
   }, [busy]);
 
@@ -353,16 +365,19 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         conversationRef.current = data.conversationId;
         tokenRef.current = data.sessionToken || tokenRef.current;
         try { sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
-        setMessages(prev=>[...prev,{role:'agent',content:data.answer,early:true}]);
+        // Build 6.1 sequencing: a holding line from the server is not shown as a second hold statement: the chat's own
+        // rotating line covers the wait from the 2 s mark. A real early reply is shown as a message.
+        if(!data.holding)setMessages(prev=>[...prev,{role:'agent',content:data.answer,early:true}]);
         earlyMs=Math.round(now()-sentAt);
-        const early=data;
+        const early=data,painted=afterPaint();
         const pushed=response?.rest?await response.rest:null;
         const pushedOutcome=pushed?collectedOutcome(pushed.status,pushed.data):undefined;
         const full=pushedOutcome!==undefined?pushedOutcome:await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
         // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
-        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
+        if(!full){setMessages(prev=>early.holding?[...prev,{role:'agent',content:SLOW_REPLY}]:prev.map(m=>m.early?{...m,early:false}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
         data=full;
+        await painted;
         setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
       }
       if (data?.error) throw new Error(data.error);
@@ -750,7 +765,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         ))}
 
         {/* L8: no live region of its own: the conversation log around it already announces it once, as it appears. */}
-        {busy && (restoring || slowReply) && (
+        {showsHoldingLine({busy,restoring,slowReply,messages}) && (
           <div data-holding="" className="flex items-start gap-2">
             <img src={logo} alt="" aria-hidden="true" data-message-logo="" onError={logoFailed} className="mt-0.5 h-7 w-7 shrink-0 rounded-full border border-border bg-white object-contain"/>
             <div className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">

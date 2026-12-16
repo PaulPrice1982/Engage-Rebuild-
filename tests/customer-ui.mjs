@@ -2,7 +2,7 @@ import {formatDate,formatDateTime,formatZonedDateTime,formatBookingTime} from '.
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import {dateWords,dateTimeWords} from '../src/lib/dateWords.js';
-import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
+import {ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS} from '../server/shared/holding-lines.mjs';
 // Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
 import {messageSourceLabel} from '../server/shared/message-source.mjs';
 import {colourProblems} from '../server/shared/widget-colours.mjs';
@@ -80,7 +80,7 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // Product and page cards (2026-12-09): the widget renders the card row under a reply as a child component; stubbed like every other child (checked below).
  'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
-const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,messageSourceLabel,
+const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,messageSourceLabel,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
  // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
@@ -388,10 +388,39 @@ for(const cut of [false,true]){const calls=[];const streams=[];
  let view=heldChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=heldChat.render(chatProps);
  const sent=nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  view=heldChat.render(chatProps);const early=nodes(view).some(n=>n.props&&'data-holding' in n.props);
- await new Promise(r=>setTimeout(r,650));view=heldChat.render(chatProps);
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): the line now appears at the 2 s mark, not at half a
+ // second, so the check looks at 2 s; at half a second nothing is drawn yet.
+ await new Promise(r=>setTimeout(r,650));view=heldChat.render(chatProps);const notYet=!nodes(view).some(n=>n.props&&'data-holding' in n.props);
+ await new Promise(r=>setTimeout(r,1350));view=heldChat.render(chatProps);
  const holding=nodes(view).find(n=>n.props&&'data-holding' in n.props);
- check(!early&&holding&&ALL_HOLDING_LINES.some(line=>words(holding).includes(line.replace(/[.…]+$/,'').slice(0,12))),'RC2.1: with no reply line yet, the rotating holding line appears after half a second');
+ check(!early&&holding&&ALL_HOLDING_LINES.some(line=>words(holding).includes(line.replace(/[.…]+$/,'').slice(0,12))),'RC2.1: with no reply line yet, the rotating holding line appears (Build 6.1: at the 2 s mark)');
+ check(notYet,'6.1 sequencing: no holding line before the 2 s mark');
  release();await sent;}
+// Build 6.1 sequencing (16/12/2026, product owner's timing rules): nothing types over anything else. An instant reply
+// shown first is never joined by a hold statement under it, and the checked reply replaces it only after it has been
+// drawn. When nothing of the answer is on screen, the hold statement appears at the 2 s mark (not before), is the only
+// one on screen (a server holding line is not a second one), changes to the next line of the rotation with no repeat,
+// and goes the moment the answer is drawn.
+for(const kind of ['instant','holding']){let finish;const rest=new Promise(resolve=>{finish=resolve;});
+ const first=kind==='instant'?{answer:'Yes, we do.',partial:true,conversationId:'c-seq',sessionToken:'s-seq',grounded:true,sources:[]}:{answer:'Let me check that for you.',partial:true,holding:true,conversationId:'c-seq',sessionToken:'s-seq',grounded:false,sources:[]};
+ const seqChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,clearTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{stream:async()=>({data:first,rest:rest.then(()=>({status:200,data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-seq',sessionToken:'s-seq',messageId:'m-seq',bd:null}}))}),invoke:async()=>({data:{ok:true}})}}});
+ let view=seqChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=seqChat.render(chatProps);
+ const sent=nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});const t0=Date.now();
+ view=seqChat.render(chatProps);await new Promise(r=>setTimeout(r,20));view=seqChat.render(chatProps);
+ const holdNodes=()=>nodes(view).filter(n=>n.props&&'data-holding' in n.props);
+ await new Promise(r=>setTimeout(r,1500));view=seqChat.render(chatProps);
+ check(holdNodes().length===0&&!words(view).includes('Let me check that for you.'),'6.1 sequencing: no hold statement before the 2 s mark ('+kind+')');
+ await new Promise(r=>setTimeout(r,Math.max(0,2050-(Date.now()-t0))));view=seqChat.render(chatProps);
+ if(kind==='instant')check(words(view).includes('Yes, we do.')&&holdNodes().length===0,'6.1 sequencing: while an instant reply is on screen no hold statement is drawn under it');
+ else{
+  const firstLine=words(holdNodes()[0]||{});
+  check(holdNodes().length===1&&!words(view).includes('Let me check that for you.')&&firstLine.length>0,'6.1 sequencing: at the 2 s mark exactly one hold statement is on screen (the server holding line is not a second one)');
+  await new Promise(r=>setTimeout(r,3100));view=seqChat.render(chatProps);
+  const nextLine=words(holdNodes()[0]||{});
+  check(holdNodes().length===1&&nextLine!==firstLine&&nextLine.length>0,'6.1 sequencing: the hold statement rotates in place to a different line, one at a time');}
+ finish();await sent;view=seqChat.render(chatProps);
+ check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2&&holdNodes().length===0,'6.1 sequencing: the checked reply follows ('+kind+'), drawn once, and the hold statement stops at once');}
 // v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
 // control, and the person's messages arrive by polling without touching the reply path.
 {const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};
@@ -1628,7 +1657,7 @@ console.log('9 small talk staff rule checks passed.');
   return {data:{}};};
  const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
- const chat=cMount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=cMount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return JSON.stringify({id:'c1',token:'t1'});},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};
@@ -1860,7 +1889,7 @@ console.log('9 small talk staff rule checks passed.');
  const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
  let configState='on';const asked=[];
  const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
- const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
@@ -1883,7 +1912,7 @@ console.log('9 small talk staff rule checks passed.');
  const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
  const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
  let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
- const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
@@ -1907,7 +1936,7 @@ console.log('9 small talk staff rule checks passed.');
  let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
  const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
-  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
    useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
  const props={config:{greeting:'Hello',logoUrl:'https://logo.example/missing.png'},workspaceKey:'demo-key'};
@@ -1996,7 +2025,7 @@ console.log('9 small talk staff rule checks passed.');
  let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
  const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
-  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
    useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
  const saved=new Map();const local={getItem:k=>saved.has(k)?saved.get(k):null,setItem:(k,v)=>saved.set(k,String(v))};const sent=[];

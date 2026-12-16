@@ -248,9 +248,12 @@ test('user voice targets (09/12/2026): instant 1 s on Engage time, validated 2 s
 test('Live voice holding line: the rotation is said on a slow turn only, never repeated, and never over a forced reply',async()=>{
  const {createLiveVoiceBrain,HOLDING_AFTER_MS,liveVoiceHoldingMs}=await import('../../server/runtime/live-brain-voice.ts');
  const {nextHoldingLine,VOICE_HOLDING_LINES}=await import('../../server/shared/holding-lines.mjs');
- assert.equal(HOLDING_AFTER_MS,700);
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): the first line is due at the 2 s mark from the end of
+ // speech, not 700 ms after the end-of-speech event, so 700 is no longer the right default: it is 2000 less the 650 ms
+ // end-of-speech silence and the 250 ms for the line to start.
+ assert.equal(HOLDING_AFTER_MS,1100);
  const env=process.env.LIVE_VOICE_HOLDING_MS;
- try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),700);}
+ try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),1100);}
  finally{if(env===undefined)delete process.env.LIVE_VOICE_HOLDING_MS;else process.env.LIVE_VOICE_HOLDING_MS=env;}
  const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
  const make=(extra:any={})=>{const sent:any[]=[],used:string[]=[];

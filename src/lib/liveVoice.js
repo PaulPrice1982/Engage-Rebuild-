@@ -97,10 +97,17 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  // localInstantSeqs: reply clips that are an instant reply played from recordings (the server has Live say the words
  // if they fail to play, so no playback error is shown for them).
  let holdingFailed=false,reportFailure=()=>{},reportStarted=()=>{},playingCue=0;const localInstantSeqs=new Set();
+ // Build 6.1 sequencing (16/12/2026): one wait is from the visitor starting to speak to the answer. The server cues the
+ // holding lines of a long wait in turn (from the 2 s mark); here a line plays only when nothing else is playing, never
+ // twice in one wait (heldThisWait: the clips played), and none once any answer has begun (answerBegun: the assistant's
+ // own audio or a reply clip). instantPlaying: the reply clip now playing is an approved instant reply; it is never cut or talked
+ // over by the assistant's own audio, which stays muted until the instant reply has ended (nativeHeldBack).
+ let heldThisWait=new Set(),answerBegun=false,instantPlaying=false,nativeHeldBack=false;
+ const newWait=()=>{heldThisWait=new Set();answerBegun=false;};
  const holdingLoaded=()=>!!holdingClips&&holdingClips.size>0&&!holdingFailed;
  const failHolding=()=>{if(holdingFailed)return;holdingFailed=true;holdingPlayer?.interrupt();hooks.clip('holding','interrupted','failed');reportFailure();};
  const stopHolding=reason=>{if(holdingPlayer?.interrupt())hooks.clip('holding','interrupted',reason);};
- const stopClips=reason=>{stopHolding(reason);const active=!!clips?.interrupt();if(active)hooks.clip('reply','interrupted',reason);return active;};
+ const stopClips=reason=>{stopHolding(reason);instantPlaying=false;const active=!!clips?.interrupt();if(active)hooks.clip('reply','interrupted',reason);return active;};
  // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
  const stopForVisitor=()=>{if(stopClips('visitor')){playing=false;onset?.stop();onState('listening');}};
  const receiveHolding=data=>{
@@ -117,11 +124,13 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   if(!clip||!holdingPlayer){failHolding();return;}
   // Never over the visitor, the assistant's own voice or a reply clip.
   if(visitorSpeaking||nativePlaying||clips?.playing||holdingPlayer.playing)return;
-  playingCue=Number(cue.seq);
+  // Never the same holding line twice in one wait, and never one once the answer has begun.
+  if(heldThisWait.has(cue.n)||answerBegun)return;
+  playingCue=Number(cue.seq);heldThisWait.add(cue.n);
   try{holdingPlayer.enqueue({...clip,text:''});}catch{failHolding();}};
  const greet=async()=>{if(closed||!lease||!providerStarted||greetingRequested||channel?.readyState!=='open')return;greetingRequested=true;try{const {data}=await invoke('manageLiveVoice',{action:'ready',...voiceSession(),...lease});if(data.error)throw Error(data.error);}catch{greetingRequested=false;}};
  const receive=data=>{for(const turn of data.turns||[]){if(turn.seq<=after)continue;after=turn.seq;onTurn(turn);}};
- const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;stopClips('replaced');}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;stopHolding('reply');if(clip.kind==='instant'){localInstantSeqs.add(clip.seq);if(localInstantSeqs.size>64)localInstantSeqs.delete(localInstantSeqs.values().next().value);}clips?.enqueue(clip);}};
+ const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;stopClips('replaced');}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;answerBegun=true;stopHolding('reply');if(clip.kind==='instant'){localInstantSeqs.add(clip.seq);if(localInstantSeqs.size>64)localInstantSeqs.delete(localInstantSeqs.values().next().value);}clips?.enqueue(clip);}};
  const close=()=>{
   if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);detachVisibility();
   signal?.removeEventListener('abort',close);
@@ -168,7 +177,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     if(event.type==='session.created'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');void greet();}
     // P2-03: in a semantic session, speech start ducks the reply; only a confirmed interruption stops it.
     // Build six speed: a holding clip always stops at once when the visitor speaks.
-    if(event.type==='input_audio_buffer.speech_started'){visitorSpeaking=true;stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
+    if(event.type==='input_audio_buffer.speech_started'){visitorSpeaking=true;newWait();stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
     if(event.type==='input_audio_buffer.speech_stopped'){visitorSpeaking=false;bargeIn?.speechStopped();}
     if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
@@ -181,8 +190,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
      onCaption('You',event.transcript.trim(),false,event.item_id);
     }
     // P2-01: the latest owner wins; native speech starting means any queued exact clip is out of date.
-    if(event.type==='output_audio_buffer.started'){stopClips('assistant');nativePlaying=true;hooks.startup('greeting');if(player)player.muted=false;playing=true;onState('speaking');}
-    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){nativePlaying=false;playing=false;onState('listening');}
+    // Build 6.1 sequencing: except over an approved instant reply that is still playing. That reply finishes first; the
+    // assistant's audio stays muted meanwhile (it is out of date: the server cancels it for an instant turn).
+    if(event.type==='output_audio_buffer.started'){answerBegun=true;nativePlaying=true;hooks.startup('greeting');
+     if(instantPlaying&&clips?.playing){stopHolding('assistant');nativeHeldBack=true;if(player)player.muted=true;}
+     else{stopClips('assistant');nativeHeldBack=false;if(player)player.muted=false;}playing=true;onState('speaking');}
+    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){nativePlaying=false;if(nativeHeldBack){nativeHeldBack=false;if(clips?.playing)return;if(player)player.muted=false;}playing=false;onState('listening');}
     return;
    }
    if(event.type==='session.started'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');greet();}
@@ -228,8 +241,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // Receipts from the clip that has just failed (they are reported in the same moment as the error), marked failed so the
   // server can tell a playback failure from the visitor talking over the clip.
   let justReported=[];
-  clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){hooks.clip('reply','start');hooks.startup('greeting');ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{hooks.clip('reply','end');ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');sendReceipts();},
-   onError:message=>{const failed=justReported.filter(receipt=>receipt.status==='unplayed');for(const receipt of failed)receipt.failed=true;justReported=[];
+  clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:(text,clip)=>{instantPlaying=localInstantSeqs.has(clip?.seq);answerBegun=true;if(!closed){hooks.clip('reply','start');hooks.startup('greeting');ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{hooks.clip('reply','end');instantPlaying=false;ownPlayback(nativeHeldBack&&nativePlaying);playing=false;onset?.stop();if(!closed)onState('listening');sendReceipts();},
+   onError:message=>{instantPlaying=false;const failed=justReported.filter(receipt=>receipt.status==='unplayed');for(const receipt of failed)receipt.failed=true;justReported=[];
     const fallback=realtime&&failed.length>0&&failed.every(receipt=>localInstantSeqs.has(receipt.seq));
     ownPlayback(false);playing=false;onset?.stop();if(failed.length)hooks.clip('reply','interrupted','failed');if(!closed){onState('listening');if(!fallback)onError(message);}if(failed.length)sendReceipts();},
    onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();justReported.push(receipt);if(justReported.length===1)queueMicrotask(()=>{justReported=[];});}},dependencies);
