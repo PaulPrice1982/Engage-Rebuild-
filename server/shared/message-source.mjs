@@ -13,6 +13,8 @@ export function messageSourceLabel(message) {
   // was spoken, next-step-turn.ts heardVoiceNextStep).
   if (message.next_step && typeof message.next_step === 'object') return ' · Next-step message' + (message.next_step.spoken_match === false ? ', spoken differently' : '');
   if (instantReplyMessage(message)) return message.turn_trace.instant_cancelled === true ? ' · Instant Reply, interrupted' : ' · Instant Reply';
+  // Build 6.1: a reply given from the Conversation Web (the business's preferred response) says so.
+  if (message.turn_trace && typeof message.turn_trace === 'object' && message.turn_trace.answer_source === 'conversation_web') return ' · Conversation Web';
   const sources = Array.isArray(message.sources) ? message.sources.filter(Boolean) : [];
   if (sources.length) return ' · from ' + sources.join(', ');
   return message.grounded === false ? ' · not covered by knowledge' : '';

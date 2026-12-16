@@ -1014,3 +1014,13 @@ test('matching: a one-word trigger enters its route; Live is given the preferred
  // A booking step, or a visitor asking to book, is left to the booking path.
  assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER),null);
 });
+
+// Build 6.1 integration (16/12/2026): a reply given from the Conversation Web is recorded with answer_source
+// 'conversation_web' (pipeline v0.7). Before this fix the Conversations line under it was blank and the speed dashboard
+// dropped it, because both only knew instant, knowledge and model.
+test('6.1 integration: a Conversation Web reply is labelled in Conversations and counted on the speed dashboard',()=>{
+ const reply={role:'agent',grounded:true,sources:[],turn_trace:{version:2,engine:'conversation_web',channel:'voice',delivery:'web_response',answer_source:'conversation_web'}};
+ assert.equal(messageSourceLabel(reply),' · Conversation Web');
+ assert.equal(answerSource(reply.turn_trace),'conversation_web');
+ assert.equal(answerSource({...reply.turn_trace,engine:'live',delivery:'live',channel:'text',answer_status:'answered'}),'conversation_web');
+});

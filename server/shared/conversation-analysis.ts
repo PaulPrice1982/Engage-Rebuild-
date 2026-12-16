@@ -155,7 +155,7 @@ export function replyGap(reply:any):''|'no_match'|'fallback'|'weak'{
  const layer=String(trace.answer_layer||trace.layer||reply.answer_layer||reply.source_area||'').toLowerCase();
  if(COVERED_LAYERS.has(layer))return '';
  if(FALLBACK_LAYERS.has(layer))return 'fallback';
- if(['instant','knowledge'].includes(String(trace.answer_source||'')))return '';
+ if(['instant','conversation_web','knowledge'].includes(String(trace.answer_source||'')))return '';
  if(trace.engine==='instant'||trace.node||trace.route)return '';
  if(trace.answer_source==='model')return reply.grounded===true?'':'fallback';
  return reply.grounded===true?'':'fallback';
