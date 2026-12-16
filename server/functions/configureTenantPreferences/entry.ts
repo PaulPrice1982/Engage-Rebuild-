@@ -2,12 +2,17 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences,realtimeVoiceFor,liveVoiceFor,syncedVoices} from '../../shared/tenant-preferences.mjs';
-import {bridalDemoKey,bridalLiveProvider} from '../../shared/speech-engine.ts';
+import {bridalDemoKey,bridalLiveProvider,BRIDAL_REALTIME_MODEL} from '../../shared/speech-engine.ts';
 import {AI_CATALOG,tenantAI,validateAI} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,validateElevenVoice} from '../../shared/elevenlabs.ts';
 import {reserveVoiceUse} from '../../shared/voice.ts';
 import {renderAgentSpeech,VOICE_SAMPLE} from '../../shared/agent-speech.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
+import {voiceSample,voiceSampleKey,voiceSampleHeld,warmVoiceSamples} from '../../shared/voice-sample-cache.ts';
+import {providerStubEnabled} from '../../shared/provider-stub.ts';
+import {dbContext} from '../../runtime/store.ts';
+// 2026.12.16 voice speed: the key of the sample for a preview selection (voice-sample-cache.ts).
+const sampleKey=(selection:any)=>selection.voice_provider==='elevenlabs'?voiceSampleKey({provider:'elevenlabs',model:selection.elevenlabs_model,voice:selection.elevenlabs_voice_id,workspaceId:selection.id}):(({speech_model,voice_name})=>voiceSampleKey({provider:'openai',model:speech_model,voice:voice_name}))(validateAI(selection));
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)return Response.json({error:auth.error},{status:auth.status});
@@ -33,16 +38,28 @@ export default async function(req){try{
   const offerEleven=elevenLabsEnabled()&&!liveEngineEnabled();
   return staff?{settings:{...settings,...realtimeSettings},liveEngine:liveEngineEnabled(),catalog:{...catalog,...(offerEleven?{elevenlabs:eleven}:{}),...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
  };
- if(body.action==='get')return Response.json(payload(auth.workspace));
+ if(body.action==='get'){
+  // 2026.12.16 voice speed: the OpenAI voices this page offers are recorded in the background, so a chosen voice's
+  // sample plays as soon as Test voice is pressed. Only with a real provider key; voices already held are skipped.
+  if(!elevenSelected&&process.env.OPENAI_API_KEY&&!providerStubEnabled()&&process.env.VOICE_SAMPLE_WARM!=='off'){
+   // Staff preview only the Standard voice, which is shown while the live engine is off.
+   const model=speechSettings.speech_model,offered=staff?(liveEngineEnabled()?[]:AI_CATALOG.voices[model]||[]):voices.map(item=>item.value);
+   // Outside the request's database context, as the request has finished by the time a recording completes.
+   try{void dbContext.run(undefined,()=>warmVoiceSamples(offered.map(voice=>{const selection={...auth.workspace,voice_provider:'openai',speech_model:model,voice_name:voice};return {key:sampleKey(selection),render:()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY)};}))).catch(()=>{});}catch{console.error('Voice samples could not be prepared.');}
+  }
+  return Response.json(payload(auth.workspace));
+ }
  if(body.action==='preview'){
   const requested=body.settings||{};
   if(requested.realtime_voice_name!==undefined){
    if(!realtime||!REALTIME_VOICES.includes(requested.realtime_voice_name))return Response.json({error:'Choose an available realtime voice.'},{status:400});
    if(!process.env.OPENAI_API_KEY)return Response.json({error:'Configure the OpenAI connection first.'},{status:503});
-   if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached.'},{status:429});
+   // 2026.12.16 voice speed: a sample already recorded (or being recorded) is replayed without another provider call.
+   const key=voiceSampleKey({provider:'openai-realtime',model:BRIDAL_REALTIME_MODEL,voice:requested.realtime_voice_name});
+   if(!voiceSampleHeld(key)&&!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached.'},{status:429});
    try{
-    const {realtimeVoiceSample}=await import('../../runtime/realtime-voice-sample.ts');
-    return Response.json({audio:await realtimeVoiceSample(requested.realtime_voice_name,VOICE_SAMPLE,process.env.OPENAI_API_KEY),mimeType:'audio/wav',sample:VOICE_SAMPLE});
+    const sample=await voiceSample(key,async()=>{const {realtimeVoiceSample}=await import('../../runtime/realtime-voice-sample.ts');return {audio:await realtimeVoiceSample(requested.realtime_voice_name,VOICE_SAMPLE,process.env.OPENAI_API_KEY),mimeType:'audio/wav'};});
+    return Response.json({...sample,sample:VOICE_SAMPLE});
    }catch{return Response.json({error:'OpenAI could not play this realtime voice sample.'},{status:502});}
   }
   let selection;
@@ -64,8 +81,11 @@ export default async function(req){try{
    }
    selection=preview;
   }catch(error){return Response.json({error:error.message},{status:400});}
-  if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Try again later.'},{status:429});
-  try{return Response.json({...await renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY),sample:VOICE_SAMPLE});}
+  // 2026.12.16 voice speed: the sample is recorded once per voice and replayed (voice-sample-cache.ts); only a new
+  // recording counts towards the voice usage limit.
+  const key=sampleKey(selection);
+  if(!voiceSampleHeld(key)&&!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Try again later.'},{status:429});
+  try{return Response.json({...await voiceSample(key,()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY)),sample:VOICE_SAMPLE});}
   catch{return Response.json({error:'The voice sample couldn’t be played. Try again shortly.'},{status:502});}
  }
  if(body.action!=='save')return Response.json({error:'Unknown action.'},{status:400});

@@ -94,6 +94,38 @@ test('voice sample uses an unsaved allowed voice and fixed text without modifyin
   if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;
  }
 });
+// 2026.12.16 voice speed: a voice's sample is recorded once and replayed, and loading the page records the offered
+// voices in the background, so Test voice after choosing a voice plays without a provider call. Before the fix every
+// press synthesised the sample again (1.1 to 2.5 s measured per voice).
+test('voice samples are recorded once per voice, warmed when the page loads, and replayed without a provider call',async()=>{
+ const {clearVoiceSamples}=await import('../../server/shared/voice-sample-cache.ts');clearVoiceSamples();
+ const f=await fixture('configureTenantPreferences',{VoiceUsage:[]});
+ const originalFetch=globalThis.fetch,originalKey=process.env.OPENAI_API_KEY;
+ const requests:any[]=[];
+ process.env.OPENAI_API_KEY='synthetic-preview-key';
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(url,'https://api.openai.com/v1/audio/speech');
+  requests.push(JSON.parse(String(options?.body)).voice);
+  return new Response(Uint8Array.from([1,2,3]));
+ };
+ try{
+  const first=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(first.status,200);assert.deepEqual(requests,['marin']);assert.equal(f.tables.VoiceUsage.length,1);
+  const again=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(again.status,200);assert.equal(again.data.audio,first.data.audio);assert.equal(again.data.sample,first.data.sample);
+  assert.deepEqual(requests,['marin'],'The same voice is not synthesised twice');assert.equal(f.tables.VoiceUsage.length,1,'A replay does not count towards the voice limit');
+  const page=await f.call({action:'get'});
+  const offered=page.data.catalog.voiceChoices.map((item:any)=>item.value);
+  assert.ok(offered.includes('echo')&&offered.includes('shimmer'));
+  for(let i=0;i<100&&requests.length<offered.length;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual([...requests].sort(),[...offered].sort(),'Loading the page records each offered voice once');
+  for(const voice of offered){const sample=await f.call({action:'preview',settings:{voice}});assert.equal(sample.status,200);assert.equal(sample.data.mimeType,'audio/mpeg');}
+  assert.equal(requests.length,offered.length,'Every offered voice then plays without a provider call');
+ }finally{
+  globalThis.fetch=originalFetch;clearVoiceSamples();
+  if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;
+ }
+});
 test('ElevenLabs voice samples use the tenant model and reject unavailable voices',async()=>{
  const saved={id:'A',status:'active',owner_email:'owner@example.com',voice_provider:'elevenlabs',elevenlabs_model:'eleven_flash_v2_5',elevenlabs_voice_id:'SavedVoice'};
  const f=await fixture('configureTenantPreferences',{Workspace:[saved],VoiceUsage:[],AgentUsage:[]});
