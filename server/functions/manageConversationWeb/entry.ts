@@ -9,7 +9,7 @@ import {authorizeWorkspace} from '../../shared/access.ts';
 import {activeSources} from '../../shared/website-workflow.ts';
 import {list} from '../../shared/bd.ts';
 import {validateGraph,LIMITS} from '../../shared/conversation-web.ts';
-import {publicationBlockers,publishVersion,simulate,digest} from '../../shared/conversation-web-authoring.ts';
+import {publicationBlockers,publishVersion,simulate,digest,stampOwnerVariants,ownerFigureNotes} from '../../shared/conversation-web-authoring.ts';
 import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
@@ -45,6 +45,8 @@ function allowed(workspace:any,user:any,role:'editors'|'reviewers'|'publishers')
  return roles[role].map((e:any)=>String(e).toLowerCase()).includes(String(user?.email||'').toLowerCase());
 }
 
+// The approved knowledge as one text, for the notes on figures in the business's own wording.
+const approvedText=(ev:{sources:any[],chunks:any[]})=>[...ev.sources.map((s:any)=>String(s.content||'')),...ev.chunks.map((c:any)=>String(c.content||''))].join('\n');
 async function evidence(service:any,workspaceId:string){
  const sources=activeSources(await service.entities.KnowledgeSource.filter({workspace_id:workspaceId},'-created_date',500));
  const ids=sources.map((s:any)=>s.id);
@@ -86,6 +88,9 @@ export default async function(req:Request){
    const ev=await evidence(service,workspace.id);
    const state=()=>({graph,revision,live:published?.conversation_web||null,validation:graph?validateGraph(graph,{sourceIds:ev.sourceIds}):{valid:false,errors:[]},approval:record.conversation_web_approval||null,editedBy:record.conversation_web_edited_by||'',separation,
     blockers:publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email,replies:instantReplies(workspace)}),
+    // 2026.12.16v0.81: figures in the business's own wording that approved knowledge does not contain. Shown as a note
+    // to check; they never stop saving or publishing.
+    notes:graph?ownerFigureNotes(graph,approvedText(ev)):[],
     history:versions.map((v:any)=>({version:v.version,status:v.status,published_at:v.published_at||'',published_by:v.published_by||'',hasWeb:!!v.conversation_web,publication:v.conversation_web_publication||null})),
     imports:imports.map((job:any)=>({id:job.id,file_name:job.file_name,status:job.status,conversations:job.conversations||1,generated:job.generated===true,created_at:job.created_at,flags:job.flags,redaction:job.redaction,proposal:job.proposal,merged_items:job.merged_items||[],resolved_items:job.resolved_items||[],answered_items:job.answered_items||[]})),
     sources:ev.sources.map((s:any)=>({id:s.id,title:s.title||'Approved knowledge'})),
@@ -128,8 +133,10 @@ export default async function(req:Request){
    if(body.action==='save'){
     if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
     if(!expect())return stale();
-    const next=body.graph;
-    if(!next||typeof next!=='object'||JSON.stringify(next).length>500_000||(next.nodes||[]).length>LIMITS.nodes)return fail('The Conversation Web is too large or not readable.',400);
+    if(!body.graph||typeof body.graph!=='object'||JSON.stringify(body.graph).length>500_000||(body.graph.nodes||[]).length>LIMITS.nodes)return fail('The Conversation Web is too large or not readable.',400);
+    // 2026.12.16v0.81: wording the business typed or accepted in this save is marked as its own (approved, said as
+    // written); unchanged wording keeps the provenance it had.
+    const next=stampOwnerVariants(graph,body.graph,{by:email,at:new Date().toISOString()});
     await saveDraftGraph(service,record,next,revision+1);
     // Any edit invalidates an earlier approval.
     await service.entities.BDConfigVersion.update(record.id,{conversation_web_edited_by:email,conversation_web_approval:null});

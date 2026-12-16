@@ -1011,8 +1011,11 @@ test('matching: a one-word trigger enters its route; Live is given the preferred
  // A figure that is not in approved knowledge is never given, and an approved response's quote must still be there.
  assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE),null);
  assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE+' Alterations cost £150.')?.text,'Alterations cost £150.');
- // A booking step, or a visitor asking to book, is left to the booking path.
- assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER),null);
+ // Changed for 2026.12.16v0.80 (this assertion was wrong once Paul set the order: instant replies, then the Conversation
+ // Web, then knowledge): a step whose next step is a callback (its outcome) now answers first, and a step that runs
+ // booking tools is still left to the booking path. A visitor asking to book is covered in the v0.80 tests below.
+ assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER)?.route,'alterations');
+ assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],tools:['create_booking']}]},WEB_TRIGGER),null);
 });
 
 // Build 6.1 integration (16/12/2026): a reply given from the Conversation Web is recorded with answer_source
@@ -1135,3 +1138,134 @@ test('v0.7.2 an owner clearing an imported preferred response stops it being use
  const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>[],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store:()=>({}),web:()=>({web,checked})});
  assert.equal(hooks.instant('Do you sell veils?')?.answer,undefined);
 }));
+
+// 2026.12.16v0.80 (Paul, 16/12/2026): the strict order instant replies, then the Conversation Web, then knowledge.
+// Synthetic data only.
+import {webAnswer,voiceWebReply} from '../../server/shared/web-answer.ts';
+const voiceHooksFor=async(ctx:any,approved:any[]=[])=>{
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const book={web,checked:checkedResponses(web,await approvedTextFor(ctx.service,workspace.id))};
+ const live=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ return voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},web:()=>book});
+};
+
+// A step whose next step is a booking offer (Build with AI's default "Book an appointment" sets it) answers first.
+const OFFER_GRAPH={...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'calendar'}]};
+test('v0.80 order (text): a Conversation Web step that offers an appointment gives its answer first, before knowledge; asking to book goes to booking',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);webLive(calls,seen);
+ await saveAndPublish(ctx,OFFER_GRAPH);
+ const out=await ask(ctx,WEB_TRIGGER);
+ assert.equal(out.status,200);assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(WEB_RESPONSE)),'Live is given the step\'s answer');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');assert.equal(calls.search,0,'not answered from knowledge');
+ assert.equal(readState(ctx.tables.Conversation.find((c:any)=>c.id===out.data.conversationId)).web.node,'alterations','the visitor is on the step, so its appointment method applies to what follows');
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{const plain=await ask(ctx,WEB_TRIGGER);assert.equal(plain.data.answer.startsWith(WEB_RESPONSE),true,'previous engine: the answer first');}
+ finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+ const workspace=ctx.tables.Workspace[0];const web=await publishedWeb(ctx.service,workspace);
+ const booking=await webAnswer({web,workspace,message:'Can I book an appointment for alterations?',approvedText:async()=>WEB_KNOWLEDGE,bookingAsked:true});
+ assert.equal(booking,null,'a visitor asking to book is left to the booking path');
+})));
+
+test('v0.80 order (voice): a step that offers an appointment is spoken first; asking to book goes to booking',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,OFFER_GRAPH);
+ const hooks=await voiceHooksFor(ctx);
+ assert.equal(hooks.instant(WEB_TRIGGER)?.said,WEB_RESPONSE);
+ const workspace=ctx.tables.Workspace[0];const web=await publishedWeb(ctx.service,workspace);
+ assert.equal(voiceWebReply({web,checked:checkedResponses(web,WEB_KNOWLEDGE),workspace,message:WEB_TRIGGER,bookingAsked:true}),null);
+}));
+
+
+// 2026.12.16v0.81 (Paul, 16/12/2026): "the owner's word is approved". Synthetic data only.
+import {stampOwnerVariants} from '../../server/shared/conversation-web-authoring.ts';
+import {validateGraph as validateWebGraph} from '../../server/shared/conversation-web.ts';
+const OWNER_TRIGGER='How much is a bridal appointment?';
+const OWNER_ANSWER='A bridal appointment is £30, and we take it off the price of your dress.';
+const OWNER_GRAPH={routes:[{id:'appointments',label:'Appointment price',entry:'appointments'}],
+ nodes:[{id:'appointments',purpose:'Say what an appointment costs.',phrases:[OWNER_TRIGGER],follow_up_concepts:[],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[]}]}],edges:[]};
+
+test('v0.81 owner answer (save): a price the business wrote with no knowledge source is saved, marked as its own and published, with a note to check it',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ assert.ok(!WEB_KNOWLEDGE.includes('£30'),'the price is not in approved knowledge');
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const web=await portalWeb(ctx);const state=(await web({action:'get'})).data;
+ const variant=state.graph.nodes[0].variants[0];
+ assert.equal(variant.source,'owner');assert.equal(variant.owner_by,'owner@example.invalid');assert.ok(variant.owner_at);
+ assert.deepEqual(state.blockers,[],'nothing stops publishing');
+ assert.ok(state.notes.some((note:string)=>note.includes('£30')&&/check it is right/.test(note)),'a gentle note to check the figure');
+ assert.equal(state.live.nodes[0].variants[0].source,'owner','the published version keeps the mark, for audit');
+}));
+
+test('v0.81 owner answer (text, previous engine and Live): the business\'s own answer is said as written, price included, before knowledge',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);webLive(calls,seen);
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const out=await ask(ctx,OWNER_TRIGGER);
+ assert.equal(out.status,200);
+ assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(OWNER_ANSWER)),'Live is given the owner\'s answer, £30 included, as THE answer');
+ assert.match(PREFERRED_LINE(OWNER_ANSWER),/This IS your answer/);assert.match(PREFERRED_LINE(OWNER_ANSWER),/do not replace it with an answer from the knowledge/);
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');assert.equal(calls.search,0,'knowledge was not searched');
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{const plain=await ask(ctx,OWNER_TRIGGER);assert.equal(plain.data.answer,OWNER_ANSWER,'the previous engine says it word for word');assert.equal(agentTraces(ctx).at(-1).engine,'conversation_web');}
+ finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+})));
+
+test('v0.81 owner answer (voice): the business\'s own answer with its price is spoken as written',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const hooks=await voiceHooksFor(ctx);
+ assert.equal(hooks.instant(OWNER_TRIGGER)?.said,OWNER_ANSWER);
+}));
+
+test('v0.81 owner answer: wording that did not come from the business saving it keeps the knowledge check, and a browser cannot mark it',()=>{
+ const imported={routes:OWNER_GRAPH.routes,nodes:[{...OWNER_GRAPH.nodes[0],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[]}]}],edges:[]};
+ assert.ok(validateWebGraph(imported).errors.some((e:string)=>e.includes('figure without approved evidence')),'unmarked wording with a figure still needs evidence');
+ assert.equal(preferredResponse(imported.nodes[0],WEB_KNOWLEDGE),null,'and is never said while knowledge lacks the figure');
+ // Saved unchanged, with source 'owner' sent by the browser: the server keeps the provenance it had (none).
+ const forged={...imported,nodes:[{...imported.nodes[0],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[],source:'owner'}]}]};
+ const kept=stampOwnerVariants(imported,forged,{by:'owner@example.invalid',at:'2026-12-16T22:00:00.000Z'});
+ assert.equal(kept.nodes[0].variants[0].source,undefined);
+ // Wording the business types or changes in the editor becomes its own.
+ const edited={...imported,nodes:[{...imported.nodes[0],variants:[{id:'v1',text:'Appointments are £30.',evidence:[]}]}]};
+ const owned=stampOwnerVariants(imported,edited,{by:'owner@example.invalid',at:'2026-12-16T22:00:00.000Z'});
+ assert.deepEqual(owned.nodes[0].variants[0],{id:'v1',text:'Appointments are £30.',evidence:[],source:'owner',owner_by:'owner@example.invalid',owner_at:'2026-12-16T22:00:00.000Z'});
+ assert.equal(validateWebGraph(owned).valid,true);
+ assert.equal(preferredResponse(owned.nodes[0],WEB_KNOWLEDGE)?.text,'Appointments are £30.');
+ // An unknown source value is refused.
+ assert.ok(validateWebGraph({...owned,nodes:[{...owned.nodes[0],variants:[{...owned.nodes[0].variants[0],source:'model'}]}]}).errors.some((e:string)=>e.includes('unknown source')));
+});
+
+
+test('v0.83 order (text and voice): instant reply, then Conversation Web, then knowledge only when neither matches',()=>withWeb(()=>withLive(async()=>{
+ // The instant reply's own answer is checked against knowledge as always, so it uses a fact knowledge holds.
+ const INSTANT='We are open Monday to Saturday, 9am to 5pm.';
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls,[{question:OWNER_TRIGGER,answer:INSTANT,status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'}]);webLive(calls,seen);
+ await saveAndPublish(ctx,{routes:[...WEB_GRAPH.routes,...OWNER_GRAPH.routes],nodes:[...WEB_GRAPH.nodes,...OWNER_GRAPH.nodes],edges:[]});
+ await ask(ctx,OWNER_TRIGGER);assert.equal(agentTraces(ctx).at(-1).answer_source,'instant','1. an instant reply wins over the Conversation Web');
+ await ask(ctx,WEB_TRIGGER);assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web','2. the Conversation Web wins over knowledge, which also covers alterations');
+ assert.ok(WEB_KNOWLEDGE.includes('alterations'));
+ await ask(ctx,'Do you install garden offices?');assert.equal(agentTraces(ctx).at(-1).answer_source,'knowledge','3. knowledge only when neither matches');
+ const hooks=await voiceHooksFor(ctx,[{question:OWNER_TRIGGER,answer:INSTANT}]);
+ assert.equal(hooks.instant(OWNER_TRIGGER)?.answer,INSTANT,'voice: the instant reply first');
+ assert.equal(hooks.instant(WEB_TRIGGER)?.said,WEB_RESPONSE,'voice: then the Conversation Web');
+ assert.equal(hooks.instant('Do you install garden offices?'),null,'voice: anything else is left to Live and knowledge');
+})));
+
+// 2026.12.16v0.83: the "none matched" signal, for the fallback line another build adds. When no instant reply, no
+// Conversation Web step and no knowledge supplied the answer, the turn trace says answer_source 'model' (a Live turn
+// that was not answered records no answer_source and its reply source is 'general'). This test pins that signal.
+test('v0.83 none matched: a Live answer that used no instant reply, no Conversation Web step and no knowledge is recorded as answer_source model',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,WEB_GRAPH);
+ useLiveTurn(async(args:any)=>{calls.live++;seen.push(String(args.instructions||''));return {reply:'I am not sure about that one, but I can ask the team for you.',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};});
+ const out=await ask(ctx,'Can I bring my dog?');
+ assert.equal(out.status,200);
+ assert.ok(!/preferred response for what the visitor just said/.test(seen.at(-1)!),'no Conversation Web step matched');
+ const trace=agentTraces(ctx).at(-1);
+ assert.equal(trace.answer_source,'model','none matched: not instant, conversation_web or knowledge');
+ assert.equal(calls.search,0);
+})));

@@ -26,7 +26,9 @@ import {schedulingIntent} from './request-type.mjs';
 export const UNMAPPED_QUESTION='custom.live_question';
 // 2026.12.16v0.7: how Live is given a Conversation Web step's preferred response. The web comes before knowledge, and the
 // reply should read as a natural part of this conversation, not a pasted script.
-export const PREFERRED_LINE=(text:string)=>'- The business\'s preferred response for what the visitor just said (from its Conversation Web, which comes before knowledge) is: "'+String(text).replace(/"/g,"'")+'". Give this as your answer, phrased naturally for this conversation: keep its meaning and every figure exactly, and add no new facts, figures or promises. You do not need to look it up. Only if the visitor asked something it does not cover, answer that part from the knowledge.';
+// 2026.12.16v0.82 (Paul: "still opting for the knowledge over the conversation web"): the line says plainly that this IS
+// the answer, not guidance Live may set aside for a knowledge lookup. Knowledge is only for a separate question.
+export const PREFERRED_LINE=(text:string)=>'- The business\'s preferred response for what the visitor just said (from its Conversation Web, which comes before knowledge) is: "'+String(text).replace(/"/g,"'")+'". This IS your answer: give it, phrased naturally for this conversation, keeping its meaning and every figure exactly, and add no new facts, figures or promises. Do not look it up and do not replace it with an answer from the knowledge. Use the knowledge only for a separate question the visitor also asked that this answer does not cover.';
 const clean=(text:any,max=400)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
 const sentences=(text:any)=>String(text??'').trim().split(/(?<=[.?!])\s+|\n+/).map(part=>part.trim()).filter(Boolean);
 
