@@ -125,7 +125,7 @@ export function FlowWizard({onDraft,onSave,onCancel,sources=[],busy=false}){
    {working&&<p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin"/>Drafting your flow. This can take up to a minute.</p>}
    <div className="ep-cw-actions"><Button type="submit" disabled={off}><Sparkles className="mr-1.5 h-4 w-4"/>Draft my flow</Button></div>
   </form>:<div className="space-y-4">
-   <p className="ep-cw-hint">Step 2 of 2: check and edit the draft. Change anything you like. Once you save it, it is your own wording and the assistant says it as written. Save and publish puts it live now; Save to my draft keeps it as Not published.</p>
+   <p className="ep-cw-hint">Step 2 of 2: check and edit the draft. Change anything you like: wording you change is your own and the assistant says it as written. Wording left exactly as drafted is used only while your approved knowledge backs it, and a figure your knowledge does not back stops it being published. Save and publish puts it live now; Save to my draft keeps it as Not published.</p>
    {warnings.length>0&&<ul role="note" aria-label="Check before publishing" className="list-disc rounded-md border border-amber-500 p-3 pl-8 text-sm">{warnings.map(item=><li key={item}>{item}</li>)}</ul>}
    <SimpleFlowEditor flow={flow} onChange={setFlow} sources={sources} disabled={off} isNew/>
    {tried&&flowProblems(flow,{isNew:true}).length>0&&<p role="alert" className="ep-error">Finish the items above before saving.</p>}

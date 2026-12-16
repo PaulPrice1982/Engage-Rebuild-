@@ -2337,7 +2337,9 @@ console.log('9 small talk staff rule checks passed.');
  tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
  const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
  const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
- fcheck(/This mentions £25\. The assistant says your wording exactly as written, prices included, so check it is right\./.test(uiMount.words(source))&&source.props.role==='note'&&!uiMount.nodes(source).some(n=>['select','textarea'].includes(n.type)),'a figure brings a gentle note to check it, and asks for no source or exact sentence');
+ // Changed for 2026.12.16v0.86 (answer-order audit): the note now also says that drafted wording left unchanged is used
+ // only while approved knowledge backs the figure, since such wording is no longer the business's own.
+ fcheck(/This mentions £25\. Wording you write or change is said exactly as written, prices included, so check it is right\. Wording drafted for you and left unchanged is used only while your approved knowledge backs that figure\./.test(uiMount.words(source))&&source.props.role==='note'&&!uiMount.nodes(source).some(n=>['select','textarea'].includes(n.type)),'a figure brings a gentle note to check it, and asks for no source or exact sentence');
  fcheck(!sf.flowProblems({...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}},{isNew:true}).length,'a figure with no source never stops saving');
  fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
  // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.

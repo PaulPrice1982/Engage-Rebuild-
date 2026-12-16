@@ -193,8 +193,10 @@ export function flowProblems(flow,{isNew=false,saved=null}={}){
 // 2026.12.16v0.84 (Paul: the owner's word is approved): a response that states a figure is said exactly as written, so
 // the editor only asks the business to check it. No source or quote is needed (the server notes any figure that is not
 // in approved knowledge under Worth a check). evidence is kept in the signature for older callers.
+// 2026.12.16v0.86: wording drafted for the business (Build with AI, a suggestion) and left unchanged is not its own, so
+// the note says so too.
 export function figureNote(text,evidence){
  void evidence;
  const figures=[...new Set(numbersIn(text))];if(!figures.length)return '';
- return 'This mentions '+figures.join(', ')+'. The assistant says your wording exactly as written, prices included, so check '+(figures.length===1?'it is':'they are')+' right.';
+ return 'This mentions '+figures.join(', ')+'. Wording you write or change is said exactly as written, prices included, so check '+(figures.length===1?'it is':'they are')+' right. Wording drafted for you and left unchanged is used only while your approved knowledge backs '+(figures.length===1?'that figure':'those figures')+'.';
 }

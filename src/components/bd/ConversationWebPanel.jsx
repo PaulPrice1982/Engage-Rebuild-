@@ -123,6 +123,9 @@ export default function ConversationWebPanel({workspace,page=false}){
   }
  },'Conversation Web published');
  const liveDiffers=JSON.stringify(view.graph||null)!==JSON.stringify(liveGraph);
+ // 2026.12.16v0.86 (release audit): Publish puts the whole draft live, so the other conversations with changes that
+ // are not live yet are named before the business presses it.
+ const otherChanged=routeRows(draft,liveGraph).filter(row=>row.entry!==opened&&row.status!=='Live').map(row=>row.label);
  const editor=<section aria-label={page?'Conversation Web editor':'Conversation Web'} className={page?'ep-cw-card ep-cw-editor space-y-6':'space-y-6 border-t border-border pt-6'}>
   {!page&&drawer}
   {page&&<div className="ep-cw-head"><h2>{routeName?'Editing: '+routeName:'Editing your draft'}</h2><button type="button" className="ep-btn" onClick={closePanel}><X aria-hidden="true"/>Close editor</button></div>}
@@ -144,6 +147,7 @@ export default function ConversationWebPanel({workspace,page=false}){
    <Button type="button" variant="outline" disabled={busy||!dirty} onClick={saveDraft}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
    <Button type="button" disabled={busy||(!dirty&&view.blockers.length>0)} onClick={publishNow}><Rocket className="mr-1.5 h-4 w-4"/>{dirty?'Save and publish':'Publish'}</Button>
    <span role="status" className="text-sm text-muted-foreground">{dirty?'You have changes that are not saved yet.':liveDiffers?'Saved. Visitors see it once you publish.':'Saved and live.'}</span>
+   {otherChanged.length>0&&<p role="note" aria-label="Also published" className="w-full text-sm">Publishing also puts live your changes to {otherChanged.length===1?'this conversation':'these conversations'}: {otherChanged.join(', ')}.</p>}
   </div>}
   {flow&&<button type="button" className="ep-btn" aria-expanded={advanced} aria-controls="cw-more-options" onClick={()=>setAdvanced(open=>!open)}>{advanced?<ChevronDown aria-hidden="true"/>:<ChevronRight aria-hidden="true"/>}More options</button>}
   {showAdvanced&&<div id="cw-more-options" role="group" aria-label="More options" className="space-y-4">
