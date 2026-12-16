@@ -52,11 +52,12 @@ export default async function(req){try{
  }
  if(body.action==='preview'){
   const requested=body.settings||{};
-  // v0.12.2 (QA): with the provider stub on, no sample is ever requested from a provider.
-  if(providerStubEnabled())return Response.json({error:'Voice samples are unavailable in this environment.'},{status:503});
   // v0.12.2 (QA): a prefetch (the page fetching a sample as a voice is chosen) only returns a sample already recorded or
   // being recorded; it never asks a provider or counts usage. Only a Test voice press records.
   const prefetch=body.prefetch===true;
+  // v0.12.2 (QA): with the provider stub on, no sample is ever requested from a provider. v0.12.3: a prefetch is
+  // answered with nothing held (200), so opening Voice & region raises no error; only a Test voice press is refused.
+  if(providerStubEnabled())return prefetch?Response.json({held:false}):Response.json({error:'Voice samples are unavailable in this environment.'},{status:503});
   if(requested.realtime_voice_name!==undefined){
    if(!realtime||!REALTIME_VOICES.includes(requested.realtime_voice_name))return Response.json({error:'Choose an available realtime voice.'},{status:400});
    if(!process.env.OPENAI_API_KEY)return Response.json({error:'Configure the OpenAI connection first.'},{status:503});
