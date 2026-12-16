@@ -37,8 +37,10 @@
 //     could not find it), a general fallback answer (answered without an instant reply, flow or knowledge), a weak
 //     answer (a clarification, or an answer whose evidence check failed) or properly covered. A statement that asks
 //     for something ("I'm looking for a plus size dress") counts too when it was not properly answered, unless it was
-//     answering the assistant's own question. A question that was not properly answered is suggested even when only
-//     one visitor asked it. Each suggestion records the gap, how often it was asked, an example visitor question and
+//     answering the assistant's own question. A question with no good match or a general fallback answer is suggested
+//     even when only one visitor asked it (if it has at least two meaningful words and is not a request for a person);
+//     one answered only weakly, like a properly answered one, only once it has been asked in at least minDistinct
+//     conversations (ENGAGE_ANALYSIS_MIN_CONVERSATIONS, default 2). Each suggestion records the gap, how often it was asked, an example visitor question and
 //     the recommended fix: a new instant reply, new knowledge or a new conversation flow.
 //   - The job is queued on a schedule (scheduleConversationAnalysis, from the job runner) whenever a workspace has had a
 //     visitor message since its last analysis started, so new conversations feed suggestions without anyone pressing
@@ -292,8 +294,8 @@ const gapFields=(c:Cluster,fix:string)=>({gap_kind:gapOfCluster(c),gap_count:gap
 
 export function buildProposals(state:any,{covered,knowledge,settings=analysisSettings(),run}:{covered:{replies:string[],phrases:string[]},knowledge:ReturnType<typeof knowledgeIndex>,settings?:any,run:string}){
  const byId=new Map<string,Cluster>(state.clusters.map((c:Cluster)=>[c.id,c]));
- // A question that was not properly answered (no match, a general fallback or a weak answer) is a gap even when only
- // one visitor asked it; a properly answered one is suggested only once it is asked repeatedly.
+ // A question with no good match or a general fallback answer is a gap even when only one visitor asked it; one that
+ // was answered only weakly, or properly, is suggested only once it is asked in minDistinct conversations (default 2).
  // Small talk ("How are you?", "Are you a robot?") and asking for a person are not gaps, so a single conversation counts
  // only for a question with at least two meaningful words that is not a request for a person.
  const substantive=(c:Cluster)=>meaningWords(c.canonical).size>=2&&!PERSON.test(c.canonical);
