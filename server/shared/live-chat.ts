@@ -30,7 +30,7 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): registered beside Detent Actions, only when the business switched cards on.
 import {registerCardTools,cardInstructions,finishCardTurn} from './live-cards.ts';
-import {cardsEnabled,withoutOutsideLinks} from './cards.ts';
+import {cardsEnabled,withoutOutsideLinks,tenantHosts,safeLink,approvedLinkKeys,approvedPageLinks,withApprovedLinks} from './cards.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
 // v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
 import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
@@ -136,8 +136,27 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   // Enquiry form only a link step previewed as the link while booking() then gave the form.
   return {method:(node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
  };
- self.run=async(name:string,args:any)=>runTool(name,args,{
+ // 6.1.1 page links with cards off: a search result from a crawled page on the business's own domains carries that
+ // page's address; voice puts approved addresses on screen with show_links. linkBase (the core knowledge, approved
+ // answers and the preferred response) and this turn's lookups are what an address must appear in.
+ self.pageLinks=!cardsEnabled(workspace);self.links=[] as string[];self.linkLookups=[] as string[];self.linkBase=(():string[]=>[]) as any;
+ const hosts=self.pageLinks?tenantHosts(workspace):[];
+ const pageOf=(chunk:any)=>{for(const url of Array.isArray(chunk?.page_urls)?chunk.page_urls:[]){const safe=safeLink(url,hosts);if(safe)return safe;}return '';};
+ self.run=async(name:string,args:any)=>{
+  if(name==='show_links'){
+   if(!self.pageLinks)return {error:'Unknown lookup.'};
+   const shown=approvedPageLinks(args?.urls,workspace,approvedLinkKeys([...(typeof self.linkBase==='function'?self.linkBase():self.linkBase),...self.linkLookups],workspace)).filter((url:string)=>!self.links.includes(url));
+   self.links=[...self.links,...shown].slice(0,3);
+   return shown.length?{shown:shown.length,tell_visitor:'The link is now in the conversation on their screen. Say so briefly; never read the address aloud. Do not ask a question after it.'}
+    :{shown:0,note:'None of those addresses is in the approved knowledge, so nothing was shown. Do not mention a link; answer from the knowledge.'};
+  }
+  const out=await runLookup(name,args);
+  if(self.pageLinks&&name==='search_knowledge'&&self.linkLookups.length<20)self.linkLookups.push(JSON.stringify(out));
+  return out;
+ };
+ const runLookup=(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
+  ...(self.pageLinks?{page:pageOf}:{}),
   // Searches run together (live-brain.ts runTurn) are recorded in the order they were asked for, not the order they
   // finish, so sources and evidence read the same however long each search took.
   search:(query:string,limit:number)=>{const found=Promise.resolve().then(()=>search(query,limit));
@@ -409,7 +428,7 @@ export async function liveChatTurn(ctx:any){
  // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
  const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
  const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
- const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+cardInstructions(live)+(threadNote?'\n\n'+threadNote:'');
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,pageLinks:!cardsEnabled(workspace),guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+cardInstructions(live)+(threadNote?'\n\n'+threadNote:'');
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null,providerOutcome:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  const injection=plan.repeat?'':injectionCategory(visitorText);
@@ -551,6 +570,11 @@ export async function liveChatTurn(ctx:any){
  // With cards on, a web address in the reply that is not on the business's own domains is removed.
  const cardTurn=finishCardTurn(live,workspace);
  if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
+ // 6.1.1 page links with cards off: an address stays only when it is on the business's own domains and appears in this
+ // turn's approved text (core knowledge, a lookup, an approved answer or the preferred response); at most three.
+ else if(answerStatus==='answered'){const cleaned=withApprovedLinks(answer,workspace,approvedLinkKeys([...(result?.lookups||[]),core,...approvedAnswers(workspace).map(a=>a.answer),...preferredApproved],workspace));
+  if(cleaned.removed||cleaned.text!==answer){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();if(cleaned.removed)(turnTrace as any).unapproved_links_removed=cleaned.removed;}
+  if(cleaned.links)(turnTrace as any).page_links=cleaned.links;}
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};
  if(pacedRemoved)(turnTrace as any).paced_question_removed=true;

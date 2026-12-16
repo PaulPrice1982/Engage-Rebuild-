@@ -181,9 +181,9 @@ export function checkedFilters(raw:any){
 // Addresses on the business's own domains stay; a product page on the store's domain is linked from its card, never
 // typed in the reply. Only the place where an address was removed is tidied: a dangling "at" or "see", the same word
 // on both sides of it, brackets left empty ("(see )"). The rest of the reply is left exactly as written.
-export function withoutOutsideLinks(text:string,workspace:any){
+export function withoutOutsideLinks(text:string,workspace:any,keep?:(url:string)=>boolean){
  const hosts=tenantHosts(workspace);
- const allowed=(raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts);
+ const allowed=keep||((raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts));
  let removed=0;const GAP='\u0000';
  const out=String(text||'')
   .replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(whole,words,url)=>/^https?:\/\//i.test(url)&&allowed(url)?whole:(removed++,words))
@@ -195,4 +195,33 @@ export function withoutOutsideLinks(text:string,workspace:any){
   .replace(/[ \t]*\u0000[ \t]*/g,' ')
   .trim();
  return {text:out,removed};
+}
+
+// 6.1.1 page links with cards off (product owner, 16/12/2026): a business without cards still gives the visitor the
+// page they asked for, as a link in the reply. Only an address that is on the business's own domains AND appears in
+// this turn's approved text (the core knowledge, a lookup, including the page a crawled source was read from, an
+// approved answer or a preferred response) is kept; the model can never invent or alter one. At most three.
+export const MAX_PAGE_LINKS=3;
+const ADDRESS=/(?:https?:\/\/|www\.)[^\s<>"'()\]\\]+/gi;
+const linkKey=(raw:string,hosts:string[])=>{const href=safeLink(/^www\./i.test(raw)?'https://'+raw:raw,hosts);return href?href.replace(/#.*$/,'').replace(/\/$/,''):'';};
+export function approvedLinkKeys(texts:any[],workspace:any){
+ const hosts=tenantHosts(workspace),keys=new Set<string>();
+ for(const text of texts)for(const m of String(text||'').matchAll(ADDRESS)){const key=linkKey(m[0].replace(/[.,;:!?)]+$/,''),hosts);if(key)keys.add(key);}
+ return keys;
+}
+// The approved page addresses among those given (the voice show_links tool), in order, without repeats, at most three.
+export function approvedPageLinks(urls:any,workspace:any,approved:Set<string>){
+ const hosts=tenantHosts(workspace),out:string[]=[];
+ for(const raw of Array.isArray(urls)?urls:[]){const url=String(raw||'').trim().replace(/[.,;:!?)]+$/,'');const key=linkKey(url,hosts);
+  if(key&&approved.has(key)&&!out.some(u=>linkKey(u,hosts)===key))out.push(safeLink(/^www\./i.test(url)?'https://'+url:url,hosts));if(out.length>=MAX_PAGE_LINKS)break;}
+ return out;
+}
+// A typed reply with cards off: a markdown link becomes its words and its address (the widget shows the address as a
+// link), and any address that is not approved, or beyond the third, is removed and the place tidied as above.
+export function withApprovedLinks(text:string,workspace:any,approved:Set<string>){
+ const hosts=tenantHosts(workspace),kept:string[]=[];
+ const plain=String(text||'').replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(_whole,words,url)=>/^https?:\/\//i.test(url)?words+' ('+url+')':words);
+ const keep=(raw:string)=>{const key=linkKey(raw.replace(/[.,;:!?)]+$/,''),hosts);if(!key||!approved.has(key))return false;if(kept.includes(key))return true;if(kept.length>=MAX_PAGE_LINKS)return false;kept.push(key);return true;};
+ const out=withoutOutsideLinks(plain,workspace,keep);
+ return {text:out.text,removed:out.removed,links:kept.length};
 }

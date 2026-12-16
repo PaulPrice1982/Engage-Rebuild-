@@ -766,7 +766,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                 )}
               >
                 {message.author&&<span className="mb-0.5 block text-xs font-medium text-muted-foreground">{message.author}</span>}
-                {message.nextStep?<NextStepText text={message.content} step={message.nextStep} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})}/>:emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
+                {message.nextStep?<NextStepText text={message.content} step={message.nextStep} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})}/>:message.role==='agent'&&!message.author&&/https?:\/\//i.test(String(message.content||''))?<NextStepText text={message.content}/>:emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
               </div>
               {message.cards?.length>0&&<ChatCards cards={message.cards} disabled={switchedOff} onTool={cardTool}/>}
             </div>

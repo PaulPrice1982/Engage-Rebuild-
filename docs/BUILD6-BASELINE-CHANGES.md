@@ -104,6 +104,19 @@ baselines were rewritten (25 cases, 136 model requests each). The differences we
   - bridal-reply-to-own-question: the second reply is now "Thank you." (was "Thank you. What style are you thinking
     of?"), because the reply before it already ended on a question (never two in a row). Same request count.
 
+### Build 6.1.1 (2026.12.16v0.72): page links with cards off
+
+The product owner set that a business without cards still gives the page a visitor asks for, from its approved
+knowledge (TDR has cards off). All three baselines were rewritten again (25 cases, 136 requests each). Checked one by
+one, the only differences are:
+
+- Every request in a case whose workspace has cards off (24 requests in each baseline) gains the PAGE LINKS rule (after the platform rules,
+  before the business's goal and guidance): typed chat gives the relevant page address exactly as it appears in the core knowledge,
+  an approved answer or a lookup, at most three, written out in full, and asks no question after it; voice calls
+  show_links instead and never reads an address aloud.
+- The three voice requests gain the show_links tool (cards off only).
+- No reply, no request count and no tool result changed. Requests with cards on are unchanged.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by
@@ -196,4 +209,7 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
     first, then asks one short, relevant follow-up question", "still asks that follow-up question"), which is
     reworded. They now match the 6.1.1 copy, and check the 6.1 wording is gone.
 
-No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.
+- 2026.12.16v0.72 (6.1.1 page links): tests/server/e2e-voice.test.ts test 1 listed the four voice tools; a workspace
+  with cards off now also has show_links, so the list was wrong for 6.1.1 and now has five (title says "its tools").
+
+No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts. The page link tests are in tests/server/chat-cards.test.ts and tests/server/e2e-voice.test.ts.

@@ -92,8 +92,8 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null,serverHolding=false}:{
- workspace:any,behaviour?:any,guardrails?:any,serverHolding?:boolean,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null,serverHolding=false,pageLinks=false}:{
+ workspace:any,behaviour?:any,guardrails?:any,serverHolding?:boolean,pageLinks?:boolean,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  // v0.7 seller: the business's tone, "don't know" line and goal from its Assistant settings shape the fixed lines too.
  const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
@@ -142,6 +142,8 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  // v0.7 seller: the business's own words for a question its knowledge does not answer, and its goal for the assistant.
  // 6.1.1: the business's own line takes the place of the can't-help sentence; the callback form follows as CAN'T HELP says.
  if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: instead of "'+CANT_HELP_LINE+'", say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" Everything else in CAN\'T HELP still applies.');
+ // 6.1.1: with cards off, the approved page link from knowledge is the answer to a link request (live-chat.ts, cards.ts).
+ if(pageLinks)lines.push(pageLinksRule(channel));
  if(goal==='answer_only')lines.push('THIS BUSINESS\'S GOAL: answer questions and respond to contact requests. Do not ask qualifying questions and do not offer a booking; if the visitor asks to be contacted or to book, call booking_options.');
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
@@ -214,6 +216,18 @@ export function cantHelpRule(guardrails:any=null){
 export const ENQUIRY_ONLY_RULE='BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, list, suggest or promise a date, time or slot, and never say anything is booked or reserved: the visitor sends the form and the team contacts them to arrange a time. Do not ask for anything the form asks for (name, email address, phone number, preferred time or what they need); the form collects it.';
 export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
 // v0.7 live END
+// 6.1.1 page links with cards off (product owner, 16/12/2026). A business without cards still gives the page the visitor
+// asked for: typed chat writes the approved address in the reply (checked by cards.ts withApprovedLinks); voice never
+// reads it out, it calls show_links and the link appears in the conversation on screen.
+export function pageLinksRule(channel:'text'|'voice'='text'){
+ const where='the address of the relevant page exactly as it appears in the core knowledge, an approved answer or a lookup (a result\'s page is the address of the page it came from), at most three';
+ return channel==='voice'
+  ?'PAGE LINKS: when the visitor asks for a link, a page or where they can see something, call show_links with '+where+', then say you have put the link on their screen. Never read an address aloud, and never make one up or change it. If no approved address covers what they asked, answer without a link.'
+  :'PAGE LINKS: when the visitor asks for a link, a page or where they can see something, give '+where+', written out in full on its own (not as a markdown link). Never make up, shorten or change an address. If no approved address covers what they asked, answer without a link. The link is the answer: do not ask a question after it.';
+}
+export const SHOW_LINKS_TOOL={type:'function',name:'show_links',description:'Put links to the business\'s own pages in the conversation on the visitor\'s screen. Use only addresses from the core knowledge, an approved answer or a lookup.',
+ parameters:{type:'object',properties:{urls:{type:'array',items:{type:'string'},maxItems:3,description:'The page addresses, exactly as given in the knowledge.'}},required:['urls']}};
+
 export const TOOLS=[
  {type:'function',name:'search_knowledge',description:'Search the business\'s approved knowledge. Use for any fact: products, styles, sizes, colours, availability, prices, services, appointments, hours, location, policies.',
   parameters:{type:'object',properties:{query:{type:'string',description:'What to look up, in plain words, including any size, colour, style or product name the visitor mentioned.'}},required:['query']}},
@@ -247,11 +261,11 @@ export function conceptForDetail(detail:string,questions:any[]=[]){
 
 // Runs one lookup. deps are the real services in production and fakes in tests.
 export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
- record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[]}){
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[],page?:(chunk:any)=>string}){
  if(name==='search_knowledge'){
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
-  const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>({source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900)}));
+  const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>{const page=deps.page?deps.page(chunk):'';return {source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900),...(page?{page}:{})};});
   return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this: do not guess, and do not answer from general knowledge; follow CAN\'T HELP.'};
  }
  if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer helpfully and ask one useful question.'};
