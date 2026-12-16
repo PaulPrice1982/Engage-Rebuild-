@@ -1290,7 +1290,8 @@ async function withMeaning(embed:any,work:()=>Promise<void>){
  clearWarmCandidates();useMeaningEmbedder(embed);
  try{await work();}finally{useMeaningEmbedder(null);clearMeaningIndex();}
 }
-const ALTER_REPLY={question:'Do you do alterations?',answer:'Yes, our seamstress alters every dress, including dresses bought elsewhere.',status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'};
+const ALTER_ALIAS='Can you alter a dress I bought elsewhere?';
+const ALTER_REPLY={question:'Do you do alterations?',aliases:[ALTER_ALIAS],answer:'Yes, our seamstress alters every dress, including dresses bought elsewhere.',status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'};
 const ALTER_KNOWLEDGE='Alterations: our seamstress alters every dress, including dresses bought elsewhere. Opening hours: Monday to Saturday, 9am to 5pm.';
 
 test('6.1.1 meaning guards: every strict safeguard still applies, and an extra or missing topic never takes the answer',()=>{
@@ -1312,8 +1313,8 @@ test('6.1.1 meaning guards: every strict safeguard still applies, and an extra o
 
 test('6.1.1 choice: threshold, a clear margin over a different answer, and the instant reply wins a shared question',()=>{
  const c=(phrase:string,source:'instant'|'web',target:string,wording=[phrase,'']):any=>({phrase,source,target,wording});
- const alterI=c('Do you do alterations?','instant','instant:a',['Do you do alterations?','We alter every dress.']);
- const alterW=c('Do you do alterations?','web','web:a',['Do you do alterations?','Our seamstress alters every dress.']);
+ const alterI=c('Do you do alterations?','instant','instant:a',['Do you do alterations?',ALTER_ALIAS,'We alter every dress.']);
+ const alterW=c('Do you do alterations?','web','web:a',['Do you do alterations?',ALTER_ALIAS,'Our seamstress alters every dress.']);
  const hours=c('What are your opening hours?','instant','instant:h');
  const settings={threshold:0.8,margin:0.05};
  assert.equal(chooseMeaning('Can you alter my dress?',[{candidate:alterI,score:0.79},{candidate:hours,score:0.2}],settings).reason,'below_threshold');
@@ -1322,6 +1323,22 @@ test('6.1.1 choice: threshold, a clear margin over a different answer, and the i
  assert.equal(both.hit?.source,'instant','the same question in both: the instant reply wins');assert.equal(both.hit?.score,0.9);
  const webOnly=chooseMeaning('Can you alter my dress?',[{candidate:alterW,score:0.91},{candidate:hours,score:0.3}],settings);
  assert.equal(webOnly.hit?.source,'web');assert.equal(webOnly.hit?.margin,0.61);
+ // Audit M4: an instant reply within the margin of a better web score is preferred, not sent to knowledge.
+ const sleevesW=c('Do you alter sleeves on dresses?','web','web:s',['Do you alter sleeves on dresses?','We do.']);
+ const near=chooseMeaning('Can you alter my dress?',[{candidate:sleevesW,score:0.93},{candidate:alterI,score:0.9},{candidate:hours,score:0.3}],settings);
+ assert.equal(near.hit?.source,'instant');assert.equal(near.hit?.target,'instant:a');
+ assert.equal(chooseMeaning('Can you alter my dress?',[{candidate:sleevesW,score:0.97},{candidate:alterI,score:0.9},{candidate:hours,score:0.3}],settings).hit?.source,'web','a clear web lead stands');
+ // Audit M1: an answer that mentions a topic in passing never lets a visitor add that topic, for replies and web steps.
+ const priceI=c('How much do dresses cost?','instant','instant:p',['How much do dresses cost?','How much are your wedding dresses?','Our dresses start at £900. Many brides bring their bridesmaids and mum.']);
+ const priceW=c('How much do dresses cost?','web','web:p',['How much do dresses cost?','Our dresses start at £900. Many brides bring their bridesmaids and mum to choose.']);
+ const bridesmaidPhrase=c('Do you do bridesmaid dresses?','instant','instant:b',['Do you do bridesmaid dresses?','']);
+ for(const price of [priceI,priceW]){
+  const out=chooseMeaning('How much are your bridesmaid dresses?',[{candidate:price,score:0.99},{candidate:bridesmaidPhrase,score:0.5}],{...settings,context:new Set(['bridal'])});
+  assert.equal(out.hit,null,price.source);assert.equal(out.reason,'extra_topic',price.source);
+ }
+ // The closest phrase may fail the checks while another of the same reply passes: the passing one is used.
+ const viaAlias=chooseMeaning('Can you alter my dress?',[{candidate:{...alterI,phrase:ALTER_ALIAS},score:0.95},{candidate:alterI,score:0.9},{candidate:hours,score:0.2}],settings);
+ assert.equal(viaAlias.hit?.phrase,'Do you do alterations?');
  // Settings: cautious defaults, changeable on the server, nonsense ignored.
  assert.deepEqual(meaningSettings({}),MEANING_DEFAULTS);
  assert.deepEqual(meaningSettings({ENGAGE_MEANING_THRESHOLD:'0.72',ENGAGE_MEANING_MARGIN:'0.03',ENGAGE_MEANING_TIMEOUT_MS:'300'}),{threshold:0.72,margin:0.03,timeoutMs:300});
@@ -1329,9 +1346,13 @@ test('6.1.1 choice: threshold, a clear margin over a different answer, and the i
 });
 
 test('6.1.1 labelled set (TDR bridal replies and journeys): the meaning tier adds hits and no wrong answers',()=>{
- // The word double is not real embeddings; this proves the guards and the plumbing on the set, not the threshold.
+ // The word double is not real embeddings, so its scores say nothing about the threshold. At the strict go-live
+ // defaults it must add no wrong answer; at a deliberately loose setting it shows the guards alone keep every
+ // meaning hit right while adding hits.
  const vectors=new Map(meaningTexts().map(t=>[t,wordDouble(t)]));
- const result=measureMeaning({vectors,threshold:MEANING_DEFAULTS.threshold,margin:MEANING_DEFAULTS.margin});
+ const strict=measureMeaning({vectors,threshold:MEANING_DEFAULTS.threshold,margin:MEANING_DEFAULTS.margin});
+ assert.equal(strict.after.wrong,strict.before.wrong,'the defaults add no wrong answer');
+ const result=measureMeaning({vectors,threshold:0.6,margin:0.04});
  assert.ok(result.after.right>result.before.right,'more questions reach instant replies and the web');
  assert.equal(result.after.wrong,result.before.wrong,'no wrong answer is added by the meaning tier');
  for(const row of result.rows.filter(r=>r.how==='meaning'))assert.ok(row.accept.includes(row.after),row.text+' -> '+row.after);
@@ -1343,7 +1364,7 @@ test('6.1.1 text: "Can you alter my dress?" reaches the reply saved for "Do you 
  const calls={search:0,live:0};clearAnswerFirstCache();
  const ctx=await fixture({workspaceExtra:{instant_replies:[ALTER_REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:ALTER_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
  throwingLive(calls);
- primeMeaningIndex('ws-synthetic',[ALTER_REPLY.question]);await meaningIndexBuilding('ws-synthetic');
+ primeMeaningIndex('ws-synthetic',[ALTER_REPLY.question,ALTER_ALIAS]);await meaningIndexBuilding('ws-synthetic');
  const out=await ask(ctx,'Can you alter my dress?');
  assert.equal(out.status,200);assert.equal(out.data.answer,ALTER_REPLY.answer);
  assert.equal(calls.live,0,'no model call');assert.equal(calls.search,0,'no knowledge search');
@@ -1391,20 +1412,23 @@ test('6.1.1 order (text): a Conversation Web trigger is reached on meaning too, 
  try{await withMeaning(topicEmbedder(),async()=>{
   const calls={search:0,live:0};
   const ctx=await webFixture(calls);
-  await saveAndPublish(ctx,WEB_GRAPH);
-  primeMeaningIndex('ws-synthetic',[WEB_TRIGGER]);await meaningIndexBuilding('ws-synthetic');
+  const ELSEWHERE='Do you alter dresses bought elsewhere?';
+  const graph={...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],phrases:[WEB_TRIGGER,ELSEWHERE]}]};
+  await saveAndPublish(ctx,graph);
+  primeMeaningIndex('ws-synthetic',[WEB_TRIGGER,ELSEWHERE]);await meaningIndexBuilding('ws-synthetic');
   const out=await ask(ctx,'Can you alter my dress?');
   assert.equal(out.data.answer,WEB_RESPONSE);
   const trace=agentTraces(ctx).at(-1);assert.equal(trace.engine,'conversation_web');assert.equal(trace.match,'meaning');assert.equal(trace.match_score,1);
   assert.match(ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1).reply_source.record,/\(matched on meaning, 1\)/);
   // Both hold the question: the instant reply wins.
   const both=await webFixture(calls,[{...ALTER_REPLY,question:WEB_TRIGGER}]);
-  await saveAndPublish(both,WEB_GRAPH);
+  await saveAndPublish(both,graph);
+  primeMeaningIndex('ws-synthetic',[WEB_TRIGGER,ALTER_ALIAS,ELSEWHERE]);await meaningIndexBuilding('ws-synthetic');
   const first=await ask(both,'Can you alter my dress?');
   assert.equal(first.data.answer,ALTER_REPLY.answer);assert.equal(agentTraces(both).at(-1).engine,'instant');
   // The candidates are every live reply question and every web trigger.
   const web=await publishedWeb(ctx.service,{...ctx.workspace,id:'ws-synthetic'});
-  if(web)assert.deepEqual(webTriggerSteps(web.graph).flatMap((s:any)=>s.phrases),[WEB_TRIGGER]);
+  if(web)assert.deepEqual(webTriggerSteps(web.graph).flatMap((s:any)=>s.phrases),[WEB_TRIGGER,ELSEWHERE]);
  });}finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
 }));
 
@@ -1412,7 +1436,7 @@ test('6.1.1 voice: a meaning match that arrives before Live speaks is THE answer
  const workspace={id:'ws-voice',instant_replies:[ALTER_REPLY]};
  const approved=[{question:ALTER_REPLY.question,answer:ALTER_REPLY.answer}];
  await withMeaning(topicEmbedder(),async()=>{
-  primeMeaningIndex('ws-voice',[ALTER_REPLY.question]);await meaningIndexBuilding('ws-voice');
+  primeMeaningIndex('ws-voice',[ALTER_REPLY.question,ALTER_ALIAS]);await meaningIndexBuilding('ws-voice');
   const live:any=liveTools({service:{entities:{}},workspace,conversation:{id:'conv-v'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
   const hooks:any=voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-v'},store:()=>({})});
   assert.equal(hooks.instant('can you alter my dress'),null,'the strict check misses');

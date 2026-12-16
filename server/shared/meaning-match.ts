@@ -13,7 +13,7 @@
 //    passes (question only, digits, negation, facts, names, extra or missing topic). A near-tie is never resolved by
 //    guessing: the message goes on to knowledge, because a wrong answer is worse than looking it up.
 //  - When an instant reply and a Conversation Web step share the closest question, the instant reply wins.
-//  - Embeddings unavailable (no key, ENGAGE_MEANING_MATCH=off, an error, or no answer within MEANING_TIMEOUT_MS):
+//  - Embeddings unavailable (no key, ENGAGE_MEANING_MATCH=off, an error, or no answer within the timeout, 250 ms by default):
 //    the result is null and behaviour is exactly as in 6.1 (strict only). Failures are logged by ai.ts with status,
 //    code, model and request id only. The key, the visitor's words and the saved questions are never logged.
 // Threshold, margin and timeout can be changed on the server without a code change: ENGAGE_MEANING_THRESHOLD,
@@ -24,8 +24,11 @@ import {meaningEligible,meaningGuard,topicWords,onWarmCandidatesCleared} from '.
 
 export const MEANING_MODEL='text-embedding-3-small';
 const number=(value:any,fallback:number,low:number,high:number)=>{const n=Number(value);return value!==undefined&&value!==''&&Number.isFinite(n)&&n>=low&&n<=high?n:fallback;};
-// Cautious defaults (precision first). See scripts/measure-instant-hits.ts --meaning for the labelled set they were set on.
-export const MEANING_DEFAULTS={threshold:0.65,margin:0.05,timeoutMs:400};
+// Untuned at go-live (6.1.1): strict defaults, threshold 0.82 and margin 0.08, chosen for precision until they are
+// tuned against real embeddings. To tune, on a machine with the key:
+//   OPENAI_API_KEY=... node --import tsx scripts/measure-instant-hits.ts --meaning
+// then set ENGAGE_MEANING_THRESHOLD and ENGAGE_MEANING_MARGIN on the server (no code change needed).
+export const MEANING_DEFAULTS={threshold:0.82,margin:0.08,timeoutMs:250};
 export function meaningSettings(env:any=process.env){
  return {threshold:number(env.ENGAGE_MEANING_THRESHOLD,MEANING_DEFAULTS.threshold,0.3,0.99),margin:number(env.ENGAGE_MEANING_MARGIN,MEANING_DEFAULTS.margin,0,0.5),
   timeoutMs:number(env.ENGAGE_MEANING_TIMEOUT_MS,MEANING_DEFAULTS.timeoutMs,50,5000)};
@@ -133,26 +136,35 @@ export function chooseMeaning(message:string,scored:{candidate:MeaningCandidate,
  const byTarget=new Map<string,{candidate:MeaningCandidate,score:number}>();
  for(const item of scored){const held=byTarget.get(item.candidate.target);if(!held||item.score>held.score)byTarget.set(item.candidate.target,item);}
  const ranked=[...byTarget.values()].sort((a,b)=>b.score-a.score);
- const best=ranked[0];
- if(best.score<threshold)return {hit:null,reason:'below_threshold'};
- // A target that holds the same question as the best (an imported instant reply that is also a web step) is the same
- // answer, not a rival; the instant reply is preferred.
- const keys=(c:MeaningCandidate)=>new Set(c.wording.map(normaliseQuestion).filter(Boolean));
- const bestKeys=keys(best.candidate);
- const same=(c:MeaningCandidate)=>c.target===best.candidate.target||[...keys(c)].some(k=>bestKeys.has(k));
- const rival=ranked.find(item=>!same(item.candidate));
- const gap=rival?best.score-rival.score:1;
+ // A target that holds the same question as another (an imported instant reply that is also a web step) is the same
+ // answer, not a rival.
+ const keys=(c:MeaningCandidate)=>new Set(c.wording.slice(0,-1).map(normaliseQuestion).filter(Boolean));
+ const sameAs=(a:MeaningCandidate,b:MeaningCandidate)=>{if(a.target===b.target)return true;const ka=keys(a);return [...keys(b)].some(k=>ka.has(k));};
+ let lead=ranked[0];
+ // Audit M4: an instant reply within the margin of a better Conversation Web score is preferred, rather than the near
+ // tie going to knowledge (the stated order: instant replies first). The web steps it overrules are not its rivals.
+ const overruled=new Set<any>();
+ if(lead.candidate.source==='web'){
+  const instant=ranked.find(item=>item.candidate.source==='instant');
+  if(instant&&instant.score>=threshold&&lead.score-instant.score<margin){for(const item of ranked){if(item===instant)break;overruled.add(item);}lead=instant;}
+ }
+ if(lead.score<threshold)return {hit:null,reason:'below_threshold'};
+ const rival=ranked.find(item=>!overruled.has(item)&&!sameAs(lead.candidate,item.candidate));
+ const gap=rival?lead.score-rival.score:1;
  if(gap<margin)return {hit:null,reason:'ambiguous'};
- const twins=ranked.filter(item=>same(item.candidate)&&best.score-item.score<margin);
- const chosen=twins.find(item=>item.candidate.source==='instant')||best;
- // The checks use every target's question wording (not answers) to find the words that tell answers apart.
+ const twins=ranked.filter(item=>sameAs(lead.candidate,item.candidate)&&Math.abs(lead.score-item.score)<margin);
+ const chosen=twins.find(item=>item.candidate.source==='instant')||lead;
+ // The checks use every target's question wording, never its answer (audit M1): an answer that mentions bridesmaids in
+ // passing must not let "How much are your bridesmaid dresses?" take the dress price reply. shared: how many targets
+ // use each word, which tells answers apart; covered: the chosen target's own questions and aliases.
  const shared=new Map<string,number>();
  for(const item of ranked){const words=new Set<string>();for(const p of item.candidate.wording.slice(0,-1))for(const w of topicWords(p,context))words.add(w);for(const w of words)shared.set(w,(shared.get(w)||0)+1);}
- const covered=new Set<string>();for(const text of chosen.candidate.wording)for(const w of topicWords(text,context))covered.add(w);
- // The closest phrase of the chosen target is checked.
- const phrase=scored.filter(item=>item.candidate.target===chosen.candidate.target).sort((a,b)=>b.score-a.score)[0].candidate.phrase;
- const refused=meaningGuard(message,phrase,{context,covered,shared});
- if(refused)return {hit:null,reason:refused};
+ const covered=new Set<string>();for(const text of chosen.candidate.wording.slice(0,-1))for(const w of topicWords(text,context))covered.add(w);
+ // Each of the chosen target's phrases is checked, closest first; the first that passes every check is used.
+ const phrases=scored.filter(item=>item.candidate.target===chosen.candidate.target).sort((a,b)=>b.score-a.score).map(item=>item.candidate.phrase);
+ let phrase='',refused='';
+ for(const candidate of phrases){const why=meaningGuard(message,candidate,{context,covered,shared});if(!why){phrase=candidate;break;}if(!refused)refused=why;}
+ if(!phrase)return {hit:null,reason:refused};
  return {hit:{phrase,source:chosen.candidate.source,target:chosen.candidate.target,score:Math.round(chosen.score*1000)/1000,margin:Math.round(gap*1000)/1000},reason:''};
 }
 

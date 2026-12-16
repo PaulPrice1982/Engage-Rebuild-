@@ -242,9 +242,10 @@ export function primeWarmCandidates(workspaceId:string,fingerprint:string,questi
 //    no word pointing back to something said earlier, and at least one content word;
 //  - the saved question must be a question too, with no digit or @, and the same negation;
 //  - fact words (months, weekdays, colours, sizes, numbers) must be the same, and proper names must appear on both sides;
-//  - extra topic: every content word the visitor adds must already be covered by the matched reply or step (any of
-//    its questions, its aliases or its answer). "How much are your bridesmaid dresses?" does not take the reply for
-//    "How much do dresses cost?" unless that reply's own wording mentions bridesmaids;
+//  - extra topic: every content word the visitor adds must already be in one of the matched reply's or step's own
+//    questions or aliases (never its answer, which may mention other topics in passing). "How much are your bridesmaid
+//    dresses?" does not take the reply for "How much do dresses cost?" unless one of that reply's questions mentions
+//    bridesmaids;
 //  - missing topic: a content word of the saved question that the visitor did not use must not be a word the business
 //    uses in another reply or step (it is what tells those answers apart), and at most one may be missing. "How much
 //    are your dresses?" never takes "How much are bridesmaid dresses?".
