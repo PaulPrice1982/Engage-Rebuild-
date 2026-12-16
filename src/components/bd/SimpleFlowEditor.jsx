@@ -30,13 +30,13 @@ export function FigureSource({text,evidence,sources=[],onChange,disabled,label})
  </div>;
 }
 
-export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=false,isNew=false,onAdvanced=null}){
+export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=false,isNew=false,onAdvanced=null,saved=null}){
  if(!flow)return null;
  const set=patch=>onChange({...flow,...patch});
  const steps=flow.steps||[];
  const setStep=(index,patch)=>set({steps:steps.map((step,i)=>i===index?{...step,...patch}:step)});
  const move=(index,by)=>{const next=[...steps],[item]=next.splice(index,1);next.splice(index+by,0,item);set({steps:next});};
- const problems=flowProblems(flow,{isNew});
+ const problems=flowProblems(flow,{isNew,saved});
  return <div aria-label="Flow" role="group" className="space-y-5">
   <section aria-label="Trigger" className="space-y-2">
    <h3 className="text-base font-semibold">1. Trigger: what the visitor says or asks</h3>

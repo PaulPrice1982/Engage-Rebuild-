@@ -99,7 +99,7 @@ export default function ConversationWebPanel({workspace,page=false}){
   </div>
   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
   {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
-  {flow&&<SimpleFlowEditor flow={flow} sources={view.sources} disabled={busy} onChange={next=>setDraft(writeFlow(draft,next))} onAdvanced={()=>{setMode('map');setAdvanced(true);}}/>}
+  {flow&&<SimpleFlowEditor flow={flow} saved={view.graph?readFlow(view.graph,opened):null} sources={view.sources} disabled={busy} onChange={next=>setDraft(writeFlow(draft,next))} onAdvanced={()=>{setMode('map');setAdvanced(true);}}/>}
   {flow&&<button type="button" className="ep-btn" aria-expanded={advanced} aria-controls="cw-more-options" onClick={()=>setAdvanced(open=>!open)}>{advanced?<ChevronDown aria-hidden="true"/>:<ChevronRight aria-hidden="true"/>}More options</button>}
   {showAdvanced&&<div id="cw-more-options" role="group" aria-label="More options" className="space-y-4">
   {flow&&<p className="text-xs text-muted-foreground">For branches and conditions, details to ask for, instant replies at a step, transcripts, tests and earlier versions.</p>}

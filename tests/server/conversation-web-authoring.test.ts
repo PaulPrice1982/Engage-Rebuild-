@@ -25,7 +25,9 @@ async function fixture({workspaceExtra={},ai=null}:{workspaceExtra?:any,ai?:any}
  const client={asServiceRole:service,auth:{me:async()=>user}};
  const deps:any={mammoth,'../../runtime/client.ts':{createClientFromRequest:()=>client},'../../runtime/store.ts':{atomic:(_k,work)=>work()},'../../shared/pilot.ts':{requestUser:async()=>user},'../../shared/access.ts':access};
  // Build 6.1: Build with AI tests replace the model call path; every other test loads it as before.
- if(ai)deps['../../shared/ai.ts']=ai;
+ // v0.14.1: they also replace the shared rate counter (the RateCounter table) with one counted in memory.
+ if(ai){deps['../../shared/ai.ts']=ai;const counts=new Map<string,number>();
+  deps['../../runtime/coordination.ts']={counterHit:async(scope:string,key:string,{limit}:{limit:number})=>{const id=scope+'|'+key,n=counts.get(id)||0;if(n>=limit)return {allowed:false,resetAt:Date.now()+60_000};counts.set(id,n+1);return {allowed:true,resetAt:Date.now()+60_000};}};}
  const {default:web}=await loadSource('server/functions/manageConversationWeb/entry.ts',deps);
  const {default:imports}=await loadSource('server/functions/importConversationTranscript/entry.ts',deps);
  const post=async(handler,body)=>{const response=await handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspaceId:workspace.id,...body})}));return {status:response.status,data:await response.json()};};
@@ -228,4 +230,58 @@ test('B61 Build with AI drafts one flow for review from approved knowledge; noth
  // Drafting holds no transaction while it waits for the model; saving still takes the Conversation Web lock.
  assert.equal(lockKeyFor('manageConversationWeb',{action:'draft_flow',workspaceId:'ws-synthetic'},'x'),null);
  assert.notEqual(lockKeyFor('manageConversationWeb',{action:'save',workspaceId:'ws-synthetic'},'x'),null);
+});
+
+test('B61.1 audit notes: Build with AI is rate limited per business, new wording drops old evidence, untouched steps never block saving, removed steps leave no references',async()=>{
+ const {readFlow,writeFlow,addFlow,flowProblems}=await import('../../src/lib/simpleFlow.js');
+ const {validateGraph}=await import('../../server/shared/conversation-web.ts');
+ const none={sourceIds:new Set<string>()};
+ // 1. At most 10 drafts a minute for one business; the 11th is refused in plain words, with no model call.
+ let calls=0;
+ const ctx=await fixture({ai:{generateEvidence:async()=>{calls++;return {name:'Visiting',triggers:['Can I visit?'],response:{text:'You are welcome to visit.',source:0,quote:''},steps:[]};}}});
+ for(let i=0;i<10;i++)assert.equal((await ctx.web({action:'draft_flow',situation:'People ask whether they can visit the showroom.'})).status,200);
+ const limited=await ctx.web({action:'draft_flow',situation:'People ask whether they can visit the showroom.'});
+ assert.equal(limited.status,429);assert.match(limited.data.error,/^You have drafted 10 flows in the last minute\. Wait a minute, then try again\. Nothing was saved\.$/);
+ assert.equal(calls,10,'The refused draft makes no model call');
+ assert.equal((await ctx.web({action:'draft_flow',situation:'hi'})).status,400,'An empty description is still explained first');
+ // 2. New wording with no evidence given drops the old evidence; the same wording keeps it.
+ const priced=addFlow({routes:[],nodes:[],edges:[]},{name:'Prices',triggers:['How much is it?'],response:{text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]},steps:[{text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]}]});
+ const p=readFlow(priced.graph,priced.entry);
+ const reworded=readFlow(writeFlow(priced.graph,{...p,response:{text:'Prices depend on the size you choose.'},steps:[{nodeId:p.steps[0].nodeId,text:'Sizes vary.'}]}),priced.entry);
+ assert.deepEqual([reworded.response.evidence,reworded.steps[0].evidence],[[],[]],'A quote is not left behind on wording it did not back');
+ assert.deepEqual(readFlow(writeFlow(priced.graph,{...p,response:{text:QUOTE}}),priced.entry).response.evidence,[{source_id:'source-1',quote:QUOTE}]);
+ // 3. A flowchart step with no wording that only offers an appointment, left alone, never blocks saving.
+ const built={routes:[{id:'r',label:'Fittings',entry:'e'}],nodes:[{id:'e',purpose:'Start',phrases:['Can I book a fitting?'],variants:[{id:'v1',text:'Of course.'}]},{id:'offer',purpose:'Offer a time',outcome:'calendar'}],
+  edges:[{id:'x',from:'e',to:'offer',priority:0,on:'visitor_input'}]};
+ const saved=readFlow(built,'e');
+ assert.deepEqual(flowProblems(saved,{saved}),[],'Untouched wordless step: nothing to fix');
+ assert.deepEqual(flowProblems({...saved,name:'Fittings and alterations'},{saved}),[],'Editing something else does not block on it either');
+ assert.deepEqual(flowProblems(saved),[],'Nor without the saved copy, as the step is already saved');
+ const added=readFlow(writeFlow(built,{...saved,steps:[...saved.steps,{text:''}]}),'e');
+ assert.ok(flowProblems(added,{saved}).some(item=>/needs wording/.test(item)),'A new empty step is still flagged');
+ const withText={routes:built.routes,nodes:[built.nodes[0],{...built.nodes[1],variants:[{id:'v1',text:'Shall I find you a time?'}]}],edges:built.edges};
+ const cleared=readFlow(writeFlow(withText,{...readFlow(withText,'e'),steps:[{nodeId:'offer',text:''}]}),'e');
+ assert.ok(flowProblems(cleared,{saved:readFlow(withText,'e')}).some(item=>/needs wording/.test(item)),'A step whose wording was just deleted is flagged');
+ assert.ok(flowProblems({...saved},{isNew:true}).some(item=>/needs wording/.test(item)),'A new flow checks every step');
+ // 4. Removing chain steps leaves nothing pointing at them. Exit conditions and linked instant replies belong to the
+ // step itself (they name facts and replies, not steps), so they go with it; connections are the only references.
+ const chain={routes:[{id:'r',label:'Visits',entry:'e'}],nodes:[{id:'e',purpose:'Start',phrases:['Can I visit?'],variants:[{id:'v1',text:'Yes.'}]},
+  {id:'a',purpose:'Date',follow_up_concepts:['booking.preferred_time'],exit:[{fact:'booking.preferred_time',op:'exists'}],linked_reply_ids:['reply-1'],variants:[{id:'v1',text:'Which day suits you?'}]},
+  {id:'b',purpose:'Offer',outcome:'calendar',variants:[{id:'v1',text:'Shall I book it?'}]}],
+  edges:[{id:'ea',from:'e',to:'a',priority:0,on:'visitor_input'},{id:'ab',from:'a',to:'b',priority:0,on:'visitor_input'}]};
+ const c=readFlow(chain,'e');
+ for(const keep of [[c.steps[1]],[c.steps[0]],[]]){
+  const next=writeFlow(chain,{...c,steps:keep});
+  const ids=new Set(next.nodes.map((n:any)=>n.id));
+  assert.ok(next.edges.every((e:any)=>ids.has(e.from)&&ids.has(e.to)),'No connection points at a removed step');
+  assert.ok(next.routes.every((r:any)=>ids.has(r.entry)));
+  assert.deepEqual(validateGraph(next,none).errors,[]);
+ }
+ // And if a reference were ever left dangling, the draft check and the publish check both refuse it.
+ const dangling={...chain,edges:[...chain.edges,{id:'gone',from:'b',to:'removed_step',priority:0,on:'visitor_input'}]};
+ assert.ok(validateGraph(dangling,none).errors.some((e:string)=>e.includes('points to a missing node "removed_step"')));
+ const web=await fixture();
+ await web.web({action:'save',graph:dangling,expectedRevision:0});
+ const refused=await web.web({action:'publish',expectedRevision:1});
+ assert.equal(refused.status,400);assert.ok(refused.data.blockers.some((b:string)=>b.includes('points to a missing node "removed_step"')));
 });

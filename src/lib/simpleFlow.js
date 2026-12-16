@@ -85,7 +85,8 @@ function withWording(node,text,evidence){
  if(wording===firstText(node)&&(evidence===undefined||JSON.stringify(evidence)===JSON.stringify(firstEvidence(node))))return node;
  if(!wording.trim())return {...node,variants:variants.slice(1)};
  const ids=new Set(variants.slice(1).map(v=>v?.id));
- const keptEvidence=evidence!==undefined?evidence:Array.isArray(first.evidence)?first.evidence:[];
+ // v0.14.1: new wording with no evidence given drops the old evidence: a quote backed the old wording, not the new one.
+ const keptEvidence=evidence!==undefined?evidence:wording===firstText(node)&&Array.isArray(first.evidence)?first.evidence:[];
  return {...node,variants:[{...first,id:first.id&&!ids.has(first.id)?first.id:uniqueId(ids,'v1'),text:wording.slice(0,SIMPLE_LIMITS.text),evidence:keptEvidence},...variants.slice(1)]};
 }
 function withAction(node,action){
@@ -166,13 +167,19 @@ export function addFlow(graph,flow){
 
 // What stops a flow being saved, in plain words. A new flow needs a name, at least one trigger phrase and a preferred
 // response; an existing flow only needs its name (older flows may answer from approved knowledge with no wording).
-export function flowProblems(flow,{isNew=false}={}){
+// v0.14.1: `saved` is the same flow as last saved (readFlow of the saved graph). Only follow-on steps that are new or
+// whose wording changed since then are checked, so a step built in the flowchart with no wording (for example one that
+// only offers an appointment) that the business has not touched never blocks saving. Without `saved`, a new flow
+// checks every step and an existing flow checks only steps not yet saved (no nodeId).
+export function flowProblems(flow,{isNew=false,saved=null}={}){
  const problems=[];
  const name=String(flow?.name||'').trim();
  if(name.length<2)problems.push('Give the flow a name, for example "Bringing guests to an appointment".');
  if(isNew&&!cleanTriggers(flow?.triggers).length)problems.push('Add at least one thing a visitor might say.');
  if(isNew&&!String(flow?.response?.text||'').trim())problems.push('Add the preferred response.');
- if((flow?.steps||[]).some(step=>!String(step.text||'').trim()&&!step.asks))problems.push('Each follow-on step needs wording, or remove the empty step.');
+ const savedText=new Map((saved?.steps||[]).map(step=>[step.nodeId,String(step.text||'')]));
+ const touched=step=>isNew||!step.nodeId||(saved?!savedText.has(step.nodeId)||savedText.get(step.nodeId)!==String(step.text||''):false);
+ if((flow?.steps||[]).some(step=>touched(step)&&!String(step.text||'').trim()&&!step.asks))problems.push('Each follow-on step needs wording, or remove the empty step.');
  return problems;
 }
 // A response that states a figure needs the exact sentence from approved knowledge that contains it.

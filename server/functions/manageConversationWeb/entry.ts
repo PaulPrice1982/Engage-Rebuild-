@@ -18,8 +18,25 @@ import {instantReplies} from '../../shared/instant-replies.ts';
 import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal,activeReplyIds} from '../../shared/proposals.ts';
 import {generateEvidence} from '../../shared/ai.ts';
 import {wizardInput,knowledgeFor,wizardPrompt,normaliseDraft,WIZARD_SCHEMA} from '../../shared/flow-wizard.ts';
+import {counterHit} from '../../runtime/coordination.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
+
+// v0.14.1: Build with AI makes a model call, so each business may draft at most DRAFT_LIMIT flows a minute. Counted in
+// the shared RateCounter (one limit across every serving process); if that cannot be reached the limit is still applied
+// in this process's memory, so a database fault never switches it off.
+const DRAFT_LIMIT={name:'rate:draftFlow',limit:10,windowMs:60_000};
+const draftLocal=new Map<string,{start:number,count:number}>();
+async function draftAllowed(workspaceId:string){
+ const now=Date.now(),start=Math.floor(now/DRAFT_LIMIT.windowMs)*DRAFT_LIMIT.windowMs;
+ const local=draftLocal.get(workspaceId);
+ const counted=local&&local.start===start?local:{start,count:0};
+ const inMemory=counted.count<DRAFT_LIMIT.limit;if(inMemory)counted.count++;
+ if(draftLocal.size>10_000)draftLocal.clear();draftLocal.set(workspaceId,counted);
+ const resetIn=Math.max(1,Math.ceil((start+DRAFT_LIMIT.windowMs-now)/1000));
+ try{return {allowed:(await counterHit(DRAFT_LIMIT.name,workspaceId,{windowMs:DRAFT_LIMIT.windowMs,limit:DRAFT_LIMIT.limit,now})).allowed,resetIn};}
+ catch{return {allowed:inMemory,resetIn};}
+}
 
 // Optional action-level roles: {editors:[], reviewers:[], publishers:[]} lists of email addresses.
 function allowed(workspace:any,user:any,role:'editors'|'reviewers'|'publishers'){
@@ -47,6 +64,8 @@ export default async function(req:Request){
   if(body.action==='draft_flow'){
    if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
    const checked=wizardInput(body);if('error' in checked)return fail(String(checked.error),400);
+   const rate=await draftAllowed(String(workspace.id));
+   if(!rate.allowed)return new Response(JSON.stringify({error:'You have drafted '+DRAFT_LIMIT.limit+' flows in the last minute. Wait a minute, then try again. Nothing was saved.',rateLimited:true}),{status:429,headers:{'content-type':'application/json','retry-after':String(rate.resetIn)}});
    const ev=await evidence(service,workspace.id);
    const bySource=ev.sources.map((s:any)=>({id:s.id,title:String(s.title||'Approved knowledge'),text:[String(s.content||''),...ev.chunks.filter((c:any)=>c.source_id===s.id).map((c:any)=>String(c.content||''))].join('\n').trim()}));
    const knowledge=knowledgeFor(bySource,checked.input.situation);
