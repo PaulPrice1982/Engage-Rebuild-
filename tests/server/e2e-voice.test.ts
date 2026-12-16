@@ -785,3 +785,30 @@ test('6.1.1 closing on voice: a form sent on screen during a call has its closin
   await c.stop();
  }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
 });
+
+// Engage 6.1.1 v0.132 (re-audit item A): the closing never gives up and talks over a long reply. It has no time limit:
+// still speaking after more than the old 10 second wait, nothing is said; the call then ends before Live is listening,
+// so the closing is dropped (its bubble is already on screen) and nothing is sent after the call.
+test('6.1.1 closing on voice: a long reply is never talked over, and a call that ends first drops the spoken closing',async()=>{
+ const {workspace}=await bridal();
+ const CLOSING='Thank you for your time today. We look forward to meeting you.';
+ const at=new Date().toISOString();
+ await store.entity('Workspace').update(workspace.id,{closing_message:{text:CLOSING},handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:at,confirmed_at:at}]});
+ try{
+  const v=visitor(workspace.embed_key);
+  const c=await startCall(v);assert.equal(c.started.status,200);
+  await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
+  const closingSays=()=>c.sent().filter((e:any)=>e.type==='response.create'&&e.response?.metadata?.kind==='closing');
+  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
+  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.equal(sent.data.closing?.text,CLOSING);
+  // The reply is still playing well past the old 40 x 250 ms limit.
+  await sleep(10600);
+  assert.equal(closingSays().length,0,'nothing is said while the reply is still playing, however long it is');
+  // The call ends before Live is listening again: the spoken closing is dropped.
+  await c.stop();
+  c.event({type:'output_audio_buffer.stopped'});await sleep(300);
+  assert.equal(closingSays().length,0,'nothing is sent once the call has ended');
+  const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.turn_trace?.engine==='closing');
+  assert.equal(stored.length,1,'the closing is still shown on screen, as its own message');
+ }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
+});

@@ -584,12 +584,17 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // Engage 6.1.1 (v0.131): a closing message saved for a form, booking or callback completed on screen during the call
   // (a typed closing, channel 'text') is said once, after the current reply has finished and never over it. A spoken
   // completion already has it joined to its confirmation, so only typed ones are said here.
-  const closingsSaid=new Set<string>(),callStarted=Date.now();
-  const sayClosing=(closing:any,tries=0)=>{
-   if(entry.closed||!closing?.text||closing.channel!=='text'||(!tries&&closingsSaid.has(String(closing.id))))return;
+  // v0.132: there is no time limit on the wait. While the call is speaking, thinking or preparing, the closing waits for
+  // the next 'listening' state (onState below), however long the reply is. If the call ends first it is dropped: the
+  // closing bubble is already on screen.
+  const closingsSaid=new Set<string>(),callStarted=Date.now();let closingWaiting:any=null;
+  const sendClosing=(closing:any)=>{if(!entry.closed)sendProvider(voiceClosingEvent(String(closing.text),String(closing.id||'')));};
+  const flushClosing=()=>{const closing=closingWaiting;closingWaiting=null;if(closing)sendClosing(closing);};
+  const sayClosing=(closing:any)=>{
+   if(entry.closed||!closing?.text||closing.channel!=='text'||closingsSaid.has(String(closing.id)))return;
    closingsSaid.add(String(closing.id));
-   if(['speaking','thinking','preparing'].includes(String(entry.voiceState||''))&&tries<40){const retry=setTimeout(()=>sayClosing(closing,tries+1),250);(retry as any).unref?.();return;}
-   sendProvider(voiceClosingEvent(String(closing.text),String(closing.id||'')));};
+   if(['speaking','thinking','preparing'].includes(String(entry.voiceState||''))){closingWaiting=closing;return;}
+   sendClosing(closing);};
   const stopClosingWatch=onClosing(conversation.id,sayClosing);
   // RC2.1: the spoken turn counts toward the daily and per-conversation usage alerts, as a typed message does in
   // chatWithAgent. Never awaited: counting or an alert email never delays or stops the call.
@@ -732,7 +737,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const step=!interrupted&&String(text||'').trim()&&!formAsks.length?await nextStep(String(lastVisitor.text||'')).catch(()=>null):null;
     return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
-   onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
+   onState:(state:string)=>{entry.voiceState=state;entry.notify();if(state==='listening')flushClosing();}});
   // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
   // instant reply as cancelled (not counted as a use). A clip the browser could not play (failed: a load or decode
   // error) has the same words said by Live instead. Once every clip has been reported the call is listening again.
@@ -742,14 +747,14 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     entry.localInstant.delete(seq);if(receipt?.status==='unplayed'&&receipt?.failed===true)failed=true;else if(receipt?.status==='interrupted'||receipt?.status==='unplayed')cut=true;}
    if(failed&&!cut){entry.localInstant.clear();brain.localInstantFailed();}else if(cut||failed)brain.localInstantCut();
    if(current&&!entry.localCurrent.size&&!cut&&!failed)brain.localInstantDone();
-   if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
+   if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();flushClosing();}};
   // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
   // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.
   // Auditor S1: the browser says the clip for this cue started playing; only the latest play cue counts, once.
   entry.holdingStartedNow=(seq:number)=>{if(!Number.isInteger(seq)||seq<=0||seq!==entry.playCueSeq)return;entry.playCueSeq=0;try{brain.localHoldingStarted();}catch{}};
   entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;stopFormWatch();stopClosingWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
+   if(entry.closed)return;entry.closed=true;stopFormWatch();stopClosingWatch();closingWaiting=null;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
    // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
    if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}
