@@ -77,8 +77,9 @@ export default async function(req:Request){
     const result=await applyFlowProposals(service,workspace,{record,graph,revision,ids:body.ids,actor:email,known:{...ev,activeReplyIds:activeReplyIds(workspace)},saveDraftGraph});
     return Response.json({results:result.results,drafted:result.drafted,revision:result.revision,validation:result.graph?validateGraph(result.graph,{sourceIds:ev.sourceIds}):null});
    }
-   if(['dismiss_proposal','restore_proposal'].includes(body.action)){
-    const result:any=await changeProposal(service,workspace,{id:body.id,action:body.action==='dismiss_proposal'?'dismiss':'restore',expectedRevision:body.expectedRevision,actor:email});
+   if(['dismiss_proposal','restore_proposal','snooze_proposal','unsnooze_proposal'].includes(body.action)){
+    const action=({dismiss_proposal:'dismiss',restore_proposal:'restore',snooze_proposal:'snooze',unsnooze_proposal:'unsnooze'} as const)[body.action as 'dismiss_proposal'];
+    const result:any=await changeProposal(service,workspace,{id:body.id,action,expectedRevision:body.expectedRevision,actor:email,days:Number(body.days)||undefined});
     return result.error?fail(result.error,result.status):Response.json(result);
    }
    if(body.action==='simulate'){

@@ -113,9 +113,9 @@ export default async function (req) {
       const result = await supplyAnswer(service, workspace, { id: body.id, answer: body.answer, expectedRevision: body.expectedRevision, actor: String(user.email || '') });
       return result.error ? Response.json(result, { status: result.status }) : Response.json(result);
     }
-    if (['proposal_edit', 'dismiss', 'restore_proposal'].includes(body.action)) {
-      const action = body.action === 'proposal_edit' ? 'edit' : body.action === 'dismiss' ? 'dismiss' : 'restore';
-      const result = await changeProposal(service, workspace, { id: body.id, action, expectedRevision: body.expectedRevision, actor: String(user.email || ''), answer: body.answer, aliases: body.aliases, title: body.title });
+    if (['proposal_edit', 'dismiss', 'restore_proposal', 'snooze_proposal', 'unsnooze_proposal'].includes(body.action)) {
+      const action = ({ proposal_edit: 'edit', dismiss: 'dismiss', restore_proposal: 'restore', snooze_proposal: 'snooze', unsnooze_proposal: 'unsnooze' } as const)[body.action as 'dismiss'];
+      const result = await changeProposal(service, workspace, { id: body.id, action, expectedRevision: body.expectedRevision, actor: String(user.email || ''), answer: body.answer, aliases: body.aliases, title: body.title, days: Number(body.days) || undefined });
       return result.error ? Response.json(result, { status: result.status }) : Response.json(result);
     }
 

@@ -20,9 +20,10 @@ const SAVABLE = ['new', 'update'];
 // Served from public/ at the site root, like /brand/ (import.meta is not available to the UI test harness).
 export const CSV_TEMPLATE = '/templates/instant-replies-template.csv';
 
-export function InstantReplyForm({ call, onSaved, onCancel }) {
-  const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState('');
+// initial: a suggestion's question and its answer from approved knowledge (Create instant reply), to check and save.
+export function InstantReplyForm({ call, onSaved, onCancel, initial = null }) {
+  const [question, setQuestion] = useState(() => String(initial?.question || ''));
+  const [answer, setAnswer] = useState(() => String(initial?.answer || ''));
   const [aliases, setAliases] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
