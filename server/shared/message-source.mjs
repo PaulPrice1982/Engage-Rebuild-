@@ -54,13 +54,19 @@ export function replySource(area, record = '', at = new Date()) {
   return { area: key, record: Array.isArray(record) ? clip(uniqueList(record).join('; ')) : clip(record), at: (Number.isFinite(when.getTime()) ? when : new Date()).toISOString() };
 }
 
-// The Conversation Web step a reply was on: the route's label and the step's own name (its purpose when it has none).
+// The Conversation Web step a reply was on: the route's name and the step's own name (its purpose when it has none).
+// Internal IDs are never shown: a step with no name or purpose is "step N" of its route (its place in the flow), and
+// anything that cannot be found is an unnamed route or step.
 export function webStepRecord(graph, position) {
   if (!graph || !position?.route) return '';
+  const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const route = (graph.routes || []).find((item) => item?.id === position.route);
-  const node = position.node ? (graph.nodes || []).find((item) => item?.id === position.node) : null;
-  const step = node ? String(node.label || node.title || node.purpose || node.id || '') : '';
-  return clip([route?.label || position.route, step].filter(Boolean).join(': '));
+  const routeName = String(route?.label || '').trim() || 'Unnamed route';
+  const index = position.node ? nodes.findIndex((item) => item?.id === position.node) : -1;
+  const node = index >= 0 ? nodes[index] : null;
+  const named = node ? String(node.label || node.title || node.purpose || '').trim() : '';
+  const step = named || (node ? 'step ' + (index + 1) : 'Unnamed step');
+  return clip(routeName + ': ' + step);
 }
 
 const BOOKING_RECORDS = { link_offered: 'Booking link', finding_time: 'Calendar times', details_required: 'Enquiry form' };

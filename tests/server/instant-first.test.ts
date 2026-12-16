@@ -20,7 +20,7 @@ import {matchInstantReply,approvedAnswerSaid} from '../../server/shared/answer-f
 import {businessContext} from '../../server/shared/instant-match.ts';
 import {usageHits,usageKey,londonMonth,turnUses,instantReplyDigest} from '../../server/shared/usage-hits.ts';
 import {memoryService} from './helpers/memory-service.ts';
-import {messageSourceLabel,replySourceView,ukDateTime,SOURCE_NOT_RECORDED,NO_SINGLE_RECORD} from '../../server/shared/message-source.mjs';
+import {messageSourceLabel,replySourceView,ukDateTime,webStepRecord,SOURCE_NOT_RECORDED,NO_SINGLE_RECORD} from '../../server/shared/message-source.mjs';
 import {visitorSafe} from '../../server/shared/visitor-safe.ts';
 import {previewImport,applyImport,readInstantReplyCsv} from '../../server/shared/instant-reply-import.ts';
 import {runTurn} from '../../server/shared/live-brain.ts';
@@ -847,4 +847,15 @@ test('6.1 sources: a spoken Instant Reply is stored with its question; older tra
  assert.deepEqual((({area,record})=>[area,record])(replySourceView({role:'agent',sources:['Prices'],created_date:'2026-06-01T12:00:00.000Z'}) as any),['Knowledge','Prices']);
  assert.equal(ukDateTime('2026-06-01T12:00:00.000Z'),'01/06/2026 13:00','British Summer Time');
  assert.equal(replySourceView({role:'visitor',content:'Hi'}),null,'a visitor message has no source line');
+});
+test('6.1.1 sources: a Conversation Web record never shows an internal route or step ID',()=>{
+ const graph={routes:[{id:'pricing_route_x1',label:'Pricing',entry:'n_a1'},{id:'nolabel_r9',label:'',entry:'n_b2'}],
+  nodes:[{id:'n_a1',purpose:'Answer price questions'},{id:'n_b2',purpose:''},{id:'n_c3',label:'Wedding date'}]};
+ assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_a1'}),'Pricing: Answer price questions');
+ assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_c3'}),'Pricing: Wedding date');
+ assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_b2'}),'Pricing: step 2','a step with no name or purpose is numbered');
+ assert.equal(webStepRecord(graph,{route:'nolabel_r9',node:'gone_z7'}),'Unnamed route: Unnamed step');
+ assert.equal(webStepRecord(graph,{route:'missing_r0'}),'Unnamed route: Unnamed step');
+ for(const [route,node] of [['pricing_route_x1','n_b2'],['nolabel_r9','gone_z7'],['missing_r0','']])
+  assert.doesNotMatch(webStepRecord(graph,{route,node}),/pricing_route_x1|nolabel_r9|gone_z7|missing_r0|n_[abc]\d/,'no internal ID');
 });
