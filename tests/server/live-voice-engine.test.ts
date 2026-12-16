@@ -563,12 +563,14 @@ test('6.1 sequencing: the call stays speaking while an instant reply plays from 
 // Build 6.1 sequencing (product owner's timing rules, 16/12/2026): a holding line only when the answer has not begun by
 // the 2 s mark from the visitor's end of speech, then the next line of the rotation in turn (no repeats, never two at
 // once) until the answer starts, when they stop. With the default timings: the end-of-speech event comes 650 ms after
-// the visitor stops, and the cue goes 250 ms before the mark so the clip is heard by 2 s.
+// the visitor stops, and the cue goes 500 ms before the mark so the clip is heard by 2 s (v0.8.1: was 250 ms, which
+// missed the mark on about a quarter of slow turns).
 test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a clean stop when the answer starts',async()=>{
- const {voiceHoldAfterMs,HOLD_START_MS}=await import('../../server/shared/holding-lines.mjs');
+ const {voiceHoldAfterMs,voiceModelHoldAfterMs,HOLD_START_MS}=await import('../../server/shared/holding-lines.mjs');
  const {HOLDING_AFTER_MS,LOCAL_HOLDING_AFTER_MS,LIVE_SPEAKER_SILENCE_MS}=await import('../../server/runtime/live-brain-voice.ts');
- assert.equal(HOLD_START_MS,2000);assert.equal(HOLDING_AFTER_MS,voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS));assert.equal(LOCAL_HOLDING_AFTER_MS,HOLDING_AFTER_MS);
- assert.equal(LIVE_SPEAKER_SILENCE_MS+HOLDING_AFTER_MS+250,2000,'Cued so the line is heard at the 2 s mark from the end of speech');
+ assert.equal(HOLD_START_MS,2000);assert.equal(LOCAL_HOLDING_AFTER_MS,voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS));
+ assert.equal(HOLDING_AFTER_MS,voiceModelHoldAfterMs(LIVE_SPEAKER_SILENCE_MS));assert.equal(HOLDING_AFTER_MS,550,'A model-spoken line is cued earlier, for the model\'s time to first audio');
+ assert.equal(LIVE_SPEAKER_SILENCE_MS+LOCAL_HOLDING_AFTER_MS+500,2000,'Cued 500 ms before the 2 s mark, so the line is heard by it (v0.8.1: cue to audio is 350 to 400 ms)');
  const lines=['One moment while I check.','Just checking that now.','Bear with me a moment.'];let next=0;
  const cues:{line:string,at:number}[]=[];const t0={at:0};
  const localHolding={ready:()=>true,play:(line:string)=>{cues.push({line,at:Date.now()-t0.at});return true;},stop:()=>{cues.push({line:'stop',at:Date.now()-t0.at});}};
@@ -576,9 +578,9 @@ test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a 
  t0.at=Date.now();await brain.handle({type:'input_audio_buffer.speech_stopped'});
  // A lookup starting early does not bring the line forward any more.
  await brain.handle({type:'response.output_item.added',response_id:'r1',item:{type:'function_call',name:'search_knowledge'}});
- await pause(HOLDING_AFTER_MS-150);assert.deepEqual(cues,[],'Nothing before the 2 s mark');
+ await pause(LOCAL_HOLDING_AFTER_MS-150);assert.deepEqual(cues,[],'Nothing before the 2 s mark');
  await pause(250);assert.equal(cues.length,1,'The first line at the 2 s mark');
- assert.ok(cues[0].at>=HOLDING_AFTER_MS-5&&cues[0].at<HOLDING_AFTER_MS+150,'Cued at '+cues[0].at+' ms after the end-of-speech event');
+ assert.ok(cues[0].at>=LOCAL_HOLDING_AFTER_MS-5&&cues[0].at<LOCAL_HOLDING_AFTER_MS+150,'Cued at '+cues[0].at+' ms after the end-of-speech event');
  await pause(3100);assert.equal(cues.length,2,'The next line of the rotation follows');
  assert.notEqual(cues[1].line,cues[0].line,'Never the same line twice');
  // Live's answer starts: the rotation stops at once and no further line is cued.

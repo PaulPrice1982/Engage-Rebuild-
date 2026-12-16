@@ -10,7 +10,7 @@ import {redactCardNumbers} from '../shared/card-data.ts';
 import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 import {conversationTurnDetection,voiceToolsAllowed,type VoiceConversation} from '../shared/voice-conversation-settings.ts';
-import {voiceHoldAfterMs,HOLD_ROTATE_MS,HOLD_GAP_MS} from '../shared/holding-lines.mjs';
+import {voiceHoldAfterMs,voiceModelHoldAfterMs,HOLD_ROTATE_MS,HOLD_GAP_MS} from '../shared/holding-lines.mjs';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -144,7 +144,9 @@ export const FORCED_METADATA={engage:'forced'};
 // the visitor's end of speech (holding-lines.mjs voiceHoldAfterMs: 2 s, less the 650 ms end-of-speech silence and the
 // time for the line to start), and only when Live has not begun its answer by then. Further lines then follow in turn
 // (rotateHolding) until the answer starts.
-export const HOLDING_AFTER_MS=voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
+// v0.8.1: the line must be HEARD by the 2 s mark. A model-spoken line is cued earlier than a recorded one
+// (voiceModelHoldAfterMs: 550 ms after the end-of-speech event), since the model's first audio takes about 500 ms.
+export const HOLDING_AFTER_MS=voiceModelHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
 export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOLDING_MS??'').trim().toLowerCase();if(!raw)return HOLDING_AFTER_MS;if(raw==='off')return 0;
  const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.min(5000,Math.round(n)):HOLDING_AFTER_MS;};
 // Build six speed (2026.12.15): a holding line played in the visitor's browser from a pre-recorded clip (localHolding),
@@ -158,8 +160,9 @@ export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOL
 // reply is forced (localHolding.stop()).
 // 50 ms: long enough for a reply that is already decided (a transcript that has arrived with an instant reply or a
 // guard) to stop the cue, short enough that the line is heard within 1 s at p95 with a 500 ms end-of-speech silence.
-// Build 6.1 sequencing: replaces 50 ms (the 2 s mark, as for the model-spoken line).
-export const LOCAL_HOLDING_AFTER_MS=HOLDING_AFTER_MS;
+// Build 6.1 sequencing: replaces 50 ms (the 2 s mark). v0.8.1: cued 850 ms after the end-of-speech event, so the clip
+// (cue to sound about 350 to 400 ms end to end) is heard at about 1.75 s, by the 2 s mark.
+export const LOCAL_HOLDING_AFTER_MS=voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
 export const liveVoiceLocalHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_LOCAL_HOLDING_MS??'').trim();const n=Number(raw);
  return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):LOCAL_HOLDING_AFTER_MS;};
 export type LocalHolding={ready:()=>boolean,play:(line:string)=>boolean,stop:()=>void,ms?:number};

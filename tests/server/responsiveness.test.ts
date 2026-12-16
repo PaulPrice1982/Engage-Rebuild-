@@ -183,8 +183,8 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
  // early reply: the widget's own holding line is on screen, so no typed turn has nothing visible by 2 s.
  for(const path of ['typed_browser','typed_browser_buffered'])for(const r of result.rows.filter((x:any)=>x.path===path))
   assert.equal(r.nothing_by_2s,0,path+' '+r.cls+': nothing visible by 2 s in '+r.nothing_by_2s+' turns');
- // Live voice has no local clip: on a slow first Live round the server asks Live for a holding line from the rotation
- // after 700 ms (live-brain-voice.ts), so turns with nothing heard by 2 s are reported here and bounded below.
+ // Live voice: on a slow first Live round the server cues a holding line from the rotation 850 ms after the end-of-speech
+ // event (a recorded clip; 550 ms when the model says it), to be heard by the 2 s mark (live-brain-voice.ts), so turns with nothing heard by 2 s are reported here and bounded below.
  const silent=result.rows.filter((r:any)=>r.nothing_by_2s>0).map((r:any)=>r.path+' '+r.cls+': '+r.nothing_by_2s+' of '+r.samples+' turns with nothing heard by 2 s');
  if(silent.length)t.diagnostic(silent.join('\n'));
  // THE THRESHOLDS. Reported unless LATENCY_GATE (or GATE_DEFAULT) switches them on.
@@ -251,9 +251,11 @@ test('Live voice holding line: the rotation is said on a slow turn only, never r
  // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): the first line is due at the 2 s mark from the end of
  // speech, not 700 ms after the end-of-speech event, so 700 is no longer the right default: it is 2000 less the 650 ms
  // end-of-speech silence and the 250 ms for the line to start.
- assert.equal(HOLDING_AFTER_MS,1100);
+ // v0.8.1 (product owner: the 2 s is "heard by"; 1100 missed it on about a quarter of slow turns): the model-spoken line
+ // is cued 550 ms after the end-of-speech event, for the model's ~500 ms to first audio; a recorded clip at 850 ms.
+ assert.equal(HOLDING_AFTER_MS,550);
  const env=process.env.LIVE_VOICE_HOLDING_MS;
- try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),1100);}
+ try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),550);}
  finally{if(env===undefined)delete process.env.LIVE_VOICE_HOLDING_MS;else process.env.LIVE_VOICE_HOLDING_MS=env;}
  const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
  const make=(extra:any={})=>{const sent:any[]=[],used:string[]=[];

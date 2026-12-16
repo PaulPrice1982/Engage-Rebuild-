@@ -93,12 +93,19 @@ export function nextHoldingLine(used = [], { lines = ALL_HOLDING_LINES, random =
 // HOLD_START_MS: when the first holding line is seen or heard, from the visitor sending (text) or finishing speaking
 // (voice). TEXT_HOLD_AFTER_MS: the chat draws its line this long after sending, so it is on screen by the 2 s mark.
 // VOICE_HOLD_LEAD_MS: a spoken line is cued this much before the mark, for the cue to reach the browser and start.
+// v0.8.1: 500 ms (was 250). Cue to first audio measures 350 to 400 ms, so 250 left a quarter to a third of slow turns
+// with nothing heard by 2 s; 500 aims the first audio at about 1.75 s, p95 under 2 s.
 // HOLD_ROTATE_MS: the next line in typed chat (start to start). HOLD_GAP_MS: the pause after a spoken line ends before
 // the next one, while the answer is still not ready.
 export const HOLD_START_MS = 2000;
 export const TEXT_HOLD_AFTER_MS = 1900;
-export const VOICE_HOLD_LEAD_MS = 250;
+export const VOICE_HOLD_LEAD_MS = 500;
 export const HOLD_ROTATE_MS = 3000;
 export const HOLD_GAP_MS = 1200;
 // The wait from the voice model's end-of-speech event (which comes `silenceMs` after the visitor stops) to the cue.
 export const voiceHoldAfterMs = (silenceMs = 650) => Math.max(0, HOLD_START_MS - Math.max(0, Number(silenceMs) || 0) - VOICE_HOLD_LEAD_MS);
+// v0.8.1: when the line is spoken by the voice model instead of played from a recording (the browser has no clips), the
+// model's own time to first audio (about 500 ms, against about 80 ms for a clip) comes on top, so it is cued 300 ms earlier: still late enough
+// that a reply Live starts at its usual pace is not talked over.
+export const VOICE_MODEL_HOLD_EXTRA_MS = 300;
+export const voiceModelHoldAfterMs = (silenceMs = 650) => Math.max(0, voiceHoldAfterMs(silenceMs) - VOICE_MODEL_HOLD_EXTRA_MS);
