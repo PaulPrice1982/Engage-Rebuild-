@@ -2,12 +2,50 @@
 // enquiry configuration version: the live settings and questions are copied unchanged and the approved graph
 // snapshot is added with a publication record. Existing conversations stay on the version they are pinned to.
 import {createHash} from 'node:crypto';
-import {validateGraph,selectRoute,advance,allowedFollowUps,selectVariant,classifyIntent,noteVisitorAsked} from './conversation-web.ts';
+import {validateGraph,selectRoute,advance,allowedFollowUps,selectVariant,classifyIntent,noteVisitorAsked,OWNER_SOURCE,ownerVariant,numbersIn} from './conversation-web.ts';
 import {recordFacts,contactStatements,readState} from './conversation-state.ts';
 import {list} from './bd.ts';
 
 export const TOOLS=['check_availability','create_booking','send_email','submit_request','handoff'];
 export const digest=(value:any)=>createHash('sha256').update(JSON.stringify(value??null)).digest('hex');
+
+// 2026.12.16v0.81 (Paul, 16/12/2026: "the owner's word is approved"): a save from the Conversation Web editor marks the
+// business's own wording. Every response that is new in this save, or whose wording changed, was written or accepted
+// by the business in the editor (typed, or drafted by Build with AI and saved by them), so it becomes source 'owner'
+// with who saved it and when. A response saved unchanged keeps the provenance it already had, whatever the browser
+// sent: an imported response is not made the business's own just by saving the draft around it. Pure.
+export function stampOwnerVariants(previous:any,next:any,{by,at}:{by:string,at:string}){
+ if(!next||typeof next!=='object'||!Array.isArray(next.nodes))return next;
+ const before=new Map((Array.isArray(previous?.nodes)?previous.nodes:[]).map((node:any)=>[node?.id,node]));
+ const nodes=next.nodes.map((node:any)=>{
+  if(!node||typeof node!=='object'||!Array.isArray(node.variants))return node;
+  const old:any=before.get(node.id),oldVariants=Array.isArray(old?.variants)?old.variants:[];
+  const variants=node.variants.map((variant:any)=>{
+   if(!variant||typeof variant!=='object'||typeof variant.text!=='string')return variant;
+   const {source:_source,owner_by:_by,owner_at:_at,...rest}=variant;
+   const same=(item:any)=>item&&typeof item==='object'&&String(item.text)===variant.text;
+   const prior=oldVariants.find((item:any)=>same(item)&&item.id===variant.id)||oldVariants.find(same);
+   if(!prior)return {...rest,source:OWNER_SOURCE,owner_by:String(by||'').slice(0,200),owner_at:at};
+   return ownerVariant(prior)?{...rest,source:OWNER_SOURCE,...(prior.owner_by?{owner_by:prior.owner_by}:{}),...(prior.owner_at?{owner_at:prior.owner_at}:{})}:rest;
+  });
+  return {...node,variants};
+ });
+ return {...next,nodes};
+}
+
+// 2026.12.16v0.81: a gentle note, never a blocker. The business's own wording is said as written; where it states a
+// figure that approved knowledge does not contain, the editor says so, so a typo in a price can be caught.
+export function ownerFigureNotes(graph:any,approvedText:string){
+ const known=new Set(numbersIn(String(approvedText||'')).map(value=>value.replace(/[£$€%]/g,'')));
+ const notes:string[]=[];
+ const names=new Map((Array.isArray(graph?.routes)?graph.routes:[]).map((route:any)=>[route?.entry,String(route?.label||'')]));
+ for(const node of Array.isArray(graph?.nodes)?graph.nodes:[])for(const variant of Array.isArray(node?.variants)?node.variants:[]){
+  if(!ownerVariant(variant))continue;
+  const missing=[...new Set(numbersIn(variant.text).filter(value=>!known.has(value.replace(/[£$€%]/g,''))))];
+  if(missing.length)notes.push((names.get(node.id)?'"'+names.get(node.id)+'"':'Step "'+String(node.purpose||node.id).slice(0,60)+'"')+' says '+missing.join(', ')+', which is not in your approved knowledge. It is used exactly as you wrote it, so check it is right.');
+ }
+ return [...new Set(notes)];
+}
 
 // Plain-language reasons that stop publication.
 export function publicationBlockers({graph,sourceIds,imports=[],published,separation=false,approval=null,revision=0,editor='',publisher='',replies=null}:any){

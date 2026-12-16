@@ -13,13 +13,14 @@
 // The preferred response is a step's approved response (portal: "What the assistant says"), or, for a step made from an
 // uploaded or imported instant-reply row (step id "reply-..."), its suggested response. Either is used only while every
 // figure and claim word in it is still in approved knowledge (the instant reply rule), and an approved response's quotes
-// must still be in approved knowledge (conversation-web.ts validateVariant). 2026.12.16v0.80: steps that run booking
-// tools, and a visitor asking to book, are left to the booking path. Only the PUBLISHED web is used; a draft never reaches
+// must still be in approved knowledge (conversation-web.ts validateVariant). 2026.12.16v0.81: wording the business wrote
+// or saved itself (source 'owner') is approved by the business and said as written, with no knowledge check. Steps that
+// run booking tools, and a visitor asking to book, are left to the booking path. Only the PUBLISHED web is used; a draft never reaches
 // visitors. The latest published web is read (not the version a conversation started on), so a response saved and
 // published while a conversation is open is used on its next message, as an edited instant reply is.
 import {normaliseQuestion} from './answer-cache.ts';
 import {matchWords,factWords,similarQuestion,paraphraseQuestion,businessContext} from './instant-match.ts';
-import {validateVariant,allHold} from './conversation-web.ts';
+import {validateVariant,allHold,ownerVariant} from './conversation-web.ts';
 import {tenantCapability} from './capabilities.ts';
 import {webStepRecord} from './message-source.mjs';
 import {supportedNow,closingQuestion,answersAssistantQuestion,answerFirstEnabled} from './answer-first.ts';
@@ -67,6 +68,8 @@ export function preferredResponse(node:any,approvedText:string,{turn=0}:{turn?:n
  const valid=variants.filter((v:any)=>{
   const ids=[...new Set((Array.isArray(v.evidence)?v.evidence:[]).map((e:any)=>String(e?.source_id||'')))];
   const sources=ids.map(id=>({id,approved:true,archived:false,status:'ready',content:approved}));
+  // 2026.12.16v0.81: the business's own wording is approved by the business: said as written, prices included.
+  if(ownerVariant(v))return validateVariant(v,{sources,chunks:[]}).valid;
   return validateVariant(v,{sources,chunks:[]}).valid&&supportedNow(String(v.text),approved);
  });
  if(valid.length){const v=valid[Math.abs(Number(turn)||0)%valid.length];return {text:text(v.text),variant:String(v.id||''),kind:'approved_response'};}

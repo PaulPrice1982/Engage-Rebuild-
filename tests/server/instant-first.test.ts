@@ -1177,3 +1177,62 @@ test('v0.80 order (voice): a step that offers an appointment is spoken first; as
  assert.equal(voiceWebReply({web,checked:checkedResponses(web,WEB_KNOWLEDGE),workspace,message:WEB_TRIGGER,bookingAsked:true}),null);
 }));
 
+
+// 2026.12.16v0.81 (Paul, 16/12/2026): "the owner's word is approved". Synthetic data only.
+import {stampOwnerVariants} from '../../server/shared/conversation-web-authoring.ts';
+import {validateGraph as validateWebGraph} from '../../server/shared/conversation-web.ts';
+const OWNER_TRIGGER='How much is a bridal appointment?';
+const OWNER_ANSWER='A bridal appointment is £30, and we take it off the price of your dress.';
+const OWNER_GRAPH={routes:[{id:'appointments',label:'Appointment price',entry:'appointments'}],
+ nodes:[{id:'appointments',purpose:'Say what an appointment costs.',phrases:[OWNER_TRIGGER],follow_up_concepts:[],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[]}]}],edges:[]};
+
+test('v0.81 owner answer (save): a price the business wrote with no knowledge source is saved, marked as its own and published, with a note to check it',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ assert.ok(!WEB_KNOWLEDGE.includes('£30'),'the price is not in approved knowledge');
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const web=await portalWeb(ctx);const state=(await web({action:'get'})).data;
+ const variant=state.graph.nodes[0].variants[0];
+ assert.equal(variant.source,'owner');assert.equal(variant.owner_by,'owner@example.invalid');assert.ok(variant.owner_at);
+ assert.deepEqual(state.blockers,[],'nothing stops publishing');
+ assert.ok(state.notes.some((note:string)=>note.includes('£30')&&/check it is right/.test(note)),'a gentle note to check the figure');
+ assert.equal(state.live.nodes[0].variants[0].source,'owner','the published version keeps the mark, for audit');
+}));
+
+test('v0.81 owner answer (text, previous engine and Live): the business\'s own answer is said as written, price included, before knowledge',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);webLive(calls,seen);
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const out=await ask(ctx,OWNER_TRIGGER);
+ assert.equal(out.status,200);
+ assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(OWNER_ANSWER)),'Live is given the owner\'s answer, £30 included, as THE answer');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');assert.equal(calls.search,0,'knowledge was not searched');
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{const plain=await ask(ctx,OWNER_TRIGGER);assert.equal(plain.data.answer,OWNER_ANSWER,'the previous engine says it word for word');assert.equal(agentTraces(ctx).at(-1).engine,'conversation_web');}
+ finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+})));
+
+test('v0.81 owner answer (voice): the business\'s own answer with its price is spoken as written',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,OWNER_GRAPH);
+ const hooks=await voiceHooksFor(ctx);
+ assert.equal(hooks.instant(OWNER_TRIGGER)?.said,OWNER_ANSWER);
+}));
+
+test('v0.81 owner answer: wording that did not come from the business saving it keeps the knowledge check, and a browser cannot mark it',()=>{
+ const imported={routes:OWNER_GRAPH.routes,nodes:[{...OWNER_GRAPH.nodes[0],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[]}]}],edges:[]};
+ assert.ok(validateWebGraph(imported).errors.some((e:string)=>e.includes('figure without approved evidence')),'unmarked wording with a figure still needs evidence');
+ assert.equal(preferredResponse(imported.nodes[0],WEB_KNOWLEDGE),null,'and is never said while knowledge lacks the figure');
+ // Saved unchanged, with source 'owner' sent by the browser: the server keeps the provenance it had (none).
+ const forged={...imported,nodes:[{...imported.nodes[0],variants:[{id:'v1',text:OWNER_ANSWER,evidence:[],source:'owner'}]}]};
+ const kept=stampOwnerVariants(imported,forged,{by:'owner@example.invalid',at:'2026-12-16T22:00:00.000Z'});
+ assert.equal(kept.nodes[0].variants[0].source,undefined);
+ // Wording the business types or changes in the editor becomes its own.
+ const edited={...imported,nodes:[{...imported.nodes[0],variants:[{id:'v1',text:'Appointments are £30.',evidence:[]}]}]};
+ const owned=stampOwnerVariants(imported,edited,{by:'owner@example.invalid',at:'2026-12-16T22:00:00.000Z'});
+ assert.deepEqual(owned.nodes[0].variants[0],{id:'v1',text:'Appointments are £30.',evidence:[],source:'owner',owner_by:'owner@example.invalid',owner_at:'2026-12-16T22:00:00.000Z'});
+ assert.equal(validateWebGraph(owned).valid,true);
+ assert.equal(preferredResponse(owned.nodes[0],WEB_KNOWLEDGE)?.text,'Appointments are £30.');
+ // An unknown source value is refused.
+ assert.ok(validateWebGraph({...owned,nodes:[{...owned.nodes[0],variants:[{...owned.nodes[0].variants[0],source:'model'}]}]}).errors.some((e:string)=>e.includes('unknown source')));
+});
+

@@ -56,20 +56,26 @@ test('AT38 an invalid draft cannot be published and the reasons are given in pla
  assert.equal(ctx.tables.BDConfigVersion.find(v=>v.status==='published').version,1,'Nothing new is published');
 });
 
+// 2026.12.16v0.81: the graph as the business sent it, without the own-wording mark a save adds (source, who, when).
+const withoutOwnerMarks=(graph:any)=>graph&&{...graph,nodes:graph.nodes.map((node:any)=>({...node,...(node.variants?{variants:node.variants.map(({source:_s,owner_by:_b,owner_at:_a,...rest}:any)=>rest)}:{})}))};
+
 test('AT39 publishing creates an immutable version with its approval record; existing conversations stay pinned',async()=>{
  const ctx=await fixture();
  await ctx.web({action:'save',graph:GRAPH,expectedRevision:0});
  const published=await ctx.web({action:'publish',expectedRevision:1});
  assert.equal(published.status,200);assert.equal(published.data.version,2);
  const v2=ctx.tables.BDConfigVersion.find(v=>v.version===2);
- assert.equal(v2.status,'published');assert.deepEqual(v2.conversation_web,GRAPH);
+ // Changed for 2026.12.16v0.81: a save now records that the wording is the business's own (source, who, when), so the
+ // published graph is GRAPH plus that mark; everything else is compared exactly as before.
+ assert.equal(v2.status,'published');assert.deepEqual(withoutOwnerMarks(v2.conversation_web),GRAPH);
+ assert.equal(v2.conversation_web.nodes[0].variants[0].source,'owner');
  assert.equal(v2.service_label,'Garden office consultation','Live settings are copied unchanged');
  assert.equal(v2.conversation_web_publication.approved_by,'owner@example.invalid');
  assert.deepEqual(v2.conversation_web_publication.evidence,['source-1']);
  assert.equal(ctx.tables.BDQuestion.filter(q=>q.config_version===2&&q.status==='published').length,3,'Questions are carried into the new version');
  const pinned=await bd.activeConfig(ctx.service,'ws-synthetic',1);
  assert.equal(pinned.meta.conversation_web,undefined,'A conversation pinned to version 1 does not silently change');
- assert.deepEqual((await bd.activeConfig(ctx.service,'ws-synthetic')).meta.conversation_web,GRAPH,'New conversations use the new version');
+ assert.deepEqual(withoutOwnerMarks((await bd.activeConfig(ctx.service,'ws-synthetic')).meta.conversation_web),GRAPH,'New conversations use the new version');
 });
 
 test('republishing the enquiry questions keeps the live Conversation Web',async()=>{
@@ -80,7 +86,8 @@ test('republishing the enquiry questions keeps the live Conversation Web',async(
  const response=await setup(new Request('https://api.example.invalid/api/functions/manageBdSetup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspaceId:'ws-synthetic',action:'publish'})}));
  assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
  const live=ctx.tables.BDConfigVersion.find(v=>v.status==='published');
- assert.equal(live.version,3);assert.deepEqual(live.conversation_web,GRAPH);
+ // Changed for 2026.12.16v0.81: the saved graph carries the business's own-wording mark (see AT39).
+ assert.equal(live.version,3);assert.deepEqual(withoutOwnerMarks(live.conversation_web),GRAPH);
 });
 
 test('with role separation the last editor cannot approve, and an edit cancels an earlier approval',async()=>{
@@ -126,6 +133,11 @@ test('AT35 a transcript price conflict blocks publication until a reviewer resol
 test('AT40 a version whose approved knowledge was withdrawn cannot be restored; withdrawal removes the live web',async()=>{
  const ctx=await fixture();
  await ctx.web({action:'save',graph:GRAPH,expectedRevision:0});await ctx.web({action:'publish',expectedRevision:1});
+ // Changed for 2026.12.16v0.81: wording the business saved is its own and needs no knowledge, so withdrawing knowledge
+ // does not stop it being restored (checked at the end). The check still applies to wording that is not marked as the
+ // business's own, as in every version published before this build, which version 2 is made to be here.
+ const ownVersion=structuredClone(ctx.tables.BDConfigVersion.find(v=>v.version===2).conversation_web);
+ ctx.tables.BDConfigVersion.find(v=>v.version===2).conversation_web=withoutOwnerMarks(ownVersion);
  const withdrawn=await ctx.web({action:'withdraw'});
  assert.equal(withdrawn.status,200);
  assert.equal(ctx.tables.BDConfigVersion.find(v=>v.status==='published').conversation_web,null);
@@ -136,6 +148,9 @@ test('AT40 a version whose approved knowledge was withdrawn cannot be restored; 
  ctx.tables.KnowledgeSource[0].archived=false;
  assert.equal((await ctx.web({action:'rollback',version:2})).status,200);
  assert.deepEqual(ctx.tables.BDConfigVersion.find(v=>v.status==='published').conversation_web,GRAPH);
+ // The business's own wording (as saved in this build) is restored even while the knowledge it once cited is withdrawn.
+ ctx.tables.BDConfigVersion.find(v=>v.version===2).conversation_web=ownVersion;ctx.tables.KnowledgeSource[0].archived=true;
+ assert.equal((await ctx.web({action:'rollback',version:2})).status,200);
 });
 
 test('the editor shows routes as trees, marks shared steps and summarises changes from the live version',()=>{

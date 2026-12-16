@@ -14,6 +14,13 @@ const ID=/^[a-z][a-z0-9_-]{0,63}$/;
 const CONCEPT=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
 
 const isObject=(value:any)=>!!value&&typeof value==='object'&&!Array.isArray(value);
+// 2026.12.16v0.81 (Paul, 16/12/2026: "the owner's word is approved"): a response the business wrote or saved in the
+// Conversation Web editor is approved by the business itself. The server marks it when the business saves it
+// (conversation-web-authoring.ts stampOwnerVariants: source 'owner', who and when), never from what a browser sends.
+// It is said as written, prices included, with no quote from knowledge needed. Wording that reached the draft without
+// the business saving it in the editor (imports, adopted suggestions) keeps the knowledge checks below.
+export const OWNER_SOURCE='owner';
+export const ownerVariant=(variant:any)=>!!variant&&typeof variant==='object'&&variant.source===OWNER_SOURCE;
 const strings=(value:any,limit:number,max=200)=>Array.isArray(value)&&value.length<=limit&&value.every(item=>typeof item==='string'&&item.trim().length>0&&item.length<=max);
 
 function validCondition(condition:any,path:string,errors:string[]){
@@ -60,9 +67,12 @@ export function validateGraph(graph:any,{sourceIds=new Set<string>()}:{sourceIds
    const vname=name+' response '+(variant?.id||vi+1);
    if(!isObject(variant)||typeof variant.text!=='string'||!variant.text.trim()||variant.text.length>LIMITS.text){errors.push(vname+' needs wording of up to '+LIMITS.text+' characters.');continue;}
    if(variant.evidence!==undefined&&(!Array.isArray(variant.evidence)||variant.evidence.some((e:any)=>!isObject(e)||typeof e.source_id!=='string'||typeof e.quote!=='string'||!e.quote.trim()||e.quote.length>LIMITS.quote)))errors.push(vname+' has invalid evidence.');
-   for(const e of Array.isArray(variant.evidence)?variant.evidence:[])if(isObject(e)&&typeof e.source_id==='string'&&!sourceIds.has(e.source_id))errors.push(vname+' cites a source that is not approved for this business ("'+e.source_id+'").');
+   if(variant.source!==undefined&&variant.source!==OWNER_SOURCE)errors.push(vname+' has an unknown source.');
+   // 2026.12.16v0.81: the business's own wording is approved by the business (ownerVariant), so a figure in it needs no
+   // quote and a source it once cited does not block it. Wording from imports or suggestions keeps both checks.
+   if(!ownerVariant(variant))for(const e of Array.isArray(variant.evidence)?variant.evidence:[])if(isObject(e)&&typeof e.source_id==='string'&&!sourceIds.has(e.source_id))errors.push(vname+' cites a source that is not approved for this business ("'+e.source_id+'").');
    if(variant.required_conditions!==undefined&&!strings(variant.required_conditions,10,300))errors.push(vname+' has invalid required conditions.');
-   if(numbersIn(variant.text).length&&!(variant.evidence||[]).length)errors.push(vname+' states a figure without approved evidence.');
+   if(!ownerVariant(variant)&&numbersIn(variant.text).length&&!(variant.evidence||[]).length)errors.push(vname+' states a figure without approved evidence.');
   }
  }
  const edgeIds=new Set<string>();const outgoing=new Map<string,any[]>();
@@ -188,6 +198,11 @@ export function numbersIn(text:string){return [...String(text||'').matchAll(/[£
 // evidence; required conditions must be stated in the wording.
 export function validateVariant(variant:any,{sources=[] as any[],chunks=[] as any[]}={}){
  const reasons:string[]=[];
+ // 2026.12.16v0.81: the business's own wording needs no evidence; its required conditions are still checked.
+ if(ownerVariant(variant)){
+  for(const condition of variant?.required_conditions||[])if(!String(variant.text).toLowerCase().includes(String(condition).toLowerCase()))reasons.push('missing_condition:'+condition);
+  return {valid:reasons.length===0,reasons};
+ }
  const active=new Map(sources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>[s.id,s]));
  const evidence=Array.isArray(variant?.evidence)?variant.evidence:[];
  for(const item of evidence){
