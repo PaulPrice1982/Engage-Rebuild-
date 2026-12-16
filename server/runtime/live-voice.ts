@@ -613,8 +613,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);entry.playCueSeq=entry.cueSeq;return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
   const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
-   const response=(entry.localResponse=(entry.localResponse||0)+1);
-   list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);
+   const response=(entry.localResponse=(entry.localResponse||0)+1);entry.localCurrent=new Set<number>();
+   list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);entry.localCurrent.add(seq);
     entry.audio.push({...clip,generation:entry.generation,seq,response,segment:index,segments:list.length,kind:'instant'});});
    while(entry.audio.length>24)entry.audio.shift();if(entry.localInstant.size>64)entry.localInstant.delete(entry.localInstant.values().next().value);
    entry.notify();return true;};
@@ -725,10 +725,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
   // instant reply as cancelled (not counted as a use). A clip the browser could not play (failed: a load or decode
   // error) has the same words said by Live instead. Once every clip has been reported the call is listening again.
-  entry.receive=async(receipts:any)=>{let cut=false,failed=false;
-   for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50)){const seq=Number(receipt?.seq);if(!entry.localInstant.has(seq))continue;
+  // Build 6.1 sequencing: when the latest instant reply's clips have all been reported, the brain is told it has ended.
+  entry.receive=async(receipts:any)=>{let cut=false,failed=false,current=false;
+   for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50)){const seq=Number(receipt?.seq);if(entry.localCurrent?.delete(seq))current=true;if(!entry.localInstant.has(seq))continue;
     entry.localInstant.delete(seq);if(receipt?.status==='unplayed'&&receipt?.failed===true)failed=true;else if(receipt?.status==='interrupted'||receipt?.status==='unplayed')cut=true;}
    if(failed&&!cut){entry.localInstant.clear();brain.localInstantFailed();}else if(cut||failed)brain.localInstantCut();
+   if(current&&!entry.localCurrent.size&&!cut&&!failed)brain.localInstantDone();
    if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
   // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
   // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.

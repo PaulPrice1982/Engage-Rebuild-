@@ -10,6 +10,7 @@ import {redactCardNumbers} from '../shared/card-data.ts';
 import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 import {conversationTurnDetection,voiceToolsAllowed,type VoiceConversation} from '../shared/voice-conversation-settings.ts';
+import {voiceHoldAfterMs,HOLD_ROTATE_MS,HOLD_GAP_MS} from '../shared/holding-lines.mjs';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -139,7 +140,11 @@ export const FORCED_METADATA={engage:'forced'};
 // response): when Live's own audio or transcript starts for the turn (cancel only, so Live's answer audio is not cut),
 // when the visitor starts speaking (cancel and clear) and before a forced instant or guarded reply (cancel and clear).
 // A cancel asked for before the holding response's id is known is sent as soon as response.created gives the id.
-export const HOLDING_AFTER_MS=700;
+// Build 6.1 sequencing (product owner, 16/12/2026): replaces 700 ms. The first holding line is due at the 2 s mark from
+// the visitor's end of speech (holding-lines.mjs voiceHoldAfterMs: 2 s, less the 650 ms end-of-speech silence and the
+// time for the line to start), and only when Live has not begun its answer by then. Further lines then follow in turn
+// (rotateHolding) until the answer starts.
+export const HOLDING_AFTER_MS=voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
 export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOLDING_MS??'').trim().toLowerCase();if(!raw)return HOLDING_AFTER_MS;if(raw==='off')return 0;
  const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.min(5000,Math.round(n)):HOLDING_AFTER_MS;};
 // Build six speed (2026.12.15): a holding line played in the visitor's browser from a pre-recorded clip (localHolding),
@@ -153,23 +158,22 @@ export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOL
 // reply is forced (localHolding.stop()).
 // 50 ms: long enough for a reply that is already decided (a transcript that has arrived with an instant reply or a
 // guard) to stop the cue, short enough that the line is heard within 1 s at p95 with a 500 ms end-of-speech silence.
-export const LOCAL_HOLDING_AFTER_MS=50;
+// Build 6.1 sequencing: replaces 50 ms (the 2 s mark, as for the model-spoken line).
+export const LOCAL_HOLDING_AFTER_MS=HOLDING_AFTER_MS;
 export const liveVoiceLocalHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_LOCAL_HOLDING_MS??'').trim();const n=Number(raw);
  return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):LOCAL_HOLDING_AFTER_MS;};
 export type LocalHolding={ready:()=>boolean,play:(line:string)=>boolean,stop:()=>void,ms?:number};
 // localInstant: plays an approved instant reply, word for word, from its pre-recorded clips (every segment must be
 // recorded in this voice); returns false when it cannot, and the reply is then forced through Live as before.
 export type LocalInstant=(said:string)=>boolean;
+// The longest an instant reply played from clips keeps the call 'speaking' without word from the browser.
+export const LOCAL_PLAYING_LIMIT_MS=20000;
 export const holdingResponse=(line:string,eventId='')=>({type:'response.create',...(eventId?{event_id:eventId}:{}),response:{conversation:'none',input:[],output_modalities:['audio'],tool_choice:'none',
  metadata:{...FORCED_METADATA,kind:'holding',...(eventId?{holding_event:eventId}:{})},instructions:'Say exactly the following, word for word, in your usual voice, and nothing else: '+JSON.stringify(line)}});
 // Only Live's own spoken or written words count as Live having started its reply. A tool call (its arguments, or the
 // response being created) does not: with the server holding line on, Live is told not to say a holding line of its own,
 // so a turn whose first response is a lookup is silent until the answer unless the holding line is said.
 const LIVE_STARTED=/^response\.(?:output_audio|audio|output_audio_transcript|audio_transcript|output_text)\.delta$/;
-// A lookup Live has started (any tool but record_details, which is said in the same response as Live's words): the
-// holding line is said at once instead of waiting for the timer, as the answer now needs a second round.
-const LOOKUP_STARTED=(event:any)=>{const item=event?.type==='response.output_item.added'?event.item:event?.type==='response.function_call_arguments.done'?event:null;
- return !!item&&(event.type!=='response.output_item.added'||item?.type==='function_call')&&!!item?.name&&String(item.name)!=='record_details';};
 export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled,approved,onDiscard,holdingLine,holdingMs=HOLDING_AFTER_MS,localHolding,localInstant}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
@@ -203,6 +207,12 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
  // holdingLocal: this turn's holding line is a clip in the browser (localHolding), not a model response.
  // localTurn: this turn's instant reply is being played from its clips, so any reply Live starts for it is cancelled.
  let localSaid='',localTurnAt=0;
+ // Build 6.1 sequencing (16/12/2026): an instant reply playing from its clips in the browser is still being heard after
+ // Live's own buffer is cleared, so the call stays 'speaking' until the browser reports the clips have ended
+ // (localInstantDone), the visitor speaks, or LOCAL_PLAYING_LIMIT_MS passes. Anything that waits for the call to be
+ // free (a next-step message, a call-time notice) therefore follows the instant reply instead of talking over it.
+ let localPlaying=false,localPlayingTimer:any=null;
+ const endLocalPlaying=(state='')=>{if(localPlayingTimer){clearTimeout(localPlayingTimer);localPlayingTimer=null;}if(!localPlaying)return;localPlaying=false;if(state&&!closed)onState(state);};
  let holdingTimer:any=null,holdingSent=false,holdingHeard=false,holdingId='',holdingWanted=false,holdingCancelled=false,holdingDone=false,holdingPlaying=false,holdingEvent='',holdingN=0,holdingLocal=false,localTurn=false;
  // Auditor S1 (15/12/2026): a recorded line is counted as heard only when the browser says it started playing
  // (localHoldingStarted), not when it is cued. holdingFromClip: this turn's heard sample came from that report;
@@ -225,8 +235,15 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   // Build six speed: the clip in the browser when it has one for this line. The cue is recorded as cued; the line is
   // heard only when the browser reports it started (localHoldingStarted).
   if(localReady()){let played=false;try{played=localHolding!.play(line);}catch{played=false;}
-   if(played){holdingSent=true;holdingLocal=true;if(speechStopped){cuedMs=Math.round(now()-speechStopped);keep(samples.cued,cuedMs);}return;}}
+   if(played){holdingSent=true;holdingLocal=true;rotateHolding(turn,HOLD_ROTATE_MS);if(speechStopped&&cuedMs===null){cuedMs=Math.round(now()-speechStopped);keep(samples.cued,cuedMs);}return;}}
   sayModelHolding(line);};
+ // Build 6.1 sequencing: while the answer has still not begun, the next line from the rotation follows (a recorded line
+ // HOLD_ROTATE_MS after the last one was cued; a spoken one HOLD_GAP_MS after it ended), never over another line: the
+ // browser plays a clip only when nothing else is playing. Anything that cancels the holding line (Live's answer
+ // starting, the visitor speaking, a forced reply) clears this timer too (disarm).
+ const rotateHolding=(turn:number,ms:number)=>{disarm();if(!holdingLine||!(holdingMs>0))return;
+  holdingTimer=setTimeout(()=>{holdingTimer=null;if(closed||turn!==speechStopped||turnSpoke||turnForced||firstAudio||holdingCancelled)return;
+   holdingSent=false;holdingId='';holdingWanted=false;holdingDone=false;holdingPlaying=false;holdingEvent='';holdingLocal=false;sayHolding(turn);},ms);holdingTimer.unref?.();};
  const sayModelHolding=(line:string)=>{
   holdingEvent='engage_holding_'+(++holdingN);
   // Marked sent before sending, so a response.created that arrives at once is matched to this request.
@@ -280,10 +297,10 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
    if(closed||!event?.type)return;
    // Live has begun its own reply for this turn: no holding line is needed, and one already asked for is cancelled.
    // A lookup started before the timer: the holding line is said now.
-   if(holdingTimer&&LOOKUP_STARTED(event)){const id=String(event.response_id||'');if(!id||(!forcedIds.has(id)&&thisTurn(id)))sayHolding(speechStopped);}
+   // Build 6.1 sequencing: a lookup starting no longer brings the holding line forward: it waits for the 2 s mark.
    if((holdingTimer||(holdingSent&&!holdingCancelled))&&LIVE_STARTED.test(String(event.type))){const id=String(event.response_id||'');if(id?(id!==holdingId&&!forcedIds.has(id)&&thisTurn(id)):!holdingSent)cancelHolding(false);}
    switch(event.type){
-    case 'input_audio_buffer.speech_started':cancelHolding(true);onState('listening');break;
+    case 'input_audio_buffer.speech_started':endLocalPlaying();cancelHolding(true);onState('listening');break;
     case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;localTurn=false;
      for(const id of turnLive)older.add(id);while(older.size>32)older.delete(older.values().next().value as string);turnLive=[];arm();onState('thinking');break;
     case 'response.created':{const id=String(event.response?.id||'');if(!id)break;
@@ -323,7 +340,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
       const said=String(hit.said||hit.answer);let local=false;
       if(localInstant){cancelHolding(true);for(const id of turnLive)dropped.add(id);capped(dropped);
        try{local=localInstant(said);}catch{local=false;}
-       if(local){localTurn=true;localSaid=said;localTurnAt=speechStopped;instantAudio=false;send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
+       if(local){localTurn=true;localSaid=said;localTurnAt=speechStopped;instantAudio=false;endLocalPlaying();localPlaying=true;localPlayingTimer=setTimeout(()=>endLocalPlaying('listening'),LOCAL_PLAYING_LIMIT_MS);localPlayingTimer.unref?.();send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
         send({type:'conversation.item.create',item:{type:'message',role:'assistant',content:[{type:'output_text',text:said}]}});
         const at=now();firstAudio=at;lastAudio=at;if(speechStopped)keep(samples.instant,at-speechStopped);onState('speaking');}}
       const sent=local||force(said,'instant');if(!sent)instantAudio=false;
@@ -365,8 +382,10 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      else if(!id||!forcedIds.has(id)){lastAudio=now();if(!firstAudio)firstAudio=lastAudio;if(!turnForced&&thisTurn(id))turnSpoke=true;}
      onState('speaking');break;}
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':{const id=String(event.response_id||'');
+     // Live's own (cancelled) audio has stopped, but the instant reply is still playing in the browser.
+     if(localPlaying){onState('speaking');break;}
      // The holding line has finished but Live's answer has not started: the call is still thinking, not listening.
-     if(holdingPlaying&&(id?id===holdingId:true)){holdingPlaying=false;if(!turnSpoke&&!turnForced&&!closed&&event.type==='output_audio_buffer.stopped'){onState('thinking');break;}}
+     if(holdingPlaying&&(id?id===holdingId:true)){holdingPlaying=false;if(event.type==='output_audio_buffer.stopped')rotateHolding(speechStopped,HOLD_GAP_MS);if(!turnSpoke&&!turnForced&&!closed&&event.type==='output_audio_buffer.stopped'){onState('thinking');break;}}
      onState('listening');break;}
     case 'response.done':{
      const doneAt=now();
@@ -437,13 +456,15 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
     }
    }
   },
-  close(){closed=true;disarm();},
+  close(){closed=true;disarm();endLocalPlaying();},
+  // Build 6.1 sequencing: the browser reports this turn's instant reply clips have all been played to the end.
+  localInstantDone(){endLocalPlaying('listening');},
   // Build six speed: the browser reported this call's last instant clip as interrupted before it finished.
-  localInstantCut(){cancelInstant(localPending);localPending=null;},
+  localInstantCut(){endLocalPlaying();cancelInstant(localPending);localPending=null;},
   // Build six speed: the browser could not play this turn's instant clips (a load or decode failure, not the visitor
   // talking). If the visitor has not spoken since, the same approved words are forced through Live, so the reply is
   // still heard word for word; otherwise the reply is marked as cut, as for an interruption.
-  localInstantFailed(){const pending=localPending;localPending=null;if(!pending||pending.cancelled)return;
+  localInstantFailed(){endLocalPlaying();const pending=localPending;localPending=null;if(!pending||pending.cancelled)return;
    if(closed||!localTurn||localTurnAt!==speechStopped||!localSaid){cancelInstant(pending);return;}
    localTurn=false;instantAudio=true;instantResponse='';
    const sent=force(localSaid,'instant',true);pendingInstant={id:'',reply:pending.reply};

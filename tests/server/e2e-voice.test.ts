@@ -735,3 +735,20 @@ test('6.1 sources on voice: knowledge, Conversation Web and general replies are 
  assert.ok(replies.every((m:any)=>Number.isFinite(Date.parse(m.reply_source.at))));
  for(const turn of [knowledge.turn,guided.turn,general]){const seen=JSON.stringify(turn);assert.ok(!seen.includes('reply_source')&&!seen.includes('"Prices"')&&!seen.includes('Pricing:'),'the visitor sees no source: '+seen.slice(0,200));}
 });
+
+// Build 6.1 sequencing (16/12/2026): through the real status route, a call playing an instant reply from its recordings
+// stays 'speaking' after Live's cancelled audio is cleared, and is free again only once the browser reports every clip
+// of that reply played to the end. Next-step messages and notices wait for that, so they follow the instant reply.
+test('6.1 sequencing: an instant reply played from recordings keeps the call speaking until its clips are reported played',async()=>{
+ const workspace=await plainWorkspace({instant_replies:[{question:'Do appointments cost anything?',answer:'Appointments are free.',status:'confirmed'}]});
+ await recordFor(workspace,['Appointments are free.']);
+ const c=await startCall(visitor(workspace.embed_key));assert.equal(c.started.status,200);await sleep(300);
+ c.speak('Do appointments cost anything?');
+ const clips=await until(async()=>{const r=await c.status({audioAfter:0});return (r.data.audioClips||[]).filter((clip:any)=>clip.kind==='instant').length?r.data.audioClips:null;},3000,'the instant clip');
+ c.event({type:'output_audio_buffer.cleared'});c.event({type:'output_audio_buffer.stopped'});await sleep(50);
+ assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'speaking','Still speaking while the instant reply plays in the browser');
+ const done=await c.status({audioAfter:clips.at(-1).seq,receipts:clips.filter((clip:any)=>clip.kind==='instant').map((clip:any)=>({seq:clip.seq,generation:clip.generation,status:'played',playedMs:900}))});
+ assert.equal(done.status,200);
+ assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'listening','Free once every clip has played');
+ await c.stop();
+});

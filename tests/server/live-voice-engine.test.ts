@@ -530,3 +530,58 @@ test('v0.16.1 audit: the MCP switch never changes without its audit record; swit
  // Idle timeout is off by default, so the pacing and holding lines (tuned without it) are unchanged for every device.
  for(const device of ['speakerphone','desktop','mobile','','wired_headset'])assert.equal('idle_timeout_ms' in (liveTurnDetection(device,readVoiceConversation({id:'w'})) as any),false,device);
 });
+
+// Build 6.1 sequencing (16/12/2026): an instant reply played from clips is still being heard after Live's own (cancelled)
+// audio is cleared, so the call stays 'speaking' until the browser says it has ended. Anything that waits for the call to
+// be free (a next-step message, a notice) then follows the instant reply instead of starting over it.
+test('6.1 sequencing: the call stays speaking while an instant reply plays from clips, until the browser reports it ended',async()=>{
+ const c=localBrain();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ assert.equal(c.states.at(-1),'speaking');
+ // Live's own reply is cancelled and cleared: the provider reports its buffer cleared and stopped.
+ await c.brain.handle({type:'output_audio_buffer.cleared'});await c.brain.handle({type:'output_audio_buffer.stopped'});
+ assert.equal(c.states.at(-1),'speaking','Still speaking: the instant reply is still playing in the browser');
+ c.brain.localInstantDone();
+ assert.equal(c.states.at(-1),'listening','Free once the instant reply has ended');
+ await c.brain.handle({type:'output_audio_buffer.cleared'});assert.equal(c.states.at(-1),'listening');
+ // The visitor talking over it ends it at once; a cut reply does too.
+ const spoke=localBrain();
+ await spoke.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await spoke.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ await spoke.brain.handle({type:'input_audio_buffer.speech_started'});await spoke.brain.handle({type:'output_audio_buffer.cleared'});
+ assert.equal(spoke.states.at(-1),'listening');
+ const cut=localBrain();
+ await cut.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await cut.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ cut.brain.localInstantCut();await cut.brain.handle({type:'output_audio_buffer.cleared'});
+ assert.equal(cut.states.at(-1),'listening');
+ // No holding line is cued once the instant reply has started.
+ assert.deepEqual(c.cues.filter(cue=>cue!=='stop'),[]);
+});
+
+// Build 6.1 sequencing (product owner's timing rules, 16/12/2026): a holding line only when the answer has not begun by
+// the 2 s mark from the visitor's end of speech, then the next line of the rotation in turn (no repeats, never two at
+// once) until the answer starts, when they stop. With the default timings: the end-of-speech event comes 650 ms after
+// the visitor stops, and the cue goes 250 ms before the mark so the clip is heard by 2 s.
+test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a clean stop when the answer starts',async()=>{
+ const {voiceHoldAfterMs,HOLD_START_MS}=await import('../../server/shared/holding-lines.mjs');
+ const {HOLDING_AFTER_MS,LOCAL_HOLDING_AFTER_MS,LIVE_SPEAKER_SILENCE_MS}=await import('../../server/runtime/live-brain-voice.ts');
+ assert.equal(HOLD_START_MS,2000);assert.equal(HOLDING_AFTER_MS,voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS));assert.equal(LOCAL_HOLDING_AFTER_MS,HOLDING_AFTER_MS);
+ assert.equal(LIVE_SPEAKER_SILENCE_MS+HOLDING_AFTER_MS+250,2000,'Cued so the line is heard at the 2 s mark from the end of speech');
+ const lines=['One moment while I check.','Just checking that now.','Bear with me a moment.'];let next=0;
+ const cues:{line:string,at:number}[]=[];const t0={at:0};
+ const localHolding={ready:()=>true,play:(line:string)=>{cues.push({line,at:Date.now()-t0.at});return true;},stop:()=>{cues.push({line:'stop',at:Date.now()-t0.at});}};
+ const brain:any=createLiveVoiceBrain({send:()=>{},tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},holdingLine:()=>lines[next++%lines.length],localHolding});
+ t0.at=Date.now();await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ // A lookup starting early does not bring the line forward any more.
+ await brain.handle({type:'response.output_item.added',response_id:'r1',item:{type:'function_call',name:'search_knowledge'}});
+ await pause(HOLDING_AFTER_MS-150);assert.deepEqual(cues,[],'Nothing before the 2 s mark');
+ await pause(250);assert.equal(cues.length,1,'The first line at the 2 s mark');
+ assert.ok(cues[0].at>=HOLDING_AFTER_MS-5&&cues[0].at<HOLDING_AFTER_MS+150,'Cued at '+cues[0].at+' ms after the end-of-speech event');
+ await pause(3100);assert.equal(cues.length,2,'The next line of the rotation follows');
+ assert.notEqual(cues[1].line,cues[0].line,'Never the same line twice');
+ // Live's answer starts: the rotation stops at once and no further line is cued.
+ await brain.handle({type:'response.output_audio_transcript.delta',response_id:'r2',delta:'Yes'});
+ await pause(3200);assert.deepEqual(cues.slice(2).filter(c=>c.line!=='stop'),[],'No hold statement once the answer has started');
+});

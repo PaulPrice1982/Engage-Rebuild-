@@ -248,9 +248,12 @@ test('user voice targets (09/12/2026): instant 1 s on Engage time, validated 2 s
 test('Live voice holding line: the rotation is said on a slow turn only, never repeated, and never over a forced reply',async()=>{
  const {createLiveVoiceBrain,HOLDING_AFTER_MS,liveVoiceHoldingMs}=await import('../../server/runtime/live-brain-voice.ts');
  const {nextHoldingLine,VOICE_HOLDING_LINES}=await import('../../server/shared/holding-lines.mjs');
- assert.equal(HOLDING_AFTER_MS,700);
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): the first line is due at the 2 s mark from the end of
+ // speech, not 700 ms after the end-of-speech event, so 700 is no longer the right default: it is 2000 less the 650 ms
+ // end-of-speech silence and the 250 ms for the line to start.
+ assert.equal(HOLDING_AFTER_MS,1100);
  const env=process.env.LIVE_VOICE_HOLDING_MS;
- try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),700);}
+ try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),1100);}
  finally{if(env===undefined)delete process.env.LIVE_VOICE_HOLDING_MS;else process.env.LIVE_VOICE_HOLDING_MS=env;}
  const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
  const make=(extra:any={})=>{const sent:any[]=[],used:string[]=[];
@@ -390,12 +393,13 @@ test('Live voice holding line: a lookup does not stop it; Live\'s words do; a st
  await c.brain.handle({type:'response.function_call_arguments.delta',response_id:'L1',delta:'{'});await wait(50);
  await c.brain.handle({type:'response.created',response:{id:'h1',metadata:c.holds()[0].response.metadata}});
  await c.brain.handle({type:'output_audio_buffer.started',response_id:'L2'});assert.ok(c.cancelOf('h1')>=0);
- // A lookup seen starting says the holding line at once, without waiting for the timer; saving a detail does not.
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): a lookup starting used to say the holding line at
+ // once; holding lines now start only at the 2 s mark, so a lookup no longer brings the line forward.
  c=make(5000);await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
  await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'record_details'}});
  assert.equal(c.holds().length,0,'record_details is said with Live\'s own words');
  await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'search_knowledge'}});
- assert.equal(c.holds().length,1,'A lookup starts the holding line at once');
+ assert.equal(c.holds().length,0,'A lookup does not bring the holding line forward of the 2 s mark');
  await c.brain.handle({type:'input_audio_buffer.speech_started'});
  // Stale: the visitor speaks and stops again before the first holding response is created.
  c=make();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);

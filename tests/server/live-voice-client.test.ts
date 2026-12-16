@@ -274,3 +274,61 @@ test('S1: a cued holding clip that starts is reported with its cue; one that fai
   assert.ok(f.statusCalls().some(call=>call.body.holdingFailed===true),'It is reported as failed instead');
  }finally{failing.close();}
 });
+
+// Build 6.1 sequencing (16/12/2026): an instant reply finishes before anything else is heard, and the rotating holding
+// lines never repeat or overlap within one wait, and never play once the answer has begun. Timer-driven; synthetic audio.
+const queued=(queue:any[])=>new Proxy([] as any[],{get:(target,key)=>typeof key==='string'&&/^\d+$/.test(key)?queue.shift():(target as any)[key]});
+test('6.1 sequencing: an instant reply clip is never cut or talked over by the assistant\'s own audio; it plays to the end first',async()=>{
+ let interrupts=0,active=false,cb:any=null,current:any=null;
+ const player=(callbacks:any)=>{cb=callbacks;return {enqueue(clip:any){current=clip;active=true;callbacks.onStart(clip.text,clip);},interrupt(){interrupts++;const was=active;active=false;return was;},get playing(){return active;},close(){active=false;}};};
+ const end=()=>{active=false;cb.onReceipt({seq:current.seq,generation:current.generation,status:'played',playedMs:900});cb.onEnd();};
+ const c=localClips({statuses:[{audioClips:[{seq:1,generation:0,audio:'SUQz',text:'We open at nine.',kind:'instant'}]}],holdingPlayer:holdingStub([]),clipPlayer:player});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ try{
+  const emit=(type:string)=>c.state.peer.channel.onmessage({data:JSON.stringify({type})});
+  emit('session.created');await tick(450);
+  assert.equal(active,true,'The instant reply is playing');
+  emit('output_audio_buffer.started');
+  assert.equal(interrupts,0,'The assistant\'s audio starting does not cut the instant reply');
+  assert.equal(c.state.player.muted,true,'The assistant\'s audio stays muted while the instant reply plays');
+  end();
+  assert.equal(c.state.player.muted,true,'Audio that began during the instant reply stays muted after it (it is out of date)');
+  emit('output_audio_buffer.stopped');
+  assert.equal(c.state.player.muted,false,'The next reply is heard normally');
+  // Any other clip is still replaced by the assistant's own audio (P2-01).
+  cb.onStart('Exact wording.',{seq:9});active=true;emit('output_audio_buffer.started');
+  assert.equal(interrupts,1,'A non-instant clip is stopped as before');
+ }finally{connection.close();}
+});
+
+test('6.1 sequencing: holding lines in one wait play one at a time, never repeat, stop once the answer has begun, and start again in a new wait',async()=>{
+ const queue:any[]=[HOLDING],played:any[]=[];let playing=false;
+ const ending=(callbacks:any)=>{let active=false;return {enqueue(clip:any){assert.equal(playing,false,'Never two holding lines at once');played.push(clip);active=true;playing=true;callbacks.onStart();setTimeout(()=>{if(active){active=false;playing=false;callbacks.onEnd();}},20);},
+  interrupt(){const was=active;active=false;playing=false;return was;},get playing(){return active;},close(){active=false;}};};
+ const c=localClips({statuses:queued(queue),holdingPlayer:ending});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ try{
+  const emit=(type:string)=>c.state.peer.channel.onmessage({data:JSON.stringify({type})});
+  emit('session.created');await tick(400);
+  emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');
+  queue.push({holdingCue:{seq:1,n:0}});await tick(400);
+  assert.equal(played.length,1,'The first holding line of the wait plays');
+  queue.push({holdingCue:{seq:2,n:1}});await tick(400);
+  assert.equal(played.length,2,'The next line of the rotation follows once the first has ended');
+  queue.push({holdingCue:{seq:3,n:0}});await tick(400);
+  assert.equal(played.length,2,'A line already heard in this wait is never repeated');
+  // A new wait: lines may be heard again.
+  emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');
+  queue.push({holdingCue:{seq:4,n:0}});await tick(400);
+  assert.equal(played.length,3,'The next wait has its own lines');
+  // The answer begins (and even ends) in a wait: no holding line after it.
+  emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');
+  emit('output_audio_buffer.started');emit('output_audio_buffer.stopped');
+  queue.push({holdingCue:{seq:5,n:1}});await tick(400);
+  assert.equal(played.length,3,'No holding line once the answer has begun');
+  // A reply clip that has arrived counts as the answer too.
+  emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');
+  queue.push({audioClips:[{seq:5,generation:0,audio:'SUQz',text:'Yes, we do.'}],holdingCue:{seq:6,n:0}});await tick(400);
+  assert.equal(played.length,3,'No holding line with or after a reply clip');
+ }finally{connection.close();}
+});
