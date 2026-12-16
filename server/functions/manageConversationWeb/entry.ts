@@ -9,7 +9,8 @@ import {authorizeWorkspace} from '../../shared/access.ts';
 import {activeSources} from '../../shared/website-workflow.ts';
 import {list} from '../../shared/bd.ts';
 import {validateGraph,LIMITS} from '../../shared/conversation-web.ts';
-import {publicationBlockers,publishVersion,simulate,digest,stampOwnerVariants,ownerFigureNotes} from '../../shared/conversation-web-authoring.ts';
+import {publicationBlockers,publishVersion,simulate,digest,stampOwnerVariants,ownerFigureNotes,newVariantTexts} from '../../shared/conversation-web-authoring.ts';
+import {rememberDrafted,draftedTexts,systemDraftedTexts} from '../../shared/drafted-text.ts';
 import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
@@ -78,6 +79,9 @@ export default async function(req:Request){
    }catch{return fail('The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.',502);}
    const drafted=normaliseDraft(raw,{knowledge,sources:ev.sources,chunks:ev.chunks,goal:checked.input.goal});
    if(!drafted.flow.response.text&&!drafted.flow.triggers.length)return fail('The flow could not be drafted from that description. Nothing was saved. Add a little more detail and try again.',502);
+   // 2026.12.16v0.86: the server remembers (as digests) what it drafted, so that saving this wording unchanged does not
+   // make it the business's own (drafted-text.ts). The draft itself is still not saved.
+   await rememberDrafted(String(workspace.id),draftedTexts(drafted.flow));
    return Response.json({...drafted,knowledge:knowledge.length,saved:false});
   }
   return await atomic('conversation-web-draft:'+workspace.id,async()=>{
@@ -134,9 +138,11 @@ export default async function(req:Request){
     if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
     if(!expect())return stale();
     if(!body.graph||typeof body.graph!=='object'||JSON.stringify(body.graph).length>500_000||(body.graph.nodes||[]).length>LIMITS.nodes)return fail('The Conversation Web is too large or not readable.',400);
-    // 2026.12.16v0.81: wording the business typed or accepted in this save is marked as its own (approved, said as
-    // written); unchanged wording keeps the provenance it had.
-    const next=stampOwnerVariants(graph,body.graph,{by:email,at:new Date().toISOString()});
+    // 2026.12.16v0.81: wording the business typed or changed in this save is marked as its own (approved, said as
+    // written); unchanged wording keeps the provenance it had. 2026.12.16v0.86: wording the system drafted (Build with
+    // AI, a gap suggestion or a suggested flow) saved exactly as drafted is not marked, so it keeps the knowledge checks.
+    const systemDrafted=await systemDraftedTexts(service,String(workspace.id),newVariantTexts(graph,body.graph));
+    const next=stampOwnerVariants(graph,body.graph,{by:email,at:new Date().toISOString(),systemDrafted});
     await saveDraftGraph(service,record,next,revision+1);
     // Any edit invalidates an earlier approval.
     await service.entities.BDConfigVersion.update(record.id,{conversation_web_edited_by:email,conversation_web_approval:null});

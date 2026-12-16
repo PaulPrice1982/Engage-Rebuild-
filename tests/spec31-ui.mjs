@@ -272,6 +272,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
   await byText(inPanel(tree),'Save draft').props.onClick();await flush();await flush();tree=panel.render(props);
   const savedPrices=sent.filter(b=>b.action==='save').at(-1).graph.nodes.find(n=>n.id==='c');
   check(savedPrices.phrases.join()==='How much are your dresses?'&&savedPrices.variants[0].text==='Our team will talk you through prices at your appointment.'&&savedPrices.purpose==='Changed wording','Save draft saves the trigger and preferred response on the conversation’s first step, keeping its other fields');
+  // 2026.12.16v0.86 (release audit): Publish puts the whole draft live, so the bar under the flow names the other
+  // conversations whose changes are not live yet.
+  const also=inPanel(tree).find(n=>n.props?.['aria-label']==='Also published');
+  check(also&&/^Publishing also puts live your changes to these conversations: .*Wedding dresses/.test(words(also))&&!/Prices/.test(words(also)),'the publish bar names the other conversations that publishing also puts live: '+(also?words(also):'none'));
   const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
   globals.base44.functions.invoke=async(name,body)=>{if(body.action==='draft_flow'){sent.push(body);return {data:{flow:drafted,warnings:[],saved:false}};}return invoke(name,body);};
   nodes(tree).find(n=>n.type==='ConversationWebList').props.onBuild();tree=panel.render(props);
