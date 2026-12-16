@@ -97,8 +97,8 @@ export function pacePatch({behaviour,conversation,turn,asked,offer,intent,paced}
 // ("Have you had a chance to visit any other boutiques?") and are no longer treated as an offer.
 // 2026.12.16v0.9.2 (audit): an invitation to visit ("Would you like to pop in for a fitting?") is an offer too, so the
 // visit words count when they follow an invitation within about 40 characters, as do finding a time, reserving a slot
-// and calling the visitor (QA).
-const OFFER=/\b(?:book|booking|appointments?|consultations?|call ?back|callback|arrange (?:a |an )?(?:time|call|visit|fitting|appointment|consultation)|arrange (?:that|this|it) for you|ring you|contact you)\b|\b(?:would you like|do you want|would you be able|shall i|can i|could i|i can|i could|happy to)\b.{0,40}?\b(?:visit|come in|pop in|come and see|come along|try-?on|try (?:\S+ ){0,2}on|find you a (?:time|slot|date)|reserve|slots?|call you|phone you)\b/i;
+// and calling the visitor (QA), checking availability, dropping by, giving them a ring or pencilling them in.
+const OFFER=/\b(?:book|booking|appointments?|consultations?|call ?back|callback|arrange (?:a |an )?(?:time|call|visit|fitting|appointment|consultation)|arrange (?:that|this|it) for you|ring you|contact you)\b|\b(?:would you like|do you want|would you be able|shall i|can i|could i|i can|i could|happy to)\b.{0,40}?\b(?:visit|come in|pop in|come and see|come along|try-?on|try (?:\S+ ){0,2}on|find you a (?:time|slot|date)|reserve|slots?|call you|phone you|check (?:\S+ ){0,2}availability|drop (?:by|in)|give you a (?:ring|call)|pencil you in)\b/i;
 export function withoutPacedQuestion(text:string,{isQualifying}:{isQualifying:(sentence:string)=>boolean}){
  const parts=String(text||'').trim().split(/(?<=[.?!])\s+/);
  const last=parts.at(-1)||'';
