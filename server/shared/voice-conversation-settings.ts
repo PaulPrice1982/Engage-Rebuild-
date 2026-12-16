@@ -30,9 +30,9 @@ export const RECOMMENDED={mode:'recommended',threshold:0.6,prefix_padding_ms:300
 export const DETENT_ACTION_PREFIX='detent_action_';
 export const VOICE_FUNCTIONS=[
  {key:'search_knowledge',label:'Look up your approved knowledge',help:'Checks facts such as products, prices, opening hours and policies before answering. Always on.',tools:['search_knowledge'],locked:true},
- {key:'conversation_guidance',label:'Follow your conversation flow',help:'Asks your conversation flow what to ask next.',tools:['conversation_guidance']},
+ {key:'conversation_guidance',label:'Follow your conversation flow',help:'Asks your conversation flow what to ask next.',warning:'If you switch this off, the voice assistant no longer follows your conversation flow, so its pacing and next questions from the flow stop in voice calls.',tools:['conversation_guidance']},
  {key:'record_details',label:'Save details the visitor gives',help:'Saves details such as a wedding date or a name so the visitor is not asked again and your team sees them.',tools:['record_details']},
- {key:'booking_options',label:'Booking and callback options',help:'Shows the visitor how to book an appointment or ask for a callback. It never books or moves a booking by itself.',tools:['booking_options'],booking:true},
+ {key:'booking_options',label:'Booking and callback options',help:'Shows the visitor how to book an appointment or ask for a callback. It never books or moves a booking by itself.',warning:'If you switch this off, a visitor who asks to book in a voice call is told booking is not available by voice and is pointed to your website or your contact details.',tools:['booking_options'],booking:true},
  {key:'show_pages',label:'Show pages from your website',help:'Shows cards linking to matching pages on your website.',tools:['show_pages']},
  {key:'search_catalogue',label:'Catalogue lookups',help:'Searches your listings, when you have a catalogue.',tools:['search_catalogue']},
  {key:'shop',label:'Shop and basket',help:'Finds products, checks stock and manages the basket, when your shop is connected.',
@@ -131,4 +131,14 @@ export function voiceToolAllowed(name:string,settings:VoiceConversation){
  return true;
 }
 export const voiceToolsAllowed=(tools:any[],settings:VoiceConversation)=>tools.filter(tool=>voiceToolAllowed(String(tool?.name||''),settings));
+// v0.16.1 (audit): the instructions say which functions are off, so a rule elsewhere that says to call one (for example
+// HELPFUL FIRST and BOOKING: "call booking_options") is overridden instead of leading to a refused call.
+export function functionsOffInstructions(settings:VoiceConversation){
+ const off=new Set(settings.functions_off||[]),lines:string[]=[];
+ if(off.has('booking_options'))lines.push('BOOKING IN THIS CALL: booking_options is switched off for voice by this business. This overrides every instruction to call booking_options. If the visitor asks to book, arrange an appointment or be called back, say plainly that booking is not available in this voice call and suggest they use the business\'s website or contact details. Never say anything is booked.');
+ if(off.has('conversation_guidance'))lines.push('FLOW IN THIS CALL: conversation_guidance is switched off for voice by this business. Do not call it; answer from knowledge and ask only what the visitor\'s request needs.');
+ const other=[...off].filter(k=>k!=='booking_options'&&k!=='conversation_guidance');
+ if(other.length)lines.push('SWITCHED OFF IN THIS CALL: '+other.join(', ')+'. Do not offer what these do.');
+ return lines.length?'\n\n'+lines.join('\n'):'';
+}
 export const FUNCTION_OFF_RESULT={unavailable:true,message:'This is not available in this conversation. Offer what you can, or suggest the visitor contacts the business.'};
