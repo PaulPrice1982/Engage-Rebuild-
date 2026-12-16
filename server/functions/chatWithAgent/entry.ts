@@ -364,6 +364,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.score?{match_score:instant.score}:{}),proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
+    // 6.1.1: an instant reply the business wrote itself is used as written and recorded as owner-written (answer-first.ts).
+    if(!webHit&&instant.owner_written)(turnTrace as any).owner_written=true;
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:webHit?replySource('web',webHit.record||webHit.question):replySource('instant',instant.question+(instant.how==='meaning'?' (matched on meaning, '+instant.score+')':''))});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;

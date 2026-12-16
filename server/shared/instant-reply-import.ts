@@ -17,8 +17,10 @@
 //
 // Checks on every row (the same rules as the Instant replies page):
 //  - a question (3 to 300 characters) and an answer (2 to 1,200 characters);
-//  - evidence rule: every price, figure and claim word (free, guaranteed, same day...) must already be in approved
-//    knowledge, or the row is held back as "needs knowledge" and not saved;
+//  - 6.1.1 (product owner, 16/12/2026): an imported reply is the business's own wording, so it counts as approved, as
+//    for Conversation Web, and is used as written. A price, figure or claim word (free, guaranteed, same day...) that is
+//    not in approved knowledge no longer holds a row back; the preview notes it on the row so the business can check it.
+//    (Before 6.1.1 such a row was held back as "needs knowledge".)
 //  - duplicates are merged: the same question twice becomes one row (the later answer is used, and the preview says
 //    so), and a different question with exactly the same answer becomes another wording (alias) of the first;
 //  - a question the business already has a reply for is shown as an update (or as unchanged), never as a second reply;
@@ -72,6 +74,11 @@ export function replyProblem(question:string,answer:string){
  if(String(answer||'').trim().length>INSTANT_REPLY_LIMITS.answer)return 'Keep the reply under '+INSTANT_REPLY_LIMITS.answer.toLocaleString('en-GB')+' characters.';
  return '';
 }
+// 6.1.1: shown on an imported row (and returned when a reply is added or edited) whose wording states something that is
+// not in approved knowledge. Nothing is held back: the business wrote it, so it is used as written.
+export function ownWordingNote(check:{figures:string[],claims:string[]}){
+ return 'This reply says '+[...check.figures,...check.claims.map(c=>'"'+c+'"')].join(', ')+', which is not in your approved knowledge. It is used as written, because you wrote it, so check it is right.';
+}
 export function evidenceMessage(check:{figures:string[],claims:string[]}){
  return 'This reply says '+[...check.figures,...check.claims.map(c=>'"'+c+'"')].join(', ')+', which is not in your approved knowledge. Add it to your knowledge and approve it first, or take it out of the reply.';
 }
@@ -113,16 +120,18 @@ export function previewImport(input:{line:number,question:string,answer:string,a
   if(row.status!=='new')continue;
   row.aliases=[...new Set(row.aliases.filter(alias=>normaliseQuestion(alias)&&normaliseQuestion(alias)!==normaliseQuestion(row.question)))].slice(0,10);
   const check=claimCheck(row.answer,approvedText);
-  if(!check.ok){row.status='needs_knowledge';row.message=evidenceMessage(check);continue;}
+  const note=check.ok?'':ownWordingNote(check);
   const current=existingBy.get(normaliseQuestion(row.question));
   if(current){
    const same=current.status!=='removed'&&clean(current.answer).toLowerCase()===clean(row.answer).toLowerCase();
    row.status=same?'unchanged':'update';
    row.message=same?'You already have this reply.':current.status==='removed'?'You had disabled this question. Saving answers it instantly again with this reply.':'Replaces your current reply to this question.';
+   if(!same&&note)row.message+=' '+note;
    continue;
   }
   if(room<=0){row.status='over_limit';row.message='You can have up to '+INSTANT_REPLY_LIMITS.entries+' instant replies. Disable or remove some first.';continue;}
   room--;
+  row.message=note;
  }
  const counts:Record<string,number>={rows:rows.length,new:0,update:0,unchanged:0,needs_knowledge:0,invalid:0,merged:0,over_limit:0};
  for(const row of rows)counts[row.status]=(counts[row.status]||0)+1;
@@ -148,15 +157,13 @@ async function defaultApprovedText(service:any,workspace:any){
  return (await approvedKnowledge(service,workspace)).text;
 }
 
-// Applies a preview to the workspace's reply list. Rows are re-checked against the current approved knowledge, so a
-// figure withdrawn since the preview is not saved. Returns the new list and per-row outcomes.
-export function applyImport(workspace:any,rows:ImportRow[],{approvedText,actor,now}:{approvedText:string,actor:string,now:string}){
+// Applies a preview to the workspace's reply list. 6.1.1: the rows are the business's own wording, so they are saved as
+// written whatever approved knowledge holds (approvedText is no longer used here). Returns the new list and per-row outcomes.
+export function applyImport(workspace:any,rows:ImportRow[],{actor,now}:{approvedText?:string,actor:string,now:string}){
  let replies=instantReplies(workspace);let saved=0;const held:{line:number,message:string}[]=[];
  for(const row of rows){
   if(!['new','update'].includes(row.status))continue;
   if(replyProblem(row.question,row.answer)){held.push({line:row.line,message:replyProblem(row.question,row.answer)});continue;}
-  const check=claimCheck(row.answer,approvedText);
-  if(!check.ok){held.push({line:row.line,message:evidenceMessage(check)});continue;}
   const exists=replies.some(r=>normaliseQuestion(r.question)===normaliseQuestion(row.question));
   if(!exists&&replies.length>=INSTANT_REPLY_LIMITS.entries){held.push({line:row.line,message:'You can have up to '+INSTANT_REPLY_LIMITS.entries+' instant replies.'});continue;}
   replies=setInstantReply({instant_replies:replies},row.question,{status:'edited',answer:row.answer,actor,now,aliases:(row.aliases||[]).slice(0,10),source:'import'});
