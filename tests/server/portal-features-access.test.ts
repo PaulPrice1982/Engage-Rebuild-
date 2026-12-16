@@ -137,6 +137,45 @@ test('voice samples are recorded once per voice, warmed when the page loads, and
   if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;
  }
 });
+// v0.12.2 (QA): with the provider stub on no sample is requested from a provider, and a prefetch (the page fetching a
+// sample as a voice is chosen) is answered only from samples already held: no provider call and no usage, for OpenAI,
+// Realtime and ElevenLabs alike. Only a Test voice press records.
+test('the provider stub never reaches a provider, and a voice sample prefetch makes no provider call and counts no usage',async()=>{
+ const {clearVoiceSamples}=await import('../../server/shared/voice-sample-cache.ts');clearVoiceSamples();
+ const before={fetch:globalThis.fetch,key:process.env.OPENAI_API_KEY,eleven:process.env.ELEVENLABS_API_KEY,origin:process.env.PUBLIC_ORIGIN,stub:process.env.ENGAGE_PROVIDER_STUB};
+ const speech:string[]=[];
+ process.env.OPENAI_API_KEY='synthetic-preview-key';process.env.ELEVENLABS_API_KEY='synthetic-eleven-preview-key';process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ globalThis.fetch=async(url,options)=>{
+  const path=String(url);
+  if(path.endsWith('/v1/models'))return Response.json([{model_id:'eleven_flash_v2_5',can_do_text_to_speech:true,name:'Flash'}]);
+  if(path.includes('/v2/voices'))return Response.json({voices:[{voice_id:'PreviewVoice',name:'Demo voice',category:'premade'}]});
+  speech.push(path);
+  return new Response(Uint8Array.from([1,2,3]),{headers:{'Content-Type':'audio/mpeg'}});
+ };
+ try{
+  const f=await fixture('configureTenantPreferences',{VoiceUsage:[],AgentUsage:[]});
+  process.env.ENGAGE_PROVIDER_STUB='on';
+  const stubbed=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(stubbed.status,503);assert.deepEqual(speech,[],'The provider stub never asks a provider for a sample');
+  delete process.env.ENGAGE_PROVIDER_STUB;
+  const browse=await f.call({action:'preview',prefetch:true,settings:{voice:'echo'}});
+  assert.equal(browse.status,200);assert.equal(browse.data.held,false);assert.equal(browse.data.audio,undefined);
+  assert.deepEqual(speech,[]);assert.equal(f.tables.VoiceUsage.length,0);assert.equal(f.tables.AgentUsage.length,0);
+  const press=await f.call({action:'preview',settings:{voice:'echo'}});
+  assert.equal(press.status,200);assert.equal(speech.length,1);assert.equal(f.tables.VoiceUsage.length,1,'A press records');
+  const held=await f.call({action:'preview',prefetch:true,settings:{voice:'echo'}});
+  assert.equal(held.data.audio,press.data.audio,'A prefetch returns a sample already held');assert.equal(speech.length,1);assert.equal(f.tables.VoiceUsage.length,1);
+  const bridal=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',embed_key:bridalDemoKey}],VoiceUsage:[]});
+  const rt=await bridal.call({action:'preview',prefetch:true,settings:{realtime_voice_name:'ash'}});
+  assert.equal(rt.data.held,false);assert.equal(bridal.tables.VoiceUsage.length,0,'A Realtime prefetch records nothing');
+  const eleven=await fixture('configureTenantPreferences',{Workspace:[{id:'A',status:'active',owner_email:'owner@example.com',voice_provider:'elevenlabs',elevenlabs_model:'eleven_flash_v2_5',elevenlabs_voice_id:'SavedVoice'}],VoiceUsage:[],AgentUsage:[]});
+  const el=await eleven.call({action:'preview',prefetch:true,settings:{voice:'PreviewVoice'}});
+  assert.equal(el.data.held,false);assert.deepEqual(speech.length,1,'An ElevenLabs prefetch makes no speech request');assert.equal(eleven.tables.VoiceUsage.length,0);assert.equal(eleven.tables.AgentUsage.length,0);
+ }finally{
+  globalThis.fetch=before.fetch;clearVoiceSamples();
+  for(const [name,value] of [['OPENAI_API_KEY',before.key],['ELEVENLABS_API_KEY',before.eleven],['PUBLIC_ORIGIN',before.origin],['ENGAGE_PROVIDER_STUB',before.stub]])if(value===undefined)delete process.env[name];else process.env[name]=value;
+ }
+});
 test('ElevenLabs voice samples use the tenant model and reject unavailable voices',async()=>{
  const saved={id:'A',status:'active',owner_email:'owner@example.com',voice_provider:'elevenlabs',elevenlabs_model:'eleven_flash_v2_5',elevenlabs_voice_id:'SavedVoice'};
  const f=await fixture('configureTenantPreferences',{Workspace:[saved],VoiceUsage:[],AgentUsage:[]});
