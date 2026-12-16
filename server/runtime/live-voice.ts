@@ -53,7 +53,7 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
-import {withoutOutsideLinks} from '../shared/cards.ts';
+import {withoutOutsideLinks,hasWebAddress} from '../shared/cards.ts';
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor} from '../shared/answer-first.ts';
 import {publishedWeb,checkedResponses,voiceWebReply} from '../shared/web-answer.ts';
@@ -726,7 +726,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // 6.1.1 page links with cards off: approved addresses from show_links are shown under the spoken reply (never said).
     const pageLinks=!interrupted&&String(text||'').trim()?[...(live.links||[])]:[];live.links=[];live.linkLookups=[];
     // Any address Live spoke anyway is not shown or saved as a link (it was told never to read one aloud).
-    const spoken=/https?:\/\/|www\./i.test(String(text||''))?withoutOutsideLinks(String(text||''),workspace,()=>false).text:text;
+    const spoken=hasWebAddress(text)?withoutOutsideLinks(String(text||''),workspace,()=>false).text:text;
     const content=pageLinks.length?[String(spoken||'').trim(),...pageLinks].join('\n'):spoken;
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
      // Build 6.1: where this spoken reply came from, for the business's Conversations view only.

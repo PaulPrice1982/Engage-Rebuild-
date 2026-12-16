@@ -808,7 +808,9 @@ test('Live: choose_delivery changes the option only on a clear choice, never on 
 test('6.1.1 page links, cards off: only approved addresses on the business\'s own domains stay, at most three',()=>{
  const ws=WS('A',{cards_enabled:false});
  const approved=cards.approvedLinkKeys(['Veils are at '+OWN+'/veils.',JSON.stringify({results:[{text:'x',page:OWN+'/gowns/'}]}),'Elsewhere: https://evil.example/veils'],ws);
- assert.ok(approved.has(OWN+'/veils')&&approved.has(OWN+'/gowns'),'Addresses in approved text on the own domain are approved');
+ // 2026.12.16v0.77: keys are compared without "www." (the same page however it is written), so the key has none.
+ const key=(url:string)=>url.replace('://www.','://');
+ assert.ok(approved.has(key(OWN+'/veils'))&&approved.has(key(OWN+'/gowns')),'Addresses in approved text on the own domain are approved');
  assert.ok(![...approved].some(k=>k.includes('evil.example')),'Another site is never approved, even when knowledge mentions it');
  const kept=cards.withApprovedLinks('Our veils: '+OWN+'/veils. Gowns: [our gowns]('+OWN+'/gowns). Sale: '+OWN+'/made-up and https://evil.example/x.',ws,approved);
  assert.ok(kept.text.includes(OWN+'/veils')&&kept.text.includes('our gowns ('+OWN+'/gowns)'),'Approved addresses stay; a markdown link shows its words and its address');
@@ -883,4 +885,23 @@ test('6.1.1 page links, voice, cards off: show_links puts approved pages on scre
  assert.ok(voice.includes(pageLinksRule('voice'))&&/Never read an address aloud/.test(pageLinksRule('voice'))&&/call show_links/.test(pageLinksRule('voice')));
  assert.equal(SHOW_LINKS_TOOL.name,'show_links');
  assert.ok(!buildInstructions({workspace:{business_name:'Synthetic Bridal'},channel:'voice'}).includes('PAGE LINKS:'),'Off unless the caller says cards are off');
+});
+
+// 2026.12.16v0.77 (release audit of v0.72): an address written without https:// or www. ("tdrbridal.co.uk/lace-gowns")
+// is checked like any other; an obfuscated scheme goes with its address; decimals, ratings and email addresses are not
+// addresses; a bare domain with no path, and the business's home page, may stay.
+test('6.1.1 page links: bare host-and-path addresses are checked, with no debris and no false positives',()=>{
+ const ws=WS('A',{cards_enabled:false});const host=OWN.replace('https://www.','');
+ const approved=cards.approvedLinkKeys(['Lace gowns are at '+host+'/lace-gowns.'],ws);
+ assert.ok(approved.has('https://'+host+'/lace-gowns'),'A bare address in approved text is approved');
+ const kept=cards.withApprovedLinks('See '+host+'/lace-gowns or '+OWN+'/lace-gowns for lace.',ws,approved);
+ assert.equal(kept.text,'See https://'+host+'/lace-gowns or '+OWN+'/lace-gowns for lace.','Approved, with or without www.; a bare one is written as a link');
+ const made=cards.withApprovedLinks('Visit '+host+'/made-up-sale for lace.',ws,approved);
+ assert.equal(made.removed,1);assert.ok(!made.text.includes('made-up-sale'),'An invented bare address is removed: '+made.text);
+ assert.equal(cards.withApprovedLinks('See hxxps://'+host+'/fake today.',ws,approved).text,'See today.','An obfuscated scheme leaves no debris');
+ assert.equal(cards.withoutOutsideLinks('See hxxps://www.evil.example/fake today.',WS('A')).text,'See today.');
+ for(const text of ['Gowns from £1.5k, rated 3.5/5 by brides.','Email hello@'+host+' or hello@'+host+'/team.','Our website is '+host+'.','Our home page is '+OWN+'/.'])
+  assert.equal(cards.withApprovedLinks(text,ws,approved).text,text,'Not removed: '+text);
+ const on=cards.withoutOutsideLinks('Rentals at evil.example/hire and '+host+'/lace-gowns.',WS('A')).text;
+ assert.ok(!on.includes('evil.example')&&on.includes(host+'/lace-gowns'),'Cards on: a bare address on another site is removed, the own domain stays: '+on);
 });

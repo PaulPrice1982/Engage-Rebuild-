@@ -181,13 +181,21 @@ export function checkedFilters(raw:any){
 // Addresses on the business's own domains stay; a product page on the store's domain is linked from its card, never
 // typed in the reply. Only the place where an address was removed is tidied: a dangling "at" or "see", the same word
 // on both sides of it, brackets left empty ("(see )"). The rest of the reply is left exactly as written.
+// 2026.12.16v0.77 (release audit): a web address in a reply is any of: scheme://... (any scheme, so an obfuscated
+// "hxxps://" goes with the address it is part of), www...., or a bare host with a path ("tdrbridal.co.uk/lace-gowns").
+// Not after a letter, digit, "/", ".", "@", ":" or "-", so an email address, a decimal ("£1.5", "3.5/5") or the middle of
+// another address is never taken for one. A bare host with no path ("tdrbridal.co.uk") is not an address here.
+export const WEB_ADDRESS_SOURCE='(?<![\\w/.@:-])(?:[a-z][a-z0-9+.-]{1,7}:\\/\\/[^\\s<>"\']+|www\\.[^\\s<>"\']+|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\/[^\\s<>"\')\\]]*)';
+export const hasWebAddress=(text:any)=>new RegExp(WEB_ADDRESS_SOURCE,'i').test(String(text||''));
+// The address as a URL to check: https:// is assumed for www. and bare forms.
+const asUrl=(raw:string)=>/^[a-z][a-z0-9+.-]{1,7}:\/\//i.test(raw)?raw:'https://'+raw;
 export function withoutOutsideLinks(text:string,workspace:any,keep?:(url:string)=>boolean){
  const hosts=tenantHosts(workspace);
  const allowed=keep||((raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts));
  let removed=0;const GAP='\u0000';
  const out=String(text||'')
   .replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(whole,words,url)=>/^https?:\/\//i.test(url)&&allowed(url)?whole:(removed++,words))
-  .replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi,match=>{const url=match.replace(/[.,;:!?)]+$/,''),trail=match.slice(url.length);return allowed(/^www\./i.test(url)?'https://'+url:url)?match:(removed++,GAP+trail);})
+  .replace(new RegExp(WEB_ADDRESS_SOURCE,'gi'),match=>{const url=match.replace(/[.,;:!?)]+$/,''),trail=match.slice(url.length);return allowed(asUrl(url))?match:(removed++,GAP+trail);})
   .replace(/<\u0000>|\(\s*(?:see|at|via|from|on|here)?\s*\u0000\s*\)/gi,GAP)
   .replace(/[ \t]+(?:at|on|here|via|from|visit|see|or|and)[ \t]*\u0000(?=[ \t]*(?:[.,;:!?]|$))/gi,GAP)
   .replace(/\b(\w+)[ \t]+\u0000[ \t]*\1\b/gi,'$1')
@@ -202,18 +210,20 @@ export function withoutOutsideLinks(text:string,workspace:any,keep?:(url:string)
 // this turn's approved text (the core knowledge, a lookup, including the page a crawled source was read from, an
 // approved answer or a preferred response) is kept; the model can never invent or alter one. At most three.
 export const MAX_PAGE_LINKS=3;
-const ADDRESS=/(?:https?:\/\/|www\.)[^\s<>"'()\]\\]+/gi;
-const linkKey=(raw:string,hosts:string[])=>{const href=safeLink(/^www\./i.test(raw)?'https://'+raw:raw,hosts);return href?href.replace(/#.*$/,'').replace(/\/$/,''):'';};
+// Compared without a fragment, a trailing "/" or "www.", so the same page matches however it is written.
+const linkKey=(raw:string,hosts:string[])=>{const href=safeLink(asUrl(raw),hosts);return href?href.replace(/#.*$/,'').replace(/\/$/,'').replace(/^(https?:\/\/)www\./i,'$1'):'';};
+// The business's own home page (an approved domain with no path) is always approved.
+const homePage=(key:string)=>{try{const u=new URL(key);return (u.pathname==='/'||u.pathname==='')&&!u.search;}catch{return false;}};
 export function approvedLinkKeys(texts:any[],workspace:any){
  const hosts=tenantHosts(workspace),keys=new Set<string>();
- for(const text of texts)for(const m of String(text||'').matchAll(ADDRESS)){const key=linkKey(m[0].replace(/[.,;:!?)]+$/,''),hosts);if(key)keys.add(key);}
+ for(const text of texts)for(const m of String(text||'').matchAll(new RegExp(WEB_ADDRESS_SOURCE,'gi'))){const key=linkKey(m[0].replace(/[.,;:!?)\]\\]+$/,''),hosts);if(key)keys.add(key);}
  return keys;
 }
 // The approved page addresses among those given (the voice show_links tool), in order, without repeats, at most three.
 export function approvedPageLinks(urls:any,workspace:any,approved:Set<string>){
  const hosts=tenantHosts(workspace),out:string[]=[];
  for(const raw of Array.isArray(urls)?urls:[]){const url=String(raw||'').trim().replace(/[.,;:!?)]+$/,'');const key=linkKey(url,hosts);
-  if(key&&approved.has(key)&&!out.some(u=>linkKey(u,hosts)===key))out.push(safeLink(/^www\./i.test(url)?'https://'+url:url,hosts));if(out.length>=MAX_PAGE_LINKS)break;}
+  if(key&&(approved.has(key)||homePage(key))&&!out.some(u=>linkKey(u,hosts)===key))out.push(safeLink(asUrl(url),hosts));if(out.length>=MAX_PAGE_LINKS)break;}
  return out;
 }
 // A typed reply with cards off: a markdown link becomes its words and its address (the widget shows the address as a
@@ -221,7 +231,9 @@ export function approvedPageLinks(urls:any,workspace:any,approved:Set<string>){
 export function withApprovedLinks(text:string,workspace:any,approved:Set<string>){
  const hosts=tenantHosts(workspace),kept:string[]=[];
  const plain=String(text||'').replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(_whole,words,url)=>/^https?:\/\//i.test(url)?words+' ('+url+')':words);
- const keep=(raw:string)=>{const key=linkKey(raw.replace(/[.,;:!?)]+$/,''),hosts);if(!key||!approved.has(key))return false;if(kept.includes(key))return true;if(kept.length>=MAX_PAGE_LINKS)return false;kept.push(key);return true;};
+ const keep=(raw:string)=>{const key=linkKey(raw.replace(/[.,;:!?)]+$/,''),hosts);if(!key||!(approved.has(key)||homePage(key)))return false;if(kept.includes(key))return true;if(kept.length>=MAX_PAGE_LINKS)return false;kept.push(key);return true;};
  const out=withoutOutsideLinks(plain,workspace,keep);
- return {text:out.text,removed:out.removed,links:kept.length};
+ // A kept www. or bare address is written with https:// so the widget shows it as a link.
+ const linked=out.text.replace(new RegExp(WEB_ADDRESS_SOURCE,'gi'),(match:string)=>/^[a-z][a-z0-9+.-]{1,7}:\/\//i.test(match)?match:'https://'+match);
+ return {text:linked,removed:out.removed,links:kept.length};
 }

@@ -775,6 +775,9 @@ test('6.1.1 page links, voice, cards off: the approved page link appears on scre
  // An address Live reads aloud anyway is never shown or saved as a link.
  const spoken=await exchange(c,'And your gowns?',[tool('search_knowledge',{query:'gowns'})],'Our gowns are at '+ORIGIN+'/gowns and https://evil.example/gowns.');
  assert.ok(!/https?:/.test(spoken.turn.reply.answer),'No spoken address reaches the screen: '+spoken.turn.reply.answer);
+ // 2026.12.16v0.77 (release audit): nor one spoken without https:// or www.
+ const bare=await exchange(c,'And your veils?',[tool('search_knowledge',{query:'veils'})],'Our veils are at '+ORIGIN.replace('https://','')+'/veils-sale, rated 4.5/5.');
+ assert.ok(!bare.turn.reply.answer.includes('/veils-sale')&&bare.turn.reply.answer.includes('4.5/5'),'A bare spoken address is not shown; a rating stays: '+bare.turn.reply.answer);
  await c.stop();
 });
 
