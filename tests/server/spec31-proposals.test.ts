@@ -322,3 +322,29 @@ test('gaps: a reply saved from a suggestion through the Add instant reply form a
  const plain=await callA({action:'add',question:'Do you do alterations?',answer:'We offer alterations in our own workroom.'});
  assert.equal(plain.status,200,'a reply written without a suggestion is saved as before');
 });
+
+// 2026.12.16v0.15.1 gaps (audit MEDIUM): v0.15 counts every live conversation by id, so a suggestion dismissed when
+// identical conversations counted once would read as "materially new" on the first run after the deploy. The count is
+// rebased instead; the suggestion still comes back if it genuinely grows afterwards.
+test('gaps: a suggestion dismissed under the old counting stays dismissed on the first new run, and returns only on real growth',async()=>{
+ const ws=await service.entities.Workspace.create({business_name:'Recount',owner_email:'owner@example.invalid'});
+ for(let i=0;i<7;i++)await chat(ws,[['Do you sell tiaras?','Not sure.',NO_MATCH]]);
+ await analyse(ws);
+ const find=async()=>(await service.entities.ConversationProposal.filter({workspace_id:ws.id})).find((p:any)=>p.type==='quick_reply'&&/tiaras/i.test(p.canonical_intent));
+ const first:any=await find();
+ assert.equal(first.distinct_count,7);assert.equal(first.counting_version,analysis.COUNTING_VERSION);
+ // As stored before v0.15: seven identical conversations counted as two, dismissed, no counting version.
+ await service.entities.ConversationProposal.update(first.id,{status:'dismissed',distinct_count:2,counting_version:null});
+ await analyse(ws);
+ const rebased:any=await find();
+ assert.equal(rebased.status,'dismissed','the change of counting alone does not bring a dismissed suggestion back');
+ assert.equal(rebased.distinct_count,7,'its count is rebased to the new counting');assert.equal(rebased.counting_version,analysis.COUNTING_VERSION);
+ assert.ok(!rebased.renewal_reason);
+ await analyse(ws);
+ assert.equal((await find()).status,'dismissed','still dismissed on later runs with nothing new');
+ for(let i=0;i<5;i++)await chat(ws,[['Do you sell tiaras?','Not sure.',NO_MATCH]]);
+ await analyse(ws);
+ const grown:any=await find();
+ assert.notEqual(grown.status,'dismissed','a real rise (7 to 12 conversations) still brings it back');
+ assert.match(grown.renewal_reason,/up from 7/);
+});

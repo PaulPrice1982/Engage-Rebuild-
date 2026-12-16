@@ -31,6 +31,7 @@ export function AddConversationForm({rows,busy,error,onCreate,onCancel,initial=n
  return <form aria-label="Add a conversation" className="ep-cw-card ep-cw-add" onSubmit={submit} noValidate>
   <h2>Add a conversation</h2>
   <p className="ep-cw-hint">Name the kind of enquiry. Engage adds it to your draft with a first step and opens it in the editor below. Nothing reaches visitors until you publish.</p>
+  {(initial?.name||initial?.trigger||initial?.response)&&<p role="note" className="ep-notice">Filled in from a suggestion. Check the wording before saving.</p>}
   <label className="ep-cw-label">What kind of enquiry is this?
    <input className="ep-field" name="conversation-name" maxLength={80} autoFocus value={label} disabled={busy} aria-invalid={!!problem} onChange={event=>{setLabel(event.target.value);setProblem('');}} placeholder="For example: Wedding dress appointments"/></label>
   <label className="ep-cw-label">What might a visitor say to start it? <span className="ep-cw-optional">(optional)</span>
