@@ -124,6 +124,28 @@ async function assertUnscrollable(page,frame,label){
 async function watchPanel(page){await launcherButton(page).waitFor({timeout:30000});await page.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');window.__panelScrolls=[];e.addEventListener('scroll',()=>window.__panelScrolls.push(e.scrollTop+','+e.scrollLeft));});}
 const panelMoved=page=>page.evaluate(()=>(window.__panelScrolls||[]).filter(v=>v!=='0,0').join(' '));
 const shot=async(page,name)=>{if(shots)await page.screenshot({path:join(shots,engine+'-'+name+'.png')});};
+// Build 6.1 (16 Dec 2026): growing text must never cover or push away a button. In the chat frame, every visible
+// control is wholly on screen and is what a tap at its centre reaches, no question box, message or voice line overlaps
+// a control, and no message runs sideways out of its bubble. Also reports the question box's height and whether it
+// scrolls, and the live caption's height, whether it scrolls and whether its newest words are in view.
+const controlsClear=frame=>frame.evaluate(()=>{
+ const shown=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true});};
+ const name=e=>String(e.getAttribute('aria-label')||e.textContent||e.value||e.tagName).trim().replace(/\s+/g,' ').slice(0,32);
+ const visible=e=>{const r=e.getBoundingClientRect();let a={top:r.top,bottom:r.bottom,left:r.left,right:r.right};for(let p=e.parentElement;p;p=p.parentElement){const s=getComputedStyle(p);if(s.overflowX!=='visible'||s.overflowY!=='visible'){const q=p.getBoundingClientRect();a={top:Math.max(a.top,q.top),bottom:Math.min(a.bottom,q.bottom),left:Math.max(a.left,q.left),right:Math.min(a.right,q.right)};}}return a.bottom>a.top+1&&a.right>a.left+1?a:null;};
+ const texts=[...document.querySelectorAll('textarea[aria-label="Your question"],[role="log"] > div .rounded-lg,.kb-voice p,form.kb-chat-form > p')].filter(shown);
+ const controls=[...document.querySelectorAll('form.kb-chat-form button,[data-chat-actions] button,.kb-voice-start button')].filter(shown);
+ const problems=[];
+ for(const t of texts){const a=visible(t);if(!a)continue;for(const b of controls){if(b.contains(t)||t.contains(b))continue;const q=b.getBoundingClientRect();if(Math.min(a.right,q.right)-Math.max(a.left,q.left)>1&&Math.min(a.bottom,q.bottom)-Math.max(a.top,q.top)>1)problems.push('"'+name(t)+'" overlaps '+name(b));}}
+ for(const b of controls){const q=b.getBoundingClientRect();if(q.top<-0.5||q.left<-0.5||q.bottom>innerHeight+0.5||q.right>innerWidth+0.5){problems.push(name(b)+' is not wholly on screen ('+Math.round(q.top)+' to '+Math.round(q.bottom)+' of '+innerHeight+'px)');continue;}
+  const hit=document.elementFromPoint(q.left+q.width/2,q.top+q.height/2);if(!hit||!(hit===b||b.contains(hit)))problems.push(name(b)+' is covered by '+(hit?hit.tagName+' "'+name(hit)+'"':'nothing'));}
+ for(const bubble of document.querySelectorAll('[role="log"] > div .rounded-lg'))if(bubble.scrollWidth>bubble.clientWidth+1)problems.push('"'+name(bubble)+'" runs out of its bubble sideways');
+ const box=document.querySelector('textarea[aria-label="Your question"]'),r=box.getBoundingClientRect();
+ const caption=document.querySelector('[data-voice-caption]');let newest=null;
+ if(caption){const range=document.createRange(),node=[...caption.childNodes].reverse().find(n=>n.nodeType===3&&n.textContent.trim());if(node){const end=node.textContent.trimEnd().length;range.setStart(node,end-1);range.setEnd(node,end);const c=caption.getBoundingClientRect(),w=range.getBoundingClientRect();newest=w.top>=c.top-1&&w.bottom<=c.bottom+1;}}
+ return {problems,controls:controls.map(name),innerHeight,box:{height:Math.round(r.height),scrolls:box.scrollHeight>box.clientHeight+1,top:Math.round(r.top),bottom:Math.round(r.bottom)},
+  caption:caption?{height:Math.round(caption.getBoundingClientRect().height),scrolls:caption.scrollHeight>caption.clientHeight+1,newest}:null};
+});
+const toBottom=frame=>frame.evaluate(()=>{const page=document.querySelector('.kb-widget');page.scrollTop=page.scrollHeight;});
 async function ask(frame,text){
  const log=frame.locator('[role="log"]'),box=frame.locator('textarea[aria-label="Your question"]');
  const before=await log.locator(':scope > div:not([data-holding])').count();
@@ -641,6 +663,77 @@ try{
   }
   await shot(p,'ai-'+name.replace(/\W+/g,'-'));
   await context.close();
+ }
+ // Build 6.1 (16 Dec 2026, reported on a phone): while text grows (a long question being typed, a live call's running
+ // caption) it covered or pushed away the chat's buttons: End voice, the microphone, Send. The question box grew to
+ // 144px on any screen and a live caption had no limit, so on a phone (or with the on-screen keyboard open) the box and
+ // Send went below the screen; a long web address ran out of its bubble. Now the box grows to at most 22% of the chat's
+ // height (40 to 144px) and scrolls inside, the caption scrolls inside at most 80px with its newest words in view, and
+ // long words wrap. Checked in text mode, during a recorded voice call and during a live call, desktop and phone sizes.
+ // On the 568x270 sheet the chat scrolls by design (the conversation keeps its 96px), so there the controls are checked
+ // with the chat scrolled to the bottom, except End voice, which must be on screen as the call opens.
+ const LONG_QUESTION='Could you tell me '+'about the dresses, fittings and alterations you offer for a summer wedding, '.repeat(8)+'and this page https://shop.example/'+'ivorylacegowns'.repeat(16)+'?colour=ivory';
+ const voiceOn=(json,live)=>{if(json?.config){json.config.voiceEnabled=true;json.config.voiceReady=true;json.config.liveVoiceEnabled=!!live;if(live)json.config.voiceProvider='elevenlabs';}};
+ for(const [name,device,keyboard] of [['1280x720',{viewport:{width:1280,height:720}}],['iPhone 13',devices['iPhone 13']],['320x568',{viewport:{width:320,height:568},hasTouch:true,isMobile:true}],['iPhone 13 keyboard open',devices['iPhone 13'],400],['short 568x270',{viewport:{width:568,height:270},hasTouch:true}]]){
+  const label='growing text, '+name,short=name.startsWith('short');
+  const context=await browser.newContext({...device});
+  await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();voiceOn(json,false);await route.fulfill({response,json});});
+  const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+  const box=frame.locator('textarea[aria-label="Your question"]'),log=frame.locator('[role="log"]');
+  await box.focus();
+  if(keyboard){await p.setViewportSize({width:device.viewport.width,height:keyboard});await wait(600);}
+  await box.fill(LONG_QUESTION);await wait(300);if(short)await toBottom(frame);
+  let seen=await controlsClear(frame);const cap=Math.max(40,Math.min(144,seen.innerHeight*0.22));
+  check(seen.box.height<=cap+1&&seen.box.scrolls,label+', typing a long question: the box grows to '+seen.box.height+'px (at most '+Math.round(cap)+'px) and then scrolls inside',JSON.stringify(seen.box));
+  check(seen.box.top>=0&&seen.box.bottom<=seen.innerHeight,label+', typing a long question: the question box is wholly on screen',JSON.stringify(seen.box)+' of '+seen.innerHeight+'px');
+  check(!seen.problems.length,label+', typing a long question: every control is on screen, clickable and clear of the text ('+seen.controls.join(', ')+')',seen.problems.join('; '));
+  await shot(p,'growing-'+name.replace(/\W+/g,'-').toLowerCase()+'-typing');
+  const before=await log.locator(':scope > div:not([data-holding])').count();
+  await box.press('Enter');
+  await until(async()=>(await log.locator(':scope > div:not([data-holding])').count())>=before+2&&!(await box.getAttribute('aria-disabled')),60000,'the reply');await wait(900);
+  if(short)await toBottom(frame);
+  seen=await controlsClear(frame);
+  check(!seen.problems.length,label+', after sending it: the long question wraps inside its bubble and every control is on screen and clear',seen.problems.join('; '));
+  if(!short)assertLayout(await measure(p,frame),label+', after sending it',{firstMessage:false});
+  await context.close();
+ }
+ // During a call (Chromium, with a fake microphone; no voice provider is used). The recorded call: End voice, Send now
+ // and the question box. The live call: the status answers are supplied by the test, with one spoken reply of about 600
+ // characters, so the running caption is longer than the space it may take.
+ if(kind==='chromium'){
+  const n=8000,wav=Buffer.alloc(44+n*2);wav.write('RIFF',0);wav.writeUInt32LE(36+n*2,4);wav.write('WAVE',8);wav.write('fmt ',12);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(n*2,40);
+  const SPOKEN='Our bridal appointments last about ninety minutes and you can bring up to three guests with you. '.repeat(6)+'Shall I find you a time?';
+  const callBrowser=await pw.chromium.launch({args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--autoplay-policy=no-user-gesture-required']});
+  try{
+   for(const live of [false,true])for(const [name,device] of [['1280x720',{viewport:{width:1280,height:720}}],['iPhone 13',devices['iPhone 13']],['320x568',{viewport:{width:320,height:568},hasTouch:true,isMobile:true}],[live?'390x400':'short 568x270',live?{viewport:{width:390,height:400},hasTouch:true,isMobile:true}:{viewport:{width:568,height:270},hasTouch:true}]]){
+    const label=(live?'live call':'recorded call')+' with growing text, '+name,short=name.startsWith('short');
+    const context=await callBrowser.newContext({...device,permissions:['microphone']});
+    await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();voiceOn(json,live);await route.fulfill({response,json});});
+    if(live){let spoken=false;
+     await context.route('**/api/functions/manageLiveVoice',async route=>{const body=JSON.parse(route.request().postData()||'{}');let json={};
+      if(body.action==='start')json={id:'lease-test',secret:'test',conversationId:'',sessionToken:'',maxDurationMs:600000};
+      else if(body.action==='status'){if(!spoken){spoken=true;json={turns:[],audioGeneration:0,audioClips:[{seq:1,generation:0,audio:wav.toString('base64'),text:SPOKEN}]};}else{await wait(500);json={turns:[],audioGeneration:0,audioClips:[]};}}
+      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(json)});});
+     await context.route('**/api/functions/transcribeVoice',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({text:''})}));}
+    const p=await context.newPage();
+    await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+    await frame.locator('[data-voice-button]:visible').first().click();
+    await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:5000}).catch(()=>{});
+    const open=await frame.locator('button[data-voice-end]').waitFor({timeout:15000}).then(()=>true).catch(()=>false);
+    if(live)await until(async()=>(await frame.locator('[data-voice-caption]').count())>0,15000,'the live caption').catch(()=>{});
+    else await frame.getByRole('button',{name:'Send now'}).waitFor({timeout:10000}).catch(()=>{});
+    await wait(600);
+    let seen=await controlsClear(frame);
+    check(open&&seen.controls.includes('End voice')&&!seen.problems.some(v=>v.startsWith('End voice')),label+': a call is open and End voice is on screen, clickable and clear of the text',seen.problems.join('; ')||seen.controls.join(', '));
+    if(live)check(seen.caption&&seen.caption.height<=81&&seen.caption.scrolls&&seen.caption.newest,label+': the caption scrolls inside '+(seen.caption?.height||0)+'px (80px or less) with its newest words in view',JSON.stringify(seen.caption));
+    await shot(p,(live?'live':'recorded')+'-call-growing-'+name.replace(/\W+/g,'-').toLowerCase());
+    if(short)await toBottom(frame);
+    seen=await controlsClear(frame);
+    check(!seen.problems.length&&seen.box.top>=0&&seen.box.bottom<=seen.innerHeight,label+': every control ('+seen.controls.join(', ')+') and the question box are on screen, clickable and clear of the text',seen.problems.join('; ')+' box '+JSON.stringify(seen.box));
+    await context.close();
+   }
+  }finally{await callBrowser.close();}
  }
  await browser.close();browser=null;
  }

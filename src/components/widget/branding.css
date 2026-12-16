@@ -30,3 +30,14 @@
 @media (max-height:480px){[data-mobile-full] .kb-head{padding-top:max(6px,env(safe-area-inset-top))}[data-mobile-full] .kb-chat-form{padding-bottom:max(8px,env(safe-area-inset-bottom))}}
 [data-mobile-full] .kb-head [data-close-chat]{width:44px;height:44px;color:hsl(var(--foreground))}
 [data-mobile-full] .kb-head [data-close-chat] svg{width:24px;height:24px}
+/* Build 6.1 (layout): growing text never pushes the chat's controls out of reach. The question box grows to about six
+   lines, less on a short screen (a phone with the on-screen keyboard open), then scrolls inside itself; Send and the
+   microphone stay beside it. A live voice call's running caption scrolls inside at most a few lines, newest at the
+   bottom, so it never pushes the question box below the screen. A long word or web address in a message wraps inside
+   its bubble instead of running out of it. */
+.kb-widget .kb-question,.kb-branded .kb-question{max-height:max(40px,min(144px,22vh))}
+.kb-voice-caption{max-height:max(40px,min(80px,14vh));overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column-reverse;flex-basis:100%}
+.kb-history .whitespace-pre-wrap{overflow-wrap:anywhere}
+/* On a short screen a voice call's buttons share one row (End voice beside Send now or Interrupt), so End voice stays
+   on screen above the question box; with room, the call status shares that row too. */
+@media (max-height:480px){.kb-voice .kb-voice-controls{flex-direction:row;flex:1 1 8rem;margin-top:0}.kb-voice .kb-voice-controls>*{flex:1 1 0;min-width:0}}
