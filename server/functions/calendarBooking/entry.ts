@@ -5,6 +5,7 @@ import { findWorkspaceByKey } from '../../shared/access.ts';
 import { digestToken, widgetAccess } from '../../shared/guardrails.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import { activeConfig, list } from '../../shared/bd.ts';
+import { deliverClosing } from '../../shared/closing-message.ts';
 import {
   APPOINTMENT_GOODBYE, LIVE_BOOKING_IMPLEMENTED, bookingsFor, buildSlots, connectionFor, defaultHost, exceptionsFor, idempotencyKey, logLeadActivity,
   markerFor, sendTemplate, settingsOf, slotLabel as formattedSlot, snapshotFresh, validTimezone,
@@ -110,9 +111,11 @@ export default async function (req) {
         notification_state: 'awaiting host confirmation' + (notice.sent ? ' · host notified' : ' · host email failed'),
         host_notified_at: notice.sent ? new Date().toISOString() : '',
       });
+      // 6.1.1: the business's optional closing message, once per lead, after the booking is reserved.
+      const closing = await deliverClosing(service, { workspace, conversation, config, kind: 'booking', id: lead.id, channel: 'text' });
       return Response.json({ ok: true, bookingId: booking.id, state: booking.state, timezone: settings.timezone,
         slot_label: slotLabel(booking.slot_start, settings.timezone), host_name: host.host_name || 'the team', reference: fields.marker,
-        message: confirmationText(slotLabel, booking, host) });
+        message: confirmationText(slotLabel, booking, host), ...(closing ? { closing } : {}) });
     }
 
     const booking = body.bookingId ? await service.entities.Booking.get(String(body.bookingId)).catch(() => null) : null;

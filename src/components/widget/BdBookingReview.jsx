@@ -26,7 +26,7 @@ export default function BdBookingReview({ bd, slot, collectedFields = [], worksp
         action: 'submit', key: workspaceKey, hostOrigin, ...session(), source: 'bd', requestType: 'booking',
         hostEmail: bd?.hostEmail || '', name: values.name, email: values.email, phone: values.phone, company: values.company,
         timezone: values.timezone, preferredTime: slot.label, details: values.details || answers.need || '',
-        preferredWindows: [slot.label], extra, consent: true, marketingOptIn: marketing,
+        preferredWindows: [slot.label], extra, consent: true, marketingOptIn: marketing, closingLater: true,
       });
       if (saved?.error) throw new Error(saved.error);
       const { data: booked } = await base44.functions.invoke('calendarBooking', {
@@ -37,7 +37,7 @@ export default function BdBookingReview({ bd, slot, collectedFields = [], worksp
         onDone(booked.error + ' Your details are saved, and ' + (bd?.hostName || 'the team') + ' will confirm a time with you.');
         return;
       }
-      onDone(booked.message || 'Your time is reserved.');
+      onDone(booked.message || 'Your time is reserved.', booked.closing || null);
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'That could not be sent. Check the details and try again.');
       setStep('form');

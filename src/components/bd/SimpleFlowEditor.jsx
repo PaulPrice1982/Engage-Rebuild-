@@ -3,6 +3,7 @@ import {Loader2,Sparkles,ArrowUp,ArrowDown,Trash2,Plus} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {NEXT_ACTIONS,SIMPLE_LIMITS,figureNote,flowProblems} from '@/lib/simpleFlow';
 import {LinesTextarea} from './ConversationWebPanel';
+import ClosingMessageField from './ClosingMessageField';
 
 // Build 6.1 (Paul's feedback 16/12/2026): one flow on one screen, in the order a conversation happens.
 //   1. Trigger: what the visitor says or asks, a few example phrasings.
@@ -56,6 +57,7 @@ export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=fals
    {!String(flow.response?.text||'').trim()&&(flow.examples||[]).length>0&&<div className="text-xs text-muted-foreground"><p>Wording from your uploaded conversations, for tone only (never sent to visitors):</p><ul className="list-disc pl-5">{flow.examples.map((example,i)=><li key={i}>{example}</li>)}</ul></div>}
    <FigureSource label="the preferred response" text={flow.response?.text} evidence={flow.response?.evidence} sources={sources} disabled={disabled} onChange={evidence=>set({response:{...flow.response,evidence}})}/>
    <NextStepSelect label="Next step after the preferred response" value={flow.action} disabled={disabled} onChange={action=>set({action})}/>
+   <ClosingMessageField label="the preferred response" outcome={flow.action} value={flow.closing} disabled={disabled} onChange={closing=>set({closing})}/>
   </section>
   <section aria-label="Follow-on steps" className="space-y-2">
    <h3 className="text-base font-semibold">3. Follow-on steps <span className="ep-cw-optional">(optional)</span></h3>
@@ -68,6 +70,7 @@ export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=fals
        placeholder={step.asks?'Asks for the details set in the flowchart':'For example: When is your wedding?'} onChange={e=>setStep(index,{text:e.target.value})}/></label>
      <FigureSource label={'step '+(index+1)} text={step.text} evidence={step.evidence} sources={sources} disabled={disabled} onChange={evidence=>setStep(index,{evidence})}/>
      <NextStepSelect label={'Next step after step '+(index+1)} value={step.action} disabled={disabled} onChange={action=>setStep(index,{action})}/>
+     <ClosingMessageField label={'step '+(index+1)} outcome={step.action} value={step.closing} disabled={disabled} onChange={closing=>setStep(index,{closing})}/>
      <div className="ep-cw-actions">
       <Button type="button" size="sm" variant="outline" disabled={disabled||index===0} aria-label={'Move step '+(index+1)+' up'} onClick={()=>move(index,-1)}><ArrowUp className="h-3.5 w-3.5"/></Button>
       <Button type="button" size="sm" variant="outline" disabled={disabled||index===steps.length-1} aria-label={'Move step '+(index+1)+' down'} onClick={()=>move(index,1)}><ArrowDown className="h-3.5 w-3.5"/></Button>

@@ -285,3 +285,39 @@ test('B61.1 audit notes: Build with AI is rate limited per business, new wording
  const refused=await web.web({action:'publish',expectedRevision:1});
  assert.equal(refused.status,400);assert.ok(refused.data.blockers.some((b:string)=>b.includes('points to a missing node "removed_step"')));
 });
+
+// Engage 6.1.1: the step's optional closing message ("After they finish, say") is stored on the node as closing_message,
+// published with the web. An untouched flow still saves unchanged, blank removes it, and the editor states its limits.
+test('6.1.1 the simple editor reads and writes a step\'s closing message, and the chat shows it once',async()=>{
+ const {readFlow,writeFlow,addFlow,flowProblems}=await import('../../src/lib/simpleFlow.js');
+ const {validateGraph}=await import('../../server/shared/conversation-web.ts');
+ const {closingBubble,replyBubbles,closingProblem,CLOSING_OUTCOMES}=await import('../../src/lib/closingMessage.js');
+ const PAUL='It has been great talking to you. We are really excited to help you with your wedding, and we look forward to meeting you in person.';
+ const {graph,entry}=addFlow({routes:[],nodes:[],edges:[]},{name:'Bridal appointments',triggers:['Can I book a bridal appointment?'],response:{text:'We would love to see you.',evidence:[]},action:'calendar',closing:PAUL,
+  steps:[{text:'Shall we call you back?',action:'callback_request',closing:'Speak soon.'}]});
+ assert.deepEqual(validateGraph(graph,{sourceIds:new Set()}).errors,[]);
+ const flow=readFlow(graph,entry);
+ assert.equal(flow.closing,PAUL);assert.equal(flow.steps[0].closing,'Speak soon.');
+ assert.equal(graph.nodes.find((n:any)=>n.id===entry).closing_message,PAUL,'stored on the step as written');
+ assert.deepEqual(writeFlow(graph,flow),graph,'an untouched flow saves unchanged');
+ const cleared=writeFlow(graph,{...flow,closing:'',steps:[{...flow.steps[0],closing:'  '}]});
+ assert.equal('closing_message' in cleared.nodes.find((n:any)=>n.id===entry),false,'blank removes it');
+ assert.equal(cleared.nodes.some((n:any)=>'closing_message' in n),false);
+ assert.deepEqual(readFlow(GRAPH,'price').closing,'','an older flow has none');
+ assert.deepEqual(writeFlow(GRAPH,readFlow(GRAPH,'price')),GRAPH,'and still saves unchanged');
+ // Limits, the same as the server's.
+ assert.equal(closingProblem('x'.repeat(400)),'');
+ assert.match(closingProblem('x'.repeat(401)),/400 characters or fewer/);
+ assert.match(closingProblem('Visit www.example.invalid'),/web address/);
+ assert.ok(flowProblems({...flow,closing:'x'.repeat(401)}).some((p:string)=>/400 characters/.test(p)),'a too-long closing message stops the save');
+ assert.deepEqual([...CLOSING_OUTCOMES].sort(),['calendar','callback_request'],'shown for a booking or a callback, not a booking link');
+ // The chat adds it once, after the confirmation, and never twice.
+ const said={id:'m1',text:PAUL,from:'step'};
+ const first=[{role:'agent',content:'Your appointment request has been saved.'},...closingBubble([],said)];
+ assert.deepEqual(first.map(m=>m.content),['Your appointment request has been saved.',PAUL]);
+ assert.deepEqual(closingBubble(first,said),[],'once only');
+ assert.deepEqual(closingBubble(first,null),[],'none set: nothing added');
+ const split=replyBubbles({answer:'Saved. '+PAUL,closing:{...said,joined:true}});
+ assert.deepEqual([split.answer,split.closing?.text],['Saved.',PAUL],'a spoken reply joined with it still shows two bubbles');
+ assert.deepEqual(replyBubbles({answer:'Saved.'}),{answer:'Saved.',closing:null});
+});

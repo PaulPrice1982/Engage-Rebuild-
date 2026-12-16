@@ -99,6 +99,8 @@ export function billableReply(message:any){
  if(message?.role!=='agent'||message.callback_request_id||message.clarification===true||message.error)return false;
  if(NON_BILLABLE_AUTHORS.includes(String(message.author_kind||''))||message.live_handover_id||message.live_notice===true)return false;
  const trace=message.turn_trace||{};
+ // 6.1.1: the business's closing message after a completed request is a courtesy line, not an answer.
+ if(trace.engine==='closing')return false;
  if(trace.channel==='voice')return false;
  const status=String(trace.answer_status||message.answer_status||'');
  if(NON_BILLABLE_STATUSES.includes(status))return false;
