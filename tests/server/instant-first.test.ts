@@ -1014,3 +1014,80 @@ test('matching: a one-word trigger enters its route; Live is given the preferred
  // A booking step, or a visitor asking to book, is left to the booking path.
  assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER),null);
 });
+
+// 2026.12.16v0.7.1 (audit of v0.7): where a Conversation Web reply came from is named from the web that matched, and
+// the portal shows an uploaded instant-reply row's suggested response as the preferred response it now is. Each check
+// fails on v0.7.
+import {readFileSync} from 'node:fs';
+import {readFlow,writeFlow} from '../../src/lib/simpleFlow.js';
+import {importedResponse,stepSummary} from '../../src/lib/conversationFlow.js';
+const WEB_RECORD='Alterations: Answer questions about alterations.';
+
+test('v0.7.1 sources (text): a Conversation Web reply is recorded as the web step, never as an instant reply with its trigger',()=>withWeb(async()=>{
+ // Previous engine: before the fix the reply was stored as reply_source instant with the trigger phrase.
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const ctx=await webFixture({search:0,live:0});
+  await saveAndPublish(ctx,WEB_GRAPH);
+  await ask(ctx,WEB_TRIGGER);
+  const reply=ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
+  assert.equal(reply.reply_source.area,'web');assert.equal(reply.reply_source.record,WEB_RECORD);
+ }finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+ // Live: the step is named from the published web that matched.
+ await withLive(async()=>{
+  const calls={search:0,live:0},seen:string[]=[];
+  const ctx=await webFixture(calls);webLive(calls,seen);
+  await saveAndPublish(ctx,WEB_GRAPH);
+  await ask(ctx,WEB_TRIGGER);
+  const reply=ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
+  assert.equal(reply.reply_source.area,'web');assert.equal(reply.reply_source.record,WEB_RECORD);
+ });
+}));
+
+test('v0.7.1 sources (voice): a newly published route is named from the web that matched, not the conversation\'s pinned version',()=>withWeb(async()=>{
+ const ctx=await webFixture({search:0,live:0});
+ await saveAndPublish(ctx,WEB_GRAPH);
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const book={web,checked:checkedResponses(web,await approvedTextFor(ctx.service,workspace.id))};
+ const tables:any={Message:[],Conversation:[{id:'conv-1',message_count:2}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const live:any=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ // The call is pinned to a version published before the Alterations route existed.
+ live.graph={routes:[],nodes:[],edges:[]};
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>[],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work(),web:()=>book});
+ const hit=hooks.instant(WEB_TRIGGER);
+ assert.equal(hit.said,WEB_RESPONSE);
+ await hooks.saveInstant({instant:hit,text:WEB_TRIGGER,message:{id:'visitor-1'},timings:{}});
+ assert.equal(tables.Message[0].reply_source.area,'web');
+ assert.equal(tables.Message[0].reply_source.record,WEB_RECORD,'not "Unnamed route: Unnamed step"');
+}));
+
+test('v0.7.1 portal: an uploaded instant-reply row shows its suggested response as the preferred response; transcript examples stay tone only',()=>{
+ const SUGGESTED='Yes, we have a lovely range of veils to try with your dress.';
+ const graph={routes:[{id:'reply-veils',label:'Veils',entry:'reply-veils'}],
+  nodes:[{id:'reply-veils',purpose:'Veils (proposed from a transcript; review before publishing).',intents:['other'],phrases:['Do you sell veils?'],follow_up_concepts:[],examples:[{turn:'t2',text:SUGGESTED}]},
+   {id:'journey-x',purpose:'Says when they need it',phrases:['June'],follow_up_concepts:[],examples:[{turn:'t9',text:'Lovely, when is the big day?'}]}],
+  edges:[]};
+ // It is what the runtime says once published (approved knowledge supports it).
+ assert.equal(preferredResponse(graph.nodes[0],'We sell veils. '+SUGGESTED)?.text,SUGGESTED);
+ assert.equal(importedResponse(graph.nodes[0]),SUGGESTED);
+ assert.equal(importedResponse(graph.nodes[1]),'','a transcript step keeps its examples as tone only');
+ const flow:any=readFlow(graph,'reply-veils');
+ assert.equal(flow.response.text,SUGGESTED,'the simple editor shows it as the Preferred response');
+ assert.equal(flow.response.imported,true);assert.deepEqual(flow.examples,[],'not listed as tone-only wording');
+ // Saving the flow without changing the response leaves the row exactly as imported.
+ const renamed=writeFlow(graph,{...flow,name:'Veils and headpieces'});
+ assert.deepEqual(renamed.nodes.find((n:any)=>n.id==='reply-veils'),graph.nodes[0]);
+ // Changing it makes it the business's own response.
+ const edited=writeFlow(graph,{...flow,response:{text:'Yes, we stock veils in every length.'}});
+ assert.equal(edited.nodes.find((n:any)=>n.id==='reply-veils').variants[0].text,'Yes, we stock veils in every length.');
+ assert.match(stepSummary(graph.nodes[0]).assistant,/Says “Yes, we have a lovely range of veils/);
+ // The panels say so, and keep "tone only" for transcript examples.
+ const panel=readFileSync(new URL('../../src/components/bd/ConversationWebPanel.jsx',import.meta.url),'utf8');
+ assert.match(panel,/importedResponse\(node\)\?<div><p className="font-medium">Preferred response \(from your uploaded instant replies\)/);
+ assert.match(panel,/:\(node\.examples\|\|\[\]\)\.length>0&&<div><p className="font-medium">Example wording from transcripts<\/p><p className="text-xs text-muted-foreground">Examples show tone only/);
+ const simple=readFileSync(new URL('../../src/components/bd/SimpleFlowEditor.jsx',import.meta.url),'utf8');
+ assert.match(simple,/flow\.response\?\.imported&&<p className="ep-cw-hint">From your uploaded instant replies\. Once published, the assistant gives this response while your approved knowledge supports it\./);
+});

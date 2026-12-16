@@ -52,6 +52,7 @@ export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=fals
     <textarea aria-label="Preferred response" className="ep-field" rows={3} maxLength={SIMPLE_LIMITS.text} value={flow.response?.text||''} disabled={disabled}
      placeholder="For example: Of course. You are welcome to bring up to four guests to your appointment." onChange={e=>set({response:{...flow.response,text:e.target.value}})}/></label>
    {!String(flow.response?.text||'').trim()&&!isNew&&<p className="ep-cw-hint">With no preferred response the assistant answers from your approved knowledge.</p>}
+   {flow.response?.imported&&<p className="ep-cw-hint">From your uploaded instant replies. Once published, the assistant gives this response while your approved knowledge supports it. Change it here to make it your own.</p>}
    {!String(flow.response?.text||'').trim()&&(flow.examples||[]).length>0&&<div className="text-xs text-muted-foreground"><p>Wording from your uploaded conversations, for tone only (never sent to visitors):</p><ul className="list-disc pl-5">{flow.examples.map((example,i)=><li key={i}>{example}</li>)}</ul></div>}
    <FigureSource label="the preferred response" text={flow.response?.text} evidence={flow.response?.evidence} sources={sources} disabled={disabled} onChange={evidence=>set({response:{...flow.response,evidence}})}/>
    <NextStepSelect label="Next step after the preferred response" value={flow.action} disabled={disabled} onChange={action=>set({action})}/>

@@ -41,6 +41,12 @@ import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 // run unchanged.
 // 2026.12.16 gaps: Create on a suggestion from another page opens this page with its wording in the address
 // (SuggestionsDrawer gapCreateHref). Read once, then removed from the address so a reload does not open it again.
+// 2026.12.16v0.7.1: a step made from an uploaded instant-reply row (id reply-...) with no response of its own uses the
+// row's suggested response once published, while approved knowledge supports it (the same rule as
+// src/lib/conversationFlow.js importedResponse and server/shared/web-answer.ts preferredResponse).
+const importedResponse=node=>(node?.variants||[]).length||!String(node?.id||'').startsWith('reply-')?''
+ :(node?.examples||[]).map(example=>String(example?.text||'').trim()).find(Boolean)||'';
+
 function takeGapPrefill(fix){
  try{
   const url=new URL(globalThis.location.href);
@@ -141,7 +147,8 @@ export default function ConversationWebPanel({workspace,page=false}){
     </div>
     {node.journey&&<p className="text-xs text-muted-foreground">Built from uploaded conversations: seen in {node.journey.conversations} of {node.journey.of} “{node.journey.type}” conversation{node.journey.of===1?'':'s'}{node.journey.variations?', with '+node.journey.variations+' rare variation'+(node.journey.variations===1?'':'s')+' kept as examples':''}.{(node.follow_up_concepts||[]).length?' The business then asked for: '+node.follow_up_concepts.map(conceptLabel).join(', ')+'.':''}</p>}
     {(node.needs_facts||[]).length>0&&<div role="note" className="rounded border border-amber-500 p-2"><p className="font-medium">Needs a fact</p><p className="text-xs text-muted-foreground">In the uploaded conversations the reply at this step relied on something your approved knowledge does not contain. Nothing from the conversations is used as a fact: add it under Knowledge, or leave it and the assistant will say it will check.</p><ul className="list-disc pl-5 text-xs">{node.needs_facts.map(item=><li key={item}>{item}</li>)}</ul></div>}
-    {(node.examples||[]).length>0&&<div><p className="font-medium">Example wording from transcripts</p><p className="text-xs text-muted-foreground">Examples show tone only. They are never sent to visitors.</p><ul className="list-disc pl-5">{node.examples.map((example,i)=><li key={i}>{example.text}</li>)}</ul></div>}
+    {importedResponse(node)?<div><p className="font-medium">Preferred response (from your uploaded instant replies)</p><p className="text-xs text-muted-foreground">Once published, the assistant gives this response while your approved knowledge supports it. Add a response above to replace it.</p><p className="mt-1 rounded border p-2">{importedResponse(node)}</p></div>
+    :(node.examples||[]).length>0&&<div><p className="font-medium">Example wording from transcripts</p><p className="text-xs text-muted-foreground">Examples show tone only. They are never sent to visitors.</p><ul className="list-disc pl-5">{node.examples.map((example,i)=><li key={i}>{example.text}</li>)}</ul></div>}
    </fieldset>:<p className="text-sm text-muted-foreground">Choose a step on the flowchart to edit its details.</p>}
   </div>}
   {/* Build 6.1: uploading and creating example conversations happen in one place, Upload example conversations on the

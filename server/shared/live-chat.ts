@@ -528,7 +528,7 @@ export async function liveChatTurn(ctx:any){
  if(pacedRemoved)(turnTrace as any).paced_question_removed=true;
  // Build 6.1: where this reply came from, stored for the business's Conversations view only (never sent to the visitor).
  const sourceOfReply=injection?(injection==='booking_without_form'?replySource('booking','Booking options'):replySource('guard')):plan.repeat?replySource('question',plan.repeat.wording)
-  :answerStatus!=='answered'?replySource('general'):liveReplySource({instantQuestion:answerSource==='instant'?saidApproved?.question:'',knowledge:answerSource==='knowledge'?[...live.sources]:[],cards:cardTurn.cards,booking:live.bd,web:plan.guidance?.step?webStepRecord(graph,plan.web||live.position):''});
+  :answerStatus!=='answered'?replySource('general'):liveReplySource({instantQuestion:answerSource==='instant'?saidApproved?.question:'',knowledge:answerSource==='knowledge'?[...live.sources]:[],cards:cardTurn.cards,booking:live.bd,web:answerSource==='conversation_web'&&webPreferred?.record?webPreferred.record:plan.guidance?.step?webStepRecord(graph,plan.web||live.position):''});
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,reply_source:sourceOfReply,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
  // Build six: the next-step message, exactly as the business wrote it, as its own bubble after the answer.
  const sentStep=nextStepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel:channel==='voice'?'voice':'text'}).catch(()=>null):null;
