@@ -393,12 +393,13 @@ test('Live voice holding line: a lookup does not stop it; Live\'s words do; a st
  await c.brain.handle({type:'response.function_call_arguments.delta',response_id:'L1',delta:'{'});await wait(50);
  await c.brain.handle({type:'response.created',response:{id:'h1',metadata:c.holds()[0].response.metadata}});
  await c.brain.handle({type:'output_audio_buffer.started',response_id:'L2'});assert.ok(c.cancelOf('h1')>=0);
- // A lookup seen starting says the holding line at once, without waiting for the timer; saving a detail does not.
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): a lookup starting used to say the holding line at
+ // once; holding lines now start only at the 2 s mark, so a lookup no longer brings the line forward.
  c=make(5000);await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
  await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'record_details'}});
  assert.equal(c.holds().length,0,'record_details is said with Live\'s own words');
  await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'search_knowledge'}});
- assert.equal(c.holds().length,1,'A lookup starts the holding line at once');
+ assert.equal(c.holds().length,0,'A lookup does not bring the holding line forward of the 2 s mark');
  await c.brain.handle({type:'input_audio_buffer.speech_started'});
  // Stale: the visitor speaks and stops again before the first holding response is created.
  c=make();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
