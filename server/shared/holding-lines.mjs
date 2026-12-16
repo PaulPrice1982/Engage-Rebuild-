@@ -98,7 +98,7 @@ export function nextHoldingLine(used = [], { lines = ALL_HOLDING_LINES, random =
 // HOLD_ROTATE_MS: the next line in typed chat (start to start). HOLD_GAP_MS: the pause after a spoken line ends before
 // the next one, while the answer is still not ready.
 export const HOLD_START_MS = 2000;
-export const TEXT_HOLD_AFTER_MS = 1900;
+export const TEXT_HOLD_AFTER_MS = 1800;
 export const VOICE_HOLD_LEAD_MS = 500;
 export const HOLD_ROTATE_MS = 3000;
 export const HOLD_GAP_MS = 1200;
