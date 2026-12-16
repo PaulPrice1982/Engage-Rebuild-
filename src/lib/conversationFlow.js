@@ -253,12 +253,19 @@ export function decisionFor(graph,nodeId){
  return {question,branches,hasOtherwise:branches.some(branch=>branch.otherwise)};
 }
 
+// 2026.12.16v0.7.1: a step made from an uploaded instant-reply row (id reply-...) with no response of its own uses the
+// row's suggested response as its preferred response once published, while approved knowledge supports it
+// (server/shared/web-answer.ts preferredResponse). This is that wording, or '' for every other step.
+export function importedResponse(node){
+ if((node?.variants||[]).length||!String(node?.id||'').startsWith('reply-'))return '';
+ return (node?.examples||[]).map(example=>String(example?.text||'').trim()).find(Boolean)||'';
+}
+
 // What a step's rectangle says: the step's name, what the assistant says or asks, and the details it collects.
 export function stepSummary(node){
  const asks=(node?.follow_up_concepts||[]).map(conceptLabel);
  // 2026.12.16v0.7: a step made from an uploaded instant-reply row (id reply-...) says its suggested response, as it runs.
- const said=(node?.variants||[]).map(variant=>String(variant?.text||'').trim()).find(Boolean)
-  ||(!(node?.variants||[]).length&&String(node?.id||'').startsWith('reply-')?(node?.examples||[]).map(example=>String(example?.text||'').trim()).find(Boolean):'');
+ const said=(node?.variants||[]).map(variant=>String(variant?.text||'').trim()).find(Boolean)||importedResponse(node);
  const assistant=said?'Says “'+said+'”':asks.length?'Asks for '+asks.map(lowerFirst).join(', then '):'Answers from your approved knowledge';
  return {title:String(node?.purpose||'').trim()||'Untitled step',assistant:'Assistant: '+assistant,collects:asks.length?'Collects: '+asks.join(', '):'',needs:Array.isArray(node?.needs_facts)&&node.needs_facts.length>0,outcome:node?.outcome||''};
 }

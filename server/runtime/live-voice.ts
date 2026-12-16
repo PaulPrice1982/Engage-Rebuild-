@@ -451,7 +451,7 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
     const stack=at.route&&at.node&&at.route!==to.route?suspendRoute(at.stack,{route:at.route,node:at.node}):at.stack.filter((item:any)=>item?.route!==to.route);
     return setWebPosition(s,{version:to.version,route:to.route,node:to.node,stack});});live.position=webPosition({conversation_state:live.state});}
    const reply=await store('Message').create({conversation_id:conversation.id,workspace_id:current.id,owner_email:current.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',
-    reply_source:instant.web?replySource('web',webStepRecord(live.graph,{route:instant.web.route,node:instant.web.node})||instant.question):replySource('instant',instant.question),
+    reply_source:instant.web?replySource('web',instant.web.record||instant.question):replySource('instant',instant.question),
     turn_trace:instant.web?{version:2,engine:'conversation_web',channel:'voice',delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:instant.web.kind,...(instant.web.variant?{variant:instant.web.variant}:{})},
      conversationWeb:{route:instant.web.route,node:instant.web.node},timings:{...(timings||{}),answer_source:'conversation_web'}}
     :{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});

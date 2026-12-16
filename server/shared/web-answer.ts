@@ -21,6 +21,7 @@ import {normaliseQuestion} from './answer-cache.ts';
 import {matchWords,factWords,similarQuestion,paraphraseQuestion,businessContext} from './instant-match.ts';
 import {validateVariant,allHold} from './conversation-web.ts';
 import {tenantCapability} from './capabilities.ts';
+import {webStepRecord} from './message-source.mjs';
 import {supportedNow,closingQuestion,answersAssistantQuestion,answerFirstEnabled} from './answer-first.ts';
 
 export const WEB_CAPABILITY='conversation_web_v1';
@@ -112,7 +113,10 @@ export async function webAnswer({web,workspace,message,approvedText,turn=0,booki
  if(!preferred)return {skipped:'no_valid_response',entry:{route:found.route,node:found.node.id,version:web.version}};
  const label=text((web.graph.routes||[]).find((r:any)=>r?.id===found.route)?.label)||found.route;
  return {answer:preferred.text,question:found.phrase,how:found.how,variant:preferred.variant,kind:preferred.kind,label,
-  entry:{route:found.route,node:String(found.node.id),version:web.version},graph:web.graph,questions:web.questions||[]};
+  entry:{route:found.route,node:String(found.node.id),version:web.version},graph:web.graph,
+  // 2026.12.16v0.7.1: the Conversations view names the step from the web that matched (the latest published one),
+  // not the conversation's pinned version, where a newly published route does not exist yet.
+  record:webStepRecord(web.graph,{route:found.route,node:String(found.node.id)}),questions:web.questions||[]};
 }
 
 // The checked preferred responses of a published web, for a live voice call (worked out at call start and again when
@@ -143,7 +147,8 @@ export function voiceWebReply({web,checked,workspace,message,formOpen=false,last
  if(asked&&answersAssistantQuestion(asked,message))return {skipped:'answering'};
  const answer=preferred.text;
  const follow=asked&&!answerOnly&&!/\?\s*["'”’)]?\s*$/.test(answer)?asked:'';
- return {answer,said:follow?answer+' '+follow:answer,question:found.phrase,how:found.how,web:{route:found.route,node:String(found.node.id),version:web.version,variant:preferred.variant,kind:preferred.kind}};
+ return {answer,said:follow?answer+' '+follow:answer,question:found.phrase,how:found.how,web:{route:found.route,node:String(found.node.id),version:web.version,variant:preferred.variant,kind:preferred.kind,
+  record:webStepRecord(web.graph,{route:found.route,node:String(found.node.id)})}};
 }
 
 // For Live (typed and voice): the preferred response of the step the server plan chose, when it has one that passes

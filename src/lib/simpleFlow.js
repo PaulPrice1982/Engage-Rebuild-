@@ -15,7 +15,7 @@
 // is kept exactly as it was. Flows with branches, conditions or shared steps (built in the flowchart or imported from
 // uploaded conversations) are still read: their trigger and preferred response can be edited here and their later
 // steps stay as they are, edited under More options. Pure functions, so they are tested without a browser.
-import {addRoute,wrapText} from './conversationFlow.js';
+import {addRoute,wrapText,importedResponse} from './conversationFlow.js';
 
 export const SIMPLE_LIMITS={triggers:20,trigger:200,text:800,steps:8,name:80};
 // The next step a response can lead to. Values are the node outcomes the runtime already reads.
@@ -65,8 +65,10 @@ export function readFlow(graph,entry){
  const step=id=>{const node=nodes.get(id);return {nodeId:id,text:firstText(node),action:node?.outcome||'',evidence:firstEvidence(node),purpose:String(node?.purpose||''),
   asks:(node?.follow_up_concepts||[]).length>0};};
  return {routeId:route.id,entry,name:String(route.label||''),triggers:Array.isArray(first.phrases)?[...first.phrases]:[],
-  response:{text:firstText(first),evidence:firstEvidence(first)},action:first.outcome||'',
-  examples:(first.examples||[]).map(example=>String(example?.text||'')).filter(Boolean).slice(0,3),
+  // 2026.12.16v0.7.1: an uploaded instant-reply row's suggested response is shown as the preferred response, because
+  // that is what the assistant says once published (imported marks it, so the editor can say where it came from).
+  response:{text:firstText(first)||importedResponse(first),evidence:firstEvidence(first),...(!firstText(first)&&importedResponse(first)?{imported:true}:{})},action:first.outcome||'',
+  examples:importedResponse(first)?[]:(first.examples||[]).map(example=>String(example?.text||'')).filter(Boolean).slice(0,3),
   steps:chain?chain.map(step):[],branched:!chain,laterSteps:chain?0:reachable(graph,entry).length-1};
 }
 function reachable(graph,entry){
@@ -83,6 +85,8 @@ function withWording(node,text,evidence){
  const first=variants[0]||{id:'v1'};
  // Unchanged wording and evidence leave the node exactly as it was (an old flow saved through here is not rewritten).
  if(wording===firstText(node)&&(evidence===undefined||JSON.stringify(evidence)===JSON.stringify(firstEvidence(node))))return node;
+ // An imported row's suggested response shown unchanged stays as it was imported (it is not rewritten into a response).
+ if(!variants.length&&wording&&wording===importedResponse(node)&&(evidence===undefined||!evidence.length))return node;
  if(!wording.trim())return {...node,variants:variants.slice(1)};
  const ids=new Set(variants.slice(1).map(v=>v?.id));
  // v0.14.1: new wording with no evidence given drops the old evidence: a quote backed the old wording, not the new one.
