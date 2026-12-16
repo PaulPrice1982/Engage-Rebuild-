@@ -55,17 +55,16 @@ export function replySource(area, record = '', at = new Date()) {
 }
 
 // The Conversation Web step a reply was on: the route's name and the step's own name (its purpose when it has none).
-// Internal IDs are never shown: a step with no name or purpose is "step N" of its route (its place in the flow), and
-// anything that cannot be found is an unnamed route or step.
+// Internal IDs are never shown: a step with no name or purpose, or one that cannot be found, is "Unnamed step", and a
+// route with no name is "Unnamed route".
 export function webStepRecord(graph, position) {
   if (!graph || !position?.route) return '';
   const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const route = (graph.routes || []).find((item) => item?.id === position.route);
   const routeName = String(route?.label || '').trim() || 'Unnamed route';
-  const index = position.node ? nodes.findIndex((item) => item?.id === position.node) : -1;
-  const node = index >= 0 ? nodes[index] : null;
+  const node = position.node ? nodes.find((item) => item?.id === position.node) : null;
   const named = node ? String(node.label || node.title || node.purpose || '').trim() : '';
-  const step = named || (node ? 'step ' + (index + 1) : 'Unnamed step');
+  const step = named || 'Unnamed step';
   return clip(routeName + ': ' + step);
 }
 
