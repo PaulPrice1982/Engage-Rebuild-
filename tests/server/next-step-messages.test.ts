@@ -497,6 +497,9 @@ test('6.1.1 an offer is recognised by offer wording only; visit, come in, pop in
   assert.equal(withoutPacedQuestion('We have lots of lace styles. '+question,never).removed,false,question);
  for(const offer of ['Would you like to book an appointment?','Shall I arrange a time for you to try them?','Would a consultation help?','Would you like a call back from the team?','Shall I arrange that for you?'])
   assert.equal(withoutPacedQuestion('We have lots of lace styles. '+offer,never).removed,true,offer);
+ // v0.9.2 (audit): an invitation to visit is still an offer.
+ for(const offer of ['Would you like to come in and try some dresses on?','Would you like to pop in for a fitting?','Would you like to visit us this Saturday?','Shall I arrange for you to visit the boutique?','Shall I find you a time?','Shall I reserve a slot for you?','Would you like a member of the team to call you?'])
+  assert.equal(withoutPacedQuestion('We have lots of lace styles. '+offer,never).removed,true,offer);
  const early=paceGate({behaviour:{pace:'helpful_first',goal:'qualify_and_book'},conversation:{},turn:1,text:'Hi'});
  assert.equal(followUpHeld({key:'stage',wording:'Have you visited any other shops yet?',repeat:false},early),false);
 });
