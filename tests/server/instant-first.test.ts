@@ -1237,3 +1237,35 @@ test('v0.81 owner answer: wording that did not come from the business saving it 
  assert.ok(validateWebGraph({...owned,nodes:[{...owned.nodes[0],variants:[{...owned.nodes[0].variants[0],source:'model'}]}]}).errors.some((e:string)=>e.includes('unknown source')));
 });
 
+
+test('v0.83 order (text and voice): instant reply, then Conversation Web, then knowledge only when neither matches',()=>withWeb(()=>withLive(async()=>{
+ // The instant reply's own answer is checked against knowledge as always, so it uses a fact knowledge holds.
+ const INSTANT='We are open Monday to Saturday, 9am to 5pm.';
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls,[{question:OWNER_TRIGGER,answer:INSTANT,status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'}]);webLive(calls,seen);
+ await saveAndPublish(ctx,{routes:[...WEB_GRAPH.routes,...OWNER_GRAPH.routes],nodes:[...WEB_GRAPH.nodes,...OWNER_GRAPH.nodes],edges:[]});
+ await ask(ctx,OWNER_TRIGGER);assert.equal(agentTraces(ctx).at(-1).answer_source,'instant','1. an instant reply wins over the Conversation Web');
+ await ask(ctx,WEB_TRIGGER);assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web','2. the Conversation Web wins over knowledge, which also covers alterations');
+ assert.ok(WEB_KNOWLEDGE.includes('alterations'));
+ await ask(ctx,'Do you install garden offices?');assert.equal(agentTraces(ctx).at(-1).answer_source,'knowledge','3. knowledge only when neither matches');
+ const hooks=await voiceHooksFor(ctx,[{question:OWNER_TRIGGER,answer:INSTANT}]);
+ assert.equal(hooks.instant(OWNER_TRIGGER)?.answer,INSTANT,'voice: the instant reply first');
+ assert.equal(hooks.instant(WEB_TRIGGER)?.said,WEB_RESPONSE,'voice: then the Conversation Web');
+ assert.equal(hooks.instant('Do you install garden offices?'),null,'voice: anything else is left to Live and knowledge');
+})));
+
+// 2026.12.16v0.83: the "none matched" signal, for the fallback line another build adds. When no instant reply, no
+// Conversation Web step and no knowledge supplied the answer, the turn trace says answer_source 'model' (a Live turn
+// that was not answered records no answer_source and its reply source is 'general'). This test pins that signal.
+test('v0.83 none matched: a Live answer that used no instant reply, no Conversation Web step and no knowledge is recorded as answer_source model',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,WEB_GRAPH);
+ useLiveTurn(async(args:any)=>{calls.live++;seen.push(String(args.instructions||''));return {reply:'I am not sure about that one, but I can ask the team for you.',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};});
+ const out=await ask(ctx,'Can I bring my dog?');
+ assert.equal(out.status,200);
+ assert.ok(!/preferred response for what the visitor just said/.test(seen.at(-1)!),'no Conversation Web step matched');
+ const trace=agentTraces(ctx).at(-1);
+ assert.equal(trace.answer_source,'model','none matched: not instant, conversation_web or knowledge');
+ assert.equal(calls.search,0);
+})));
