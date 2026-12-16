@@ -2331,11 +2331,14 @@ console.log('9 small talk staff rule checks passed.');
  fcheck(changed.steps.map(s=>s.nodeId).join()==='c','Remove takes that step out');
  uiMount.nodes(tree).find(n=>n.props['aria-label']==='Move step 2 up').props.onClick();
  fcheck(changed.steps.map(s=>s.nodeId).join()==='c,b','steps can be reordered');
- // A figure needs its exact sentence from approved knowledge; the source fields appear only then.
+ // Changed for 2026.12.16v0.84 (Paul: the owner's word is approved; asking for a knowledge source to save is overkill).
+ // The old check asserted the removed requirement (a figure asked for the exact sentence from approved knowledge). Now a
+ // figure only brings a gentle note to check it, with no source or sentence fields, and nothing blocks saving.
  tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
  const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
  const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
- fcheck(/A price or figure is only said if it is in your approved knowledge/.test(uiMount.words(source))&&uiMount.nodes(source).some(n=>n.props['aria-label']==='Exact sentence for the preferred response'),'a figure asks for the approved sentence that contains it');
+ fcheck(/This mentions £25\. The assistant says your wording exactly as written, prices included, so check it is right\./.test(uiMount.words(source))&&source.props.role==='note'&&!uiMount.nodes(source).some(n=>['select','textarea'].includes(n.type)),'a figure brings a gentle note to check it, and asks for no source or exact sentence');
+ fcheck(!sf.flowProblems({...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}},{isNew:true}).length,'a figure with no source never stops saving');
  fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
  // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.
  const branched={...graph,edges:[...graph.edges,{id:'e3',from:'a',to:'c',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]}]};
@@ -2344,9 +2347,9 @@ console.log('9 small talk staff rule checks passed.');
  uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Open the flowchart').props.onClick();fcheck(advanced===1,'Open the flowchart goes to More options');
  // Build with AI: describe, review and edit, save. Nothing is saved before Save to my draft.
  const wizard=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FlowWizard',{...icons,...libs,WIZARD_GOAL_OPTIONS:[{value:'answer',label:'Just get a helpful answer'},{value:'appointment',label:'Book an appointment'}]});
- const drafts=[],saves=[];let refuse=true;
+ const drafts=[],saves=[],publishes=[];let refuse=true;
  const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
- const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async flow=>{saves.push(flow);return true;}};
+ const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async(flow,options)=>{saves.push(flow);publishes.push(options?.publish===true);return true;}};
  let w=wizard.render(wprops);
  const form=()=>uiMount.nodes(w).find(n=>n.type==='form');
  fcheck(/Step 1 of 2/.test(uiMount.words(w))&&['What do visitors ask or say?','What would you like the visitor to do next?','Tone','Anything to avoid?'].every(label=>uiMount.nodes(w).some(n=>n.props['aria-label']===label)),'step 1 asks what visitors say, what they should do next, the tone and anything to avoid');
@@ -2363,7 +2366,11 @@ console.log('9 small talk staff rule checks passed.');
  fcheck(!saves.length&&/Finish the items above/.test(uiMount.words(w)),'a flow without a preferred response is not saved');
  uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor').props.onChange({...drafted,response:{text:'Of course! Bring whoever you like.',evidence:[]}});w=wizard.render(wprops);
  await uiMount.byText(w,'Save to my draft').props.onClick();
- fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.','Save to my draft saves the edited flow, only when pressed');
- fcheck(!/Publish/.test(uiMount.words(w))&&/visitors only see it after you publish/.test(uiMount.words(w)),'the wizard never publishes: visitors only see the flow after Publish');
+ fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.'&&publishes[0]===false,'Save to my draft saves the edited flow, only when pressed, and does not publish');
+ // Changed for 2026.12.16v0.84 (Paul: publish from the same screen). The old check asserted the wizard never offers
+ // Publish; it now offers Save and publish beside Save to my draft, which saves and asks the page to publish.
+ w=wizard.render(wprops);
+ await uiMount.byText(w,'Save and publish').props.onClick();
+ fcheck(saves.length===2&&publishes[1]===true&&/Save and publish puts it live now; Save to my draft keeps it as Not published/.test(uiMount.words(w)),'Save and publish saves the flow and asks for it to be published, from the same screen');
  console.log(flowChecks+' simple flow editor and Build with AI checks passed.');
 }

@@ -190,10 +190,11 @@ export function flowProblems(flow,{isNew=false,saved=null}={}){
  if((flow?.steps||[]).some(step=>touched(step)&&!String(step.text||'').trim()&&!step.asks))problems.push('Each follow-on step needs wording, or remove the empty step.');
  return problems;
 }
-// A response that states a figure needs the exact sentence from approved knowledge that contains it.
+// 2026.12.16v0.84 (Paul: the owner's word is approved): a response that states a figure is said exactly as written, so
+// the editor only asks the business to check it. No source or quote is needed (the server notes any figure that is not
+// in approved knowledge under Worth a check). evidence is kept in the signature for older callers.
 export function figureNote(text,evidence){
- const figures=numbersIn(text);if(!figures.length)return '';
- const quoted=numbersIn((evidence||[]).map(item=>item?.quote||'').join(' ')).map(v=>v.replace(/[£$€%]/g,''));
- const missing=figures.filter(figure=>!quoted.includes(figure.replace(/[£$€%]/g,'')));
- return missing.length?'This mentions '+missing.join(', ')+'. A price or figure is only said if it is in your approved knowledge: choose the source below and paste the exact sentence that contains it.':'';
+ void evidence;
+ const figures=[...new Set(numbersIn(text))];if(!figures.length)return '';
+ return 'This mentions '+figures.join(', ')+'. The assistant says your wording exactly as written, prices included, so check '+(figures.length===1?'it is':'they are')+' right.';
 }

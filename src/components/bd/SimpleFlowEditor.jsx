@@ -16,18 +16,13 @@ export function NextStepSelect({value,onChange,label,disabled}){
    {NEXT_ACTIONS.map(item=><option key={item.value} value={item.value}>{item.label}</option>)}</select></label>;
 }
 
-// A price or figure is only said when it is in approved knowledge: the source and its exact sentence are asked for only
-// when the wording holds a figure (or already has a source).
-export function FigureSource({text,evidence,sources=[],onChange,disabled,label}){
- const note=figureNote(text,evidence),item=(evidence||[])[0]||{source_id:'',quote:''};
- if(!note&&!(evidence||[]).length)return null;
- return <div role="group" aria-label={'Source for '+label} className="space-y-1.5 rounded border border-amber-500 p-2 text-sm">
-  {note&&<p role="note" className="text-xs">{note}</p>}
-  <select aria-label={'Approved knowledge for '+label} className="ep-field" value={item.source_id} disabled={disabled} onChange={e=>onChange([{source_id:e.target.value,quote:item.quote}])}>
-   <option value="">Choose approved knowledge</option>{sources.map(source=><option key={source.id} value={source.id}>{source.title}</option>)}</select>
-  <textarea aria-label={'Exact sentence for '+label} className="ep-field" rows={2} placeholder="Paste the exact sentence from that knowledge" value={item.quote} disabled={disabled}
-   onChange={e=>onChange([{source_id:item.source_id,quote:e.target.value}])}/>
- </div>;
+// 2026.12.16v0.84 (Paul, 16/12/2026: confirming a knowledge source to save a flow is "overkill"; the owner's word is
+// approved): the business's own wording is said as written, prices included, so no source or exact sentence is asked
+// for. A figure only brings a gentle note to check it; nothing here stops saving or publishing.
+export function FigureSource({text,evidence,label}){
+ const note=figureNote(text,evidence);
+ if(!note)return null;
+ return <p role="note" aria-label={'Check the figures in '+label} className="ep-cw-hint">{note}</p>;
 }
 
 export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=false,isNew=false,onAdvanced=null,saved=null}){
@@ -54,7 +49,7 @@ export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=fals
    {!String(flow.response?.text||'').trim()&&!isNew&&<p className="ep-cw-hint">With no preferred response the assistant answers from your approved knowledge.</p>}
    {flow.response?.imported&&String(flow.response?.text||'').trim()&&<p className="ep-cw-hint">From your uploaded instant replies. Once published, the assistant gives this response while your approved knowledge supports it. Change it here to make it your own.</p>}
    {!String(flow.response?.text||'').trim()&&(flow.examples||[]).length>0&&<div className="text-xs text-muted-foreground"><p>Wording from your uploaded conversations, for tone only (never sent to visitors):</p><ul className="list-disc pl-5">{flow.examples.map((example,i)=><li key={i}>{example}</li>)}</ul></div>}
-   <FigureSource label="the preferred response" text={flow.response?.text} evidence={flow.response?.evidence} sources={sources} disabled={disabled} onChange={evidence=>set({response:{...flow.response,evidence}})}/>
+   <FigureSource label="the preferred response" text={flow.response?.text} evidence={flow.response?.evidence}/>
    <NextStepSelect label="Next step after the preferred response" value={flow.action} disabled={disabled} onChange={action=>set({action})}/>
   </section>
   <section aria-label="Follow-on steps" className="space-y-2">
@@ -66,7 +61,7 @@ export default function SimpleFlowEditor({flow,onChange,sources=[],disabled=fals
      <label className="ep-cw-label">Step {index+1}: what the assistant says or asks
       <textarea aria-label={'Follow-on step '+(index+1)} className="ep-field" rows={2} maxLength={SIMPLE_LIMITS.text} value={step.text||''} disabled={disabled}
        placeholder={step.asks?'Asks for the details set in the flowchart':'For example: When is your wedding?'} onChange={e=>setStep(index,{text:e.target.value})}/></label>
-     <FigureSource label={'step '+(index+1)} text={step.text} evidence={step.evidence} sources={sources} disabled={disabled} onChange={evidence=>setStep(index,{evidence})}/>
+     <FigureSource label={'step '+(index+1)} text={step.text} evidence={step.evidence}/>
      <NextStepSelect label={'Next step after step '+(index+1)} value={step.action} disabled={disabled} onChange={action=>setStep(index,{action})}/>
      <div className="ep-cw-actions">
       <Button type="button" size="sm" variant="outline" disabled={disabled||index===0} aria-label={'Move step '+(index+1)+' up'} onClick={()=>move(index,-1)}><ArrowUp className="h-3.5 w-3.5"/></Button>
@@ -102,11 +97,12 @@ export function FlowWizard({onDraft,onSave,onCancel,sources=[],busy=false}){
   catch(err){setError(err?.response?.data?.error||'The flow could not be drafted just now. Nothing was saved. Try again in a minute.');}
   finally{setWorking(false);}
  };
- const save=async()=>{
+ // 2026.12.16v0.84: Save and publish saves the flow and then publishes the draft (the page's ordinary publish action).
+ const save=async({publish=false}={})=>{
   setTried(true);setError('');
   if(flowProblems(flow,{isNew:true}).length)return;
   setWorking(true);
-  try{const ok=await onSave(flow);if(!ok)setError('The flow could not be saved. Nothing was changed. Please try again.');}
+  try{const ok=await onSave(flow,{publish});if(!ok)setError('The flow could not be saved. Nothing was changed. Please try again.');}
   catch(err){setError(err?.response?.data?.error||'The flow could not be saved. Nothing was changed. Please try again.');}
   finally{setWorking(false);}
  };
@@ -129,13 +125,14 @@ export function FlowWizard({onDraft,onSave,onCancel,sources=[],busy=false}){
    {working&&<p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin"/>Drafting your flow. This can take up to a minute.</p>}
    <div className="ep-cw-actions"><Button type="submit" disabled={off}><Sparkles className="mr-1.5 h-4 w-4"/>Draft my flow</Button></div>
   </form>:<div className="space-y-4">
-   <p className="ep-cw-hint">Step 2 of 2: check and edit the draft. Change anything you like. Saving adds it to your draft as Not published; visitors only see it after you publish.</p>
+   <p className="ep-cw-hint">Step 2 of 2: check and edit the draft. Change anything you like. Once you save it, it is your own wording and the assistant says it as written. Save and publish puts it live now; Save to my draft keeps it as Not published.</p>
    {warnings.length>0&&<ul role="note" aria-label="Check before publishing" className="list-disc rounded-md border border-amber-500 p-3 pl-8 text-sm">{warnings.map(item=><li key={item}>{item}</li>)}</ul>}
    <SimpleFlowEditor flow={flow} onChange={setFlow} sources={sources} disabled={off} isNew/>
    {tried&&flowProblems(flow,{isNew:true}).length>0&&<p role="alert" className="ep-error">Finish the items above before saving.</p>}
    {error&&<p role="alert" className="ep-error">{error}</p>}
    <div className="ep-cw-actions">
-    <Button type="button" disabled={off} onClick={save}>{working?'Saving…':'Save to my draft'}</Button>
+    <Button type="button" disabled={off} onClick={()=>save({publish:true})}>{working?'Saving…':'Save and publish'}</Button>
+    <Button type="button" variant="outline" disabled={off} onClick={()=>save()}>{working?'Saving…':'Save to my draft'}</Button>
     <Button type="button" variant="outline" disabled={off} onClick={()=>{setError('');setScreen('describe');}}>Back</Button>
    </div>
   </div>}

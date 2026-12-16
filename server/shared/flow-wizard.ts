@@ -5,8 +5,9 @@
 // Conversation Web save, then publishes through the usual checks.
 // Safety: the model sees the business's approved knowledge as data (never instructions); wording that states a price
 // or figure keeps it only with an exact quote that is really in that approved knowledge (validateVariant, the same
-// check live answers use); otherwise the evidence is dropped and the business is told, so publishing stays blocked
-// until it is fixed. Credentials stay in the model call path (ai.ts) and never appear in the prompt or a log.
+// check live answers use); otherwise the evidence is dropped and the business is told. 2026.12.16v0.84: the business
+// reviews the draft and saving it makes the wording its own (stampOwnerVariants), said as written, so the note is
+// something to check rather than a blocker. Credentials stay in the model call path (ai.ts) and never appear in the prompt or a log.
 import {validateVariant,numbersIn} from './conversation-web.ts';
 import {meaningWords} from './instant-match.ts';
 
@@ -67,7 +68,7 @@ export function wizardPrompt({businessName,sector,input,knowledge}:{businessName
 
 // The model's answer, checked and shaped as a simple flow ({name,triggers,response,action,steps}) for the review
 // screen, with plain-language warnings. Evidence survives only when it is approved and verbatim; a figure without it
-// is reported (and publishing stays blocked by the normal checks until it is fixed).
+// is reported as a note to check (2026.12.16v0.84: not a blocker once the business saves it).
 export function normaliseDraft(raw:any,{knowledge,sources,chunks,goal}:{knowledge:{id:string}[],sources:any[],chunks:any[],goal:string}){
  const warnings:string[]=[];
  const evidenceFor=(item:any,text:string,where:string)=>{
@@ -75,7 +76,9 @@ export function normaliseDraft(raw:any,{knowledge,sources,chunks,goal}:{knowledg
   const evidence=id&&quote?[{source_id:id,quote}]:[];
   const check=validateVariant({text,evidence},{sources,chunks});
   if(check.valid)return evidence;
-  if(numbersIn(text).length)warnings.push(where+' mentions '+numbersIn(text).join(', ')+', which could not be matched to your approved knowledge. Check it, or remove the figure, before publishing.');
+  // 2026.12.16v0.84: once the business saves the flow, its wording is its own and is said as written, so this is a
+  // note to check the figure, not a step it must complete.
+  if(numbersIn(text).length)warnings.push(where+' mentions '+numbersIn(text).join(', ')+', which is not in your approved knowledge. Once you save, the assistant says it exactly as written, so check it is right.');
   return [];
  };
  const text=(value:any)=>noDashes(clip(value,WIZARD_LIMITS.text));
