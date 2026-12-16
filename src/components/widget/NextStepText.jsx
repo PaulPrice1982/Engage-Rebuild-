@@ -17,9 +17,11 @@ export function nextStepParts(text){
  }
  return out;
 }
-export default function NextStepText({text,step,workspaceKey,hostOrigin,session}){
+export default function NextStepText({text,step=null,workspaceKey='',hostOrigin='',session=()=>({})}){
  const record=url=>{try{const current=session?.()||{};void base44.functions.invoke('recordBookingLinkClick',{key:workspaceKey,hostOrigin,conversationId:current.conversationId,sessionToken:current.sessionToken,event:'next_step_link_clicked',nextStepId:step?.id||'',messageId:step?.messageId||'',url}).catch(()=>{});}catch{}};
- return <span data-next-step="">{nextStepParts(text).map((part,index)=>part.link
-  ?<a key={index} href={part.link} target="_blank" rel="noopener noreferrer" onClick={()=>record(part.link)} className="break-all font-medium underline underline-offset-2 hover:opacity-80">{part.link}<span className="sr-only"> (opens in a new tab)</span></a>
+ // 6.1.1 page links with cards off: an assistant reply carrying an approved page address (checked on the server,
+ // cards.ts withApprovedLinks; voice: show_links) is shown here with no step, so its links open but no click is recorded.
+ return <span {...(step?{'data-next-step':''}:{'data-reply-links':''})}>{nextStepParts(text).map((part,index)=>part.link
+  ?<a key={index} href={part.link} target="_blank" rel="noopener noreferrer" onClick={step?()=>record(part.link):undefined} className="break-all font-medium underline underline-offset-2 hover:opacity-80">{part.link}<span className="sr-only"> (opens in a new tab)</span></a>
   :<span key={index}>{part.text}</span>)}</span>;
 }

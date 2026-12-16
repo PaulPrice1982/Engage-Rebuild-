@@ -44,7 +44,7 @@ export function InstantReplyForm({ call, onSaved, onCancel, initial = null }) {
     <section className="ep-card space-y-3" aria-label="Add instant reply">
       <div>
         <h3 className="font-semibold">Add instant reply</h3>
-        <p className="text-sm text-muted-foreground">Write the question and the answer visitors should get. It is live as soon as you save it, in chat and voice. Any price, figure or promise in the answer must already be in your approved knowledge.</p>
+        <p className="text-sm text-muted-foreground">Write the question and the answer visitors should get. It is live as soon as you save it, in chat and voice, and used exactly as you write it, so check any price, figure or promise in it is right.</p>
       </div>
       {/* 2026.12.16v0.15.1: a form filled in from a suggestion (or a link that looks like one) says so before it can go live. */}
       {(initial?.question || initial?.answer) && <p role="note" className="ep-notice text-sm">Filled in from a suggestion. Check the wording before saving.</p>}

@@ -39,7 +39,9 @@ export const COMMERCE_TOOLS=[
  {type:'function',name:'decline_offer',description:'The visitor said no to the suggested extra item. Never suggest it again.',parameters:{type:'object',properties:{}}},
 ];
 
-export const CARDS_RULE='CARDS: show_pages, search_catalogue and search_products put cards on the visitor\'s screen. Recommend only what these return; never invent a product, listing, price, stock level, page or link, and never type a web address. Show at most 3 unless the visitor asks for more. If it is not clear what the visitor wants, ask one short question before searching. In a spoken reply, give a one-sentence summary and say the details are on screen; never read out links or long lists.';
+// 6.1.1: a request for links, pages, products or photos is searched in that turn; a question first only when nothing
+// in it could be searched for (it said "ask one short question before searching" whenever unclear).
+export const CARDS_RULE='CARDS: show_pages, search_catalogue and search_products put cards on the visitor\'s screen. Recommend only what these return; never invent a product, listing, price, stock level, page or link, and never type a web address. Show at most 3 unless the visitor asks for more. When the visitor asks for links, pages, products or photos, call the tool in this turn with what they said; ask a question first only if they named nothing you could search for. In a spoken reply, give a one-sentence summary and say the details are on screen; never read out links or long lists.';
 export const BASKET_RULE='BASKET: add to the basket only when the visitor asks. If the result includes one suggested extra item, mention it once in a few words; if they say no, call decline_offer and do not suggest it again. Checkout and payment happen only on the secure checkout the basket opens, never in this conversation; the PAYMENTS rule about card details still applies.';
 
 // Tools that change the basket or its summary. None of them runs once the turn that asked for it is no longer current.

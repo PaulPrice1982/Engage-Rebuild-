@@ -80,7 +80,7 @@ export function questionConcept(sentence:string,questions:any[]=[]){
 // preferred (2026.12.16v0.7): node => the step's preferred response checked against approved knowledge
 // (web-answer.ts preferredFor), or ''. When the visitor's own words enter a route, Live is given it as the answer to use.
 export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null,pace=null,preferred=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
- text:string,channel?:'text'|'voice',proactive?:any,pace?:{questionAllowed?:boolean,offerAllowed?:boolean,nextStep?:boolean}|null,preferred?:((node:any)=>string)|null}){
+ text:string,channel?:'text'|'voice',proactive?:any,pace?:{questionAllowed?:boolean,offerAllowed?:boolean,nextStep?:boolean,followUp?:boolean}|null,preferred?:((node:any)=>string)|null}){
  const questions=Array.isArray(engagement?.questions)?engagement.questions:[];
  const factOps:any[]=[],turnOps:any[]=[];let working=readState({conversation_state:state});
  const fact=(op:any)=>{working=op(working);factOps.push(op);},turn=(op:any)=>{working=op(working);turnOps.push(op);};
@@ -143,7 +143,7 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  askNext=askNext.filter(concept=>!settled.has(concept));
  // Build six: Helpful first holds qualifying questions until the visitor shows interest (pace.ts), and a turn that sends
  // a next-step message asks nothing else.
- const paced=!!pace&&(pace.questionAllowed===false||pace.nextStep===true);
+ const paced=!!pace&&(pace.questionAllowed===false||pace.nextStep===true||pace.followUp===false);
  if(paced)askNext=[];
  const declined=Object.entries<any>(working.facts||{}).filter(([,f])=>f?.status==='declined').map(([c])=>c);
  const settledList=[...settled];
@@ -158,7 +158,9 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  if(askNext.length)lines.push('- If you ask a question this turn, ask about only this: '+askNext.slice(0,1).map(conceptLabel).join('')+'. One question at most.');
  // Build 6.1: under Helpful first (pace given and no next-step message) the visitor is not left with a bare answer: Live
  // asks one relevant question of its own (live-brain.ts HELPFUL_FIRST_RULE). Book actively and next-step turns unchanged.
- else if(pace&&!pace.nextStep&&!onlyAnswers)lines.push(HELPFUL_FOLLOW_UP_LINE);
+ // 6.1.1: unless the stop rules hold this turn's question (pace.followUp false, pace.ts followUpAllowed).
+ else if(pace&&!pace.nextStep&&!onlyAnswers&&pace.followUp!==false)lines.push(HELPFUL_FOLLOW_UP_LINE);
+ else if(pace&&!pace.nextStep&&pace.followUp===false)lines.push(HELPFUL_NO_QUESTION_LINE);
  else lines.push('- Do not ask a qualifying question this turn. Answer, help and keep the conversation warm.');
  if(settledList.length)lines.push('- Already settled, never ask about these again: '+settledList.map(conceptLabel).join(', ')+'.');
  if(declined.length)lines.push('- The visitor declined to give: '+declined.map(c=>conceptLabel(c).toLowerCase()).join(', ')+'. Do not ask for it again and do not suggest anything that needs it.');
@@ -169,8 +171,14 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   web:route&&node?{route,node}:null,paced,
   instructions:lines.length?'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):\n'+lines.join('\n'):''};
 }
-// Build 6.1: the Helpful first line for a turn with no question from the business's flow due.
-export const HELPFUL_FOLLOW_UP_LINE='- Answer first. Then ask one short follow-up question of your own about their situation, as HELPFUL FIRST describes (not a booking offer, not contact details), unless they are wrapping up.';
+// Build 6.1: the Helpful first line for a turn with no question from the business's flow due. 6.1.1: do what was asked
+// first; a question only when it helps the next step.
+export const HELPFUL_FOLLOW_UP_LINE='- Do what the visitor asked first. You may then ask one short question about their situation, only if it helps their next step (not a booking offer, not contact details).';
+// 6.1.1: the conversation_guidance note under Helpful first when the business has no Conversation Web step.
+export const HELPFUL_NO_STEP='No specific step: do what the visitor asked and answer it in full. Ask one short question only if it helps their next step.';
+export const HELPFUL_NO_STEP_NONE='No specific step: do what the visitor asked and answer it in full. Do not ask a question this turn.';
+// 6.1.1: the Helpful first line for a turn where the assistant may not ask a question of its own (pace.ts followUpAllowed).
+export const HELPFUL_NO_QUESTION_LINE='- Do exactly what the visitor asked in this reply (links, products, prices or booking options) and answer it in full. Do not ask a question this turn.';
 // v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.
 const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|(?:speak|talk) to (?:someone|a person|the team)|(?:i(?:'|’)?d like|i would like|i want|i(?:'|’)d love|can i|could i|may i|let me|help me)\s+(?:to\s+)?(?:book|make a booking|arrange|schedule))\b/i;
 // "Call me Jane" is a name introduction, not a request to be called: it is taken out before looking for a contact request,

@@ -36,7 +36,7 @@ export function AddConversationForm({rows,busy,error,onCreate,onCancel,initial=n
    <input className="ep-field" name="conversation-name" maxLength={80} autoFocus value={label} disabled={busy} aria-invalid={!!problem} onChange={event=>{setLabel(event.target.value);setProblem('');}} placeholder="For example: Wedding dress appointments"/></label>
   <label className="ep-cw-label">What might a visitor say to start it? <span className="ep-cw-optional">(optional)</span>
    <input className="ep-field" name="conversation-phrase" maxLength={300} value={phrase} disabled={busy} onChange={event=>setPhrase(event.target.value)} placeholder="For example: Can I book a bridal appointment?"/></label>
-  {response&&<div className="ep-cw-label"><span>Preferred response (added to the first step; back it with a quote from your approved knowledge before you publish)</span><p className="ep-cw-hint">{response}</p></div>}
+  {response&&<div className="ep-cw-label"><span>Preferred response (added to the first step; once you save it, the assistant says it as written, so check the wording)</span><p className="ep-cw-hint">{response}</p></div>}
   {shown&&<p role="alert" className="ep-error">{shown}</p>}
   <div className="ep-cw-actions">
    <Button type="submit" className={AMBER_BUTTON} disabled={busy}>{busy?'Saving…':'Create conversation'}</Button>

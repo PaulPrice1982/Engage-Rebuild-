@@ -30,7 +30,11 @@ export async function workspaceKnowledgeChunks(service,workspaceId,sources) {
   chunks.push(...await allRows(service.entities.KnowledgeChunk,{workspace_id:workspaceId,source_id:{$in:sourceIds.slice(start,start+500)}}));
  }
  if(sourceIds.length>500)chunks.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
- return approvedChunks(inline.concat(chunks),sources,workspaceId);
+ // 6.1.1 links with cards off: each chunk of a crawled website page carries that page's addresses (its canonical address
+ // when it has one, and the address it was read from), so search_knowledge can offer the approved page when a visitor
+ // asks for a link. Each address is checked against the business's own domains before the model sees it (live-brain.ts runTool).
+ const pages=new Map(sources.filter(source=>source.type==='website').map(source=>[source.id,[source.page_meta?.canonical_url,source.source_url].filter(Boolean).map(String)]).filter(([,urls])=>urls.length));
+ return approvedChunks(inline.concat(chunks),sources,workspaceId).map(chunk=>pages.has(chunk.source_id)&&!chunk.page_urls?{...chunk,page_urls:pages.get(chunk.source_id)}:chunk);
 }
 
 export async function reviewWorkspaceKnowledge(service,workspace) {

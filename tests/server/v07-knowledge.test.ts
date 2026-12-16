@@ -120,14 +120,18 @@ test('CSV import: validation, duplicates merged, same answer kept as another wor
  assert.equal(at(5).status,'merged');assert.match(at(5).message,/another way of asking/);
  assert.ok(at(2).aliases.includes('Can you alter my dress?')&&at(2).aliases.includes('Can you take my dress in?'),'other wordings become aliases');
  assert.equal(at(3).status,'new','£1,450 is in approved knowledge');
- assert.equal(at(6).status,'needs_knowledge');assert.match(at(6).message,/"free of charge"/);
- assert.equal(at(7).status,'needs_knowledge');assert.match(at(7).message,/£999/);
+ // Changed for 6.1.1 (product owner decision 16/12/2026, so the old expectation is wrong): an imported reply is the
+ // business's own wording and counts as approved, as for Conversation Web. A claim or price not in approved knowledge
+ // no longer holds the row back as needs_knowledge; the row is savable and its message says it is used as written.
+ assert.equal(at(6).status,'new');assert.match(at(6).message,/"free of charge".*used as written/);
+ assert.equal(at(7).status,'new');assert.match(at(7).message,/£999.*used as written/);
  assert.equal(at(8).status,'invalid');assert.equal(at(9).status,'invalid');
  assert.equal(at(11).status,'update');assert.match(at(11).message,/Replaces your current reply/);
- assert.equal(counts.to_save,3);
- // Saving applies only new and updated rows, rechecked against current knowledge.
+ assert.equal(counts.to_save,5);
+ // Saving applies only new and updated rows. 6.1.1: they are the business's own wording, so a price withdrawn from
+ // knowledge since the preview no longer holds a row back (changed for the 16/12/2026 decision, as above).
  const applied=applyImport(workspace,preview,{approvedText:KNOWLEDGE.replace('Gowns start at £1,450.',''),actor:'owner@example.invalid',now:'2026-12-07T10:00:00.000Z'});
- assert.equal(applied.saved,2);assert.equal(applied.held.length,1,'a price withdrawn from knowledge since the preview is held back');
+ assert.equal(applied.saved,5);assert.equal(applied.held.length,0,'owner-written rows are saved as written');
  const saved=instantReplies({instant_replies:applied.replies});
  assert.equal(saved.find(r=>r.question==='How long is a fitting?')!.answer,'A fitting takes about an hour.');
  assert.equal(saved.find(r=>r.question==='Do you offer alterations?')!.source,'import');
@@ -166,7 +170,9 @@ test('Add instant reply: checked and live at once; evidence rule, duplicates and
  r=await call({action:'add',question:'Do you do alterations?',answer:'Another answer.'});
  assert.equal(r.status,409,'a second reply to the same question is refused');
  r=await call({action:'add',question:'Is delivery free?',answer:'Delivery is free of charge.'});
- assert.equal(r.status,400);assert.match(r.data.error,/not in your approved knowledge/);
+ // Changed for 6.1.1 (product owner decision 16/12/2026, so the old 400 is wrong): the business's own wording counts as
+ // approved, so a claim not in approved knowledge is saved and the message says it is used as written.
+ assert.equal(r.status,200);assert.match(r.data.message,/not in your approved knowledge\. It is used as written/);
  r=await call({action:'add',question:'Hi',answer:'Yes.'});assert.equal(r.status,400);
  // An edit keeps the other wordings.
  r=await call({action:'edit',question:'Do you do alterations?',answer:'Yes, in our own workroom.'});
@@ -193,12 +199,14 @@ test('Import replies: the request only queues the file; the job builds the previ
  assert.equal(finished.status,'completed');
  r=await call({action:'import_status',jobId:r.data.job.id});
  const result=r.data.job.result;
- assert.equal(result.counts.new,2);assert.equal(result.counts.merged,1);assert.equal(result.counts.needs_knowledge,1);
+ // Changed for 6.1.1 (product owner decision 16/12/2026): "Parking is free of charge." is the business's own wording,
+ // so it is a new savable row rather than needs_knowledge.
+ assert.equal(result.counts.new,3);assert.equal(result.counts.merged,1);assert.equal(result.counts.needs_knowledge,0);
  assert.equal(instantReplies(await service.entities.Workspace.get(ws.id)).length,0,'the preview saves nothing');
  const skip=result.rows.find((row:any)=>row.question==='How much is a gown?').line;
  r=await call({action:'import_save',jobId:r.data.job.id,skipLines:[skip]});
- assert.equal(r.status,200);assert.equal(r.data.saved,1,'a row the business unticked is not saved');
- assert.deepEqual(instantReplies(await service.entities.Workspace.get(ws.id)).map(x=>x.question),['Do you do alterations?']);
+ assert.equal(r.status,200);assert.equal(r.data.saved,2,'a row the business unticked is not saved');
+ assert.deepEqual(instantReplies(await service.entities.Workspace.get(ws.id)).map(x=>x.question),['Is parking free?','Do you do alterations?']);
  assert.equal((await call({action:'import_save',jobId:finished.id})).status,409,'a preview is saved once');
  const other=await knowledgeWorkspace('Another customer');
  assert.equal((await (await instantHandler(other,owner))({action:'import_status',jobId:finished.id})).status,404,'another customer cannot read the import');

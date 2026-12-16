@@ -74,6 +74,70 @@ and Book actively baselines are unchanged (both PASS, 25 cases, 136 model reques
 The bridal preset (server/content/bridal-preset.json) is unchanged in this build. Removing its starter replies' booking
 questions would also change existing workspaces.
 
+### Build 6.1.1 (2026.12.16v0.68): do what was asked first; stop rules; the can't-help fallback
+
+Reported on the TDR pilot after 6.1: the assistant asked too many questions and held back what the visitor asked for
+(links to a product). The product owner also set the fallback for a question nothing answers. All three model-input
+baselines were rewritten (25 cases, 136 model requests each). The differences were checked one by one:
+
+- Every pace (plain, Book actively and Helpful first), every request: the FACTS line now ends "If neither covers it,
+  never answer from your own general knowledge and never guess: follow CAN'T HELP below." in place of "say you will
+  check with the team and offer to arrange that", and the new CAN'T HELP rule follows it: answer from an approved
+  answer, the business's preferred response, the core knowledge, then search_knowledge; when none answers, say exactly
+  "Unfortunately, I can't help you with that question." and call booking_options with reason "cant_help", which puts
+  the callback form on screen with the offer of a call from the team and no other question; not for greetings, thanks,
+  small talk, clarifying or questions about the conversation. booking_options gains the optional `reason` parameter
+  (enum cant_help) in every tool list. A search_knowledge call that finds nothing now tells the model to follow CAN'T
+  HELP (it said to check with the team); no case in the corpus hits it. No reply and no request count changed in the plain and Book actively
+  baselines; nothing else in them differs.
+- Helpful first only:
+  - HELPFUL FIRST now says to do what the visitor asks first (links, pages, photos, products, prices or booking given
+    in that reply, never held back for a question), to ask at most one short question and only when it helps the next
+    step, and never after a specific request, an ignored or declined question, or when wrapping up. The sector topics
+    line is kept.
+  - Item 1 is back to "Ask at most one question at a time, and only when it helps the visitor with what they asked."
+  - Item 5 becomes "give the answer in full, then ask a question only if THIS TURN allows one."
+  - Item 7: the follow-up line becomes "Do what the visitor asked first. You may then ask one short question about
+    their situation, only if it helps their next step (not a booking offer, not contact details)." When the stop rules
+    hold this turn's question (pace.ts followUpAllowed) the line is "Do exactly what the visitor asked in this reply
+    (links, products, prices or booking options) and answer it in full. Do not ask a question this turn."
+  - bridal-reply-to-own-question: the second reply is now "Thank you." (was "Thank you. What style are you thinking
+    of?"), because the reply before it already ended on a question (never two in a row). Same request count.
+
+### Build 6.1.1 (2026.12.16v0.72): page links with cards off
+
+The product owner set that a business without cards still gives the page a visitor asks for, from its approved
+knowledge (TDR has cards off). All three baselines were rewritten again (25 cases, 136 requests each). Checked one by
+one, the only differences are:
+
+- Every request in a case whose workspace has cards off (24 requests in each baseline) gains the PAGE LINKS rule (after the platform rules,
+  before the business's goal and guidance): typed chat gives the relevant page address exactly as it appears in the core knowledge,
+  an approved answer or a lookup, at most three, written out in full, and asks no question after it; voice calls
+  show_links instead and never reads an address aloud.
+- The three voice requests gain the show_links tool (cards off only).
+- No reply, no request count and no tool result changed. Requests with cards on are unchanged.
+
+### Build 6.1.1 (2026.12.16v0.74): release audit, the stop rules catch more
+
+The release audit of v0.68 found the stop rules caught too little. "Have you got" and "do you have|sell|stock", and the
+cost words (cost, expensive, fee, quote), are now specific requests; a question of the visitor's own, or a short "no",
+"nah", "nope", "not yet", "maybe later" or "later", ignores or declines the assistant's question (an open invitation
+such as "How can I help?" is answered by a question, not ignored); and any sentence ending in "?" counts as a question,
+not only the last. Only the Helpful first baseline moved, in one request:
+
+- bridal-new-question, request 2 ("Do you stock plus size wedding dresses?"): THIS TURN now says to do exactly what the
+  visitor asked and not to ask a question this turn (it allowed one short question). The reply is unchanged ("Yes, we
+  stock sizes 6 to 30."). Plain and Book actively baselines are unchanged.
+
+### Build 6.1.1 (2026.12.16v0.76): the general guidance note no longer asks for a question
+
+Release audit: when conversation_guidance has no step to give, the note it returns said "answer helpfully and ask one
+useful question", which pushed a question on turns where pacing allows none. It now says "answer what the visitor asked
+first. Ask at most one short question, and only if it moves things on." Under Helpful first, a Conversation Web whose
+plan gives no step this turn now returns the Helpful first note (as with no Conversation Web). The plain and Book
+actively baselines moved in one place each: bridal-reply-to-own-question, request 5, the conversation_guidance tool
+output carries the new note. No reply changed. The Helpful first baseline is unchanged.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by
@@ -154,7 +218,27 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
 - tests/workspace-navigation.mjs and tests/customer-ui.mjs (v0.41): BookingMoveSwitch is added to the stubbed child
   components, like every other child.
 
-No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.
+- 2026.12.16v0.68 (6.1.1), each because the product owner's decision made the old expectation wrong:
+  - tests/server/next-step-messages.test.ts, "6.1 Helpful first: the instructions require one relevant follow-up
+    question" (was lines 417-437): it asserted the replaced 6.1 wording ("end most replies with one short, relevant
+    question of your own"). Rewritten as "6.1.1 Helpful first: do what was asked first, at most one question and only
+    when it helps"; the sector topics checks are kept.
+  - tests/server/next-step-messages.test.ts, "6.1 Book actively and workspaces with no pace": the two frozen
+    instruction hashes are re-frozen, because the can't-help rule applies on every pace. It now also checks the rule is
+    there and "check with the team" is gone. The two turn plan hashes are unchanged.
+  - tests/server/next-step-console.test.ts: the pace option detail and the help checks matched the 6.1 copy ("answers
+    first, then asks one short, relevant follow-up question", "still asks that follow-up question"), which is
+    reworded. They now match the 6.1.1 copy, and check the 6.1 wording is gone.
+
+- 2026.12.16v0.72 (6.1.1 page links): tests/server/e2e-voice.test.ts test 1 listed the four voice tools; a workspace
+  with cards off now also has show_links, so the list was wrong for 6.1.1 and now has five (title says "its tools").
+
+- 2026.12.16v0.74 (release audit): tests/server/next-step-messages.test.ts used "Do you have lace dresses?" as a
+  message that is not a specific request in four places (6.1 follow-up kept, 6.1.1 specific request, never two in a
+  row, Live typed multi-turn). The audit made "do you have ..." a specific request, so those messages now read "I am
+  looking for a lace dress." The expectations are unchanged.
+
+No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts. The page link tests are in tests/server/chat-cards.test.ts and tests/server/e2e-voice.test.ts.
 
 ## Build 6.1.1: phone voice session (2026.12.16)
 

@@ -864,7 +864,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
 {const instantCalls=[];let live=true;
  const items=[
   {question:'What are your opening hours?',status:'automatic',kept:true,kept_answer:'We are open Tuesday to Saturday.',business_answer:'',confirmed_answer:'',needs_check:[]},
-  {question:'How much does it cost?',status:'edited',kept:false,kept_answer:'',business_answer:'Gowns start at £1,450.',confirmed_answer:'',needs_check:['£1450']},
+  {question:'How much does it cost?',status:'edited',kept:false,kept_answer:'',business_answer:'Gowns start at £1,450.',confirmed_answer:'',needs_check:['£1450'],aliases:['What are your prices?','How much is a gown?'],updated_at:'2026-12-10T09:00:00.000Z'},
   {question:'Where are you based?',status:'removed',kept:false,kept_answer:'',business_answer:'',confirmed_answer:'',needs_check:[]},
  ];
  const instant=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>{instantCalls.push({name,body});
@@ -890,6 +890,30 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  editor.props.onChange({target:{value:'Open Tuesday to Saturday, ten until five.'}});view=instant.render(ip);
  await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();
  check(instantCalls.at(-1).body.action==='edit'&&instantCalls.at(-1).body.answer==='Open Tuesday to Saturday, ten until five.','Save sends the business’s own reply');
+// 6.1.1 (product owner, 16/12/2026): Edit shows every field Add instant reply has, filled in with the reply as it is now,
+// and Save sends all of them with the version the page showed.
+ view=instant.render(ip);
+ nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
+ const editRegion=nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?');
+ const fieldOf=label=>nodes(editRegion).find(n=>n.props['aria-label']===label);
+ check(words(editRegion).includes('Question')&&words(editRegion).includes('Answer')&&words(editRegion).includes('Other ways visitors ask this (optional, one per line)'),'Edit shows the question, the answer and the other ways visitors ask it, as Add does');
+ check(fieldOf('Question for How much does it cost?').type==='Input'&&fieldOf('Question for How much does it cost?').props.value==='How much does it cost?','Edit fills in the current question');
+ check(fieldOf('Your reply to How much does it cost?').props.value==='Gowns start at £1,450.','Edit fills in the current answer');
+ check(fieldOf('Other ways visitors ask How much does it cost?').props.value==='What are your prices?\nHow much is a gown?','Edit fills in the other wordings, one per line');
+ check(words(editRegion).includes('used exactly as you write it'),'Edit says the business\u2019s own answer is used as written (6.1.1 decision)');
+ fieldOf('Question for How much does it cost?').props.onChange({target:{value:'How much is a wedding dress?'}});view=instant.render(ip);
+ nodes(view).find(n=>n.props['aria-label']==='Other ways visitors ask How much does it cost?').props.onChange({target:{value:'What are your prices?\n\n  How much are your gowns?  '}});view=instant.render(ip);
+ await nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();
+ {const sent=instantCalls.at(-1).body;
+  check(sent.action==='edit'&&sent.question==='How much does it cost?'&&sent.newQuestion==='How much is a wedding dress?'&&sent.answer==='Gowns start at £1,450.'&&JSON.stringify(sent.aliases)==='["What are your prices?","How much are your gowns?"]','Save sends the new question, the answer and the other wordings for the same reply');
+  check(sent.expectedUpdatedAt==='2026-12-10T09:00:00.000Z','Save still sends the version the page showed, so a colleague’s edit is never overwritten');}
+ view=instant.render(ip);
+ check(words(view).includes('Your reply is saved under the new question.')&&!nodes(view).some(n=>n.props['aria-label']==='Edit instant reply How much does it cost?'),'a saved change closes Edit and says the reply is under the new question');
+ nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
+ {const region=nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?');const q=nodes(region).find(n=>n.props['aria-label']==='Question for How much does it cost?');
+  q.props.onChange({target:{value:'Hi'}});view=instant.render(ip);
+  check(nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Save').props.disabled===true,'Save waits for a question of at least three characters, as Add does');
+  nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Cancel').props.onClick();}
  view=instant.render(ip);
  await nodes(row('Where are you based?')).find(n=>n.type==='Button'&&words(n).endsWith('Restore')).props.onClick();
  check(instantCalls.at(-1).body.action==='restore','a removed question can be restored');
@@ -2331,11 +2355,16 @@ console.log('9 small talk staff rule checks passed.');
  fcheck(changed.steps.map(s=>s.nodeId).join()==='c','Remove takes that step out');
  uiMount.nodes(tree).find(n=>n.props['aria-label']==='Move step 2 up').props.onClick();
  fcheck(changed.steps.map(s=>s.nodeId).join()==='c,b','steps can be reordered');
- // A figure needs its exact sentence from approved knowledge; the source fields appear only then.
+ // Changed for 2026.12.16v0.84 (Paul: the owner's word is approved; asking for a knowledge source to save is overkill).
+ // The old check asserted the removed requirement (a figure asked for the exact sentence from approved knowledge). Now a
+ // figure only brings a gentle note to check it, with no source or sentence fields, and nothing blocks saving.
  tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
  const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
  const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
- fcheck(/A price or figure is only said if it is in your approved knowledge/.test(uiMount.words(source))&&uiMount.nodes(source).some(n=>n.props['aria-label']==='Exact sentence for the preferred response'),'a figure asks for the approved sentence that contains it');
+ // Changed for 2026.12.16v0.86 (answer-order audit): the note now also says that drafted wording left unchanged is used
+ // only while approved knowledge backs the figure, since such wording is no longer the business's own.
+ fcheck(/This mentions £25\. Wording you write or change is said exactly as written, prices included, so check it is right\. Wording drafted for you and left unchanged is used only while your approved knowledge backs that figure\./.test(uiMount.words(source))&&source.props.role==='note'&&!uiMount.nodes(source).some(n=>['select','textarea'].includes(n.type)),'a figure brings a gentle note to check it, and asks for no source or exact sentence');
+ fcheck(!sf.flowProblems({...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}},{isNew:true}).length,'a figure with no source never stops saving');
  fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
  // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.
  const branched={...graph,edges:[...graph.edges,{id:'e3',from:'a',to:'c',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]}]};
@@ -2344,9 +2373,9 @@ console.log('9 small talk staff rule checks passed.');
  uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Open the flowchart').props.onClick();fcheck(advanced===1,'Open the flowchart goes to More options');
  // Build with AI: describe, review and edit, save. Nothing is saved before Save to my draft.
  const wizard=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FlowWizard',{...icons,...libs,WIZARD_GOAL_OPTIONS:[{value:'answer',label:'Just get a helpful answer'},{value:'appointment',label:'Book an appointment'}]});
- const drafts=[],saves=[];let refuse=true;
+ const drafts=[],saves=[],publishes=[];let refuse=true;
  const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
- const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async flow=>{saves.push(flow);return true;}};
+ const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async(flow,options)=>{saves.push(flow);publishes.push(options?.publish===true);return true;}};
  let w=wizard.render(wprops);
  const form=()=>uiMount.nodes(w).find(n=>n.type==='form');
  fcheck(/Step 1 of 2/.test(uiMount.words(w))&&['What do visitors ask or say?','What would you like the visitor to do next?','Tone','Anything to avoid?'].every(label=>uiMount.nodes(w).some(n=>n.props['aria-label']===label)),'step 1 asks what visitors say, what they should do next, the tone and anything to avoid');
@@ -2363,7 +2392,11 @@ console.log('9 small talk staff rule checks passed.');
  fcheck(!saves.length&&/Finish the items above/.test(uiMount.words(w)),'a flow without a preferred response is not saved');
  uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor').props.onChange({...drafted,response:{text:'Of course! Bring whoever you like.',evidence:[]}});w=wizard.render(wprops);
  await uiMount.byText(w,'Save to my draft').props.onClick();
- fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.','Save to my draft saves the edited flow, only when pressed');
- fcheck(!/Publish/.test(uiMount.words(w))&&/visitors only see it after you publish/.test(uiMount.words(w)),'the wizard never publishes: visitors only see the flow after Publish');
+ fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.'&&publishes[0]===false,'Save to my draft saves the edited flow, only when pressed, and does not publish');
+ // Changed for 2026.12.16v0.84 (Paul: publish from the same screen). The old check asserted the wizard never offers
+ // Publish; it now offers Save and publish beside Save to my draft, which saves and asks the page to publish.
+ w=wizard.render(wprops);
+ await uiMount.byText(w,'Save and publish').props.onClick();
+ fcheck(saves.length===2&&publishes[1]===true&&/Save and publish puts it live now; Save to my draft keeps it as Not published/.test(uiMount.words(w)),'Save and publish saves the flow and asks for it to be published, from the same screen');
  console.log(flowChecks+' simple flow editor and Build with AI checks passed.');
 }
