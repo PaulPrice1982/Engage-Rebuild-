@@ -1519,3 +1519,13 @@ Do not interpret the reporting catalogue as a requirement to build all 27 report
 Where existing functionality meets the specification, retain it without modification.
 
 The objective is to close the gap between the existing Detent Engage reporting capabilities and evidenced competitor reporting parity, with the minimum necessary development.
+
+---
+
+DECISIONS (Paul Price, 16/12/2026)
+
+* Pace: six reports per day, each meeting the section 20 acceptance criteria, with QA and the auditor on every batch. Reporting goes to Dev only; nothing to Live without Paul's approval, and nothing to Live during TDR's first days.
+* Missing features and connections are built as part of the reports that need them, not left as placeholders: human handover reporting, A/B testing, automated follow-up, CRM outcomes, payment confirmation, campaign costs and appointment attendance.
+* CRM connections first: HubSpot and Salesforce (sandbox accounts needed; credentials only through the environment's secure credential form, never in chat or code).
+* Campaign costs: manual entry and CSV import first; ad platform APIs later.
+* Automated follow-up: a new dedicated email service. Which supplier, and its monthly cost, goes to Paul as a question card before any build.
