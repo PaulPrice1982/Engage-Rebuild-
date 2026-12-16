@@ -415,3 +415,102 @@ test('S1: a clip that fails before it started is never counted; Live says the li
  await e.brain.handle({type:'input_audio_buffer.speech_started'});await e.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
  e.set({ready:false});e.brain.localHoldingFailed();assert.equal(e.brain.stats().holding_samples.length,1,'The first turn stays counted');
 });
+
+// Build 6.1 (2026.12.16v0.16): Conversation behaviour per workspace (shared/voice-conversation-settings.ts,
+// functions/manageVoiceConversation). Synthetic workspaces only.
+import {readVoiceConversation,validateVoiceConversation,voiceToolAllowed,SettingsError,VOICE_CONVERSATION_FIELD} from '../../server/shared/voice-conversation-settings.ts';
+import fsSync from 'node:fs';
+import pathMod from 'node:path';
+import {pathToFileURL as toUrl} from 'node:url';
+import {loadSource} from './helpers/load-source.ts';
+import {memoryService} from './helpers/memory-service.ts';
+
+test('conversation behaviour: unset keeps today\'s tuned session exactly; set values reach the next session',()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const before=(device:string)=>liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:device});
+ for(const device of ['speakerphone','desktop','mobile','','wired_headset','bluetooth_headset'])
+  assert.deepEqual(liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:device,conversation:readVoiceConversation({id:'w'})}),before(device),'nothing stored: unchanged for '+device);
+ assert.deepEqual(liveTurnDetection('speakerphone',{}),{type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,create_response:true,interrupt_response:true});
+ assert.deepEqual(liveTurnDetection('wired_headset',{}),{type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true});
+ // A malformed stored value never stops a call: it falls back to the recommended value.
+ assert.deepEqual(readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'push_to_talk',threshold:7,silence_duration_ms:'x',functions_off:['search_knowledge','nope']}}),{});
+ const ws={[VOICE_CONVERSATION_FIELD]:{threshold:0.75,prefix_padding_ms:400,silence_duration_ms:900,idle_timeout_ms:12000,eagerness:'low'}};
+ const loud:any=liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'speakerphone',conversation:readVoiceConversation(ws)}).audio.input.turn_detection;
+ assert.deepEqual(loud,{type:'server_vad',threshold:0.75,prefix_padding_ms:400,silence_duration_ms:900,create_response:true,interrupt_response:true,idle_timeout_ms:12000});
+ assert.deepEqual(liveTurnDetection('wired_headset',readVoiceConversation(ws)),{type:'semantic_vad',eagerness:'low',create_response:true,interrupt_response:true},'headsets keep meaning based detection, with the owner\'s eagerness');
+ assert.equal((liveTurnDetection('wired_headset',readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'server_vad',idle_timeout_ms:8000}})) as any).idle_timeout_ms,8000,'forced server VAD on every device');
+ assert.equal(liveTurnDetection('speakerphone',readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'semantic_vad'}})).type,'semantic_vad');
+ // Functions switched off are not offered; looking up knowledge cannot be switched off.
+ const off=readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{functions_off:['booking_options','detent_actions','shop']}});
+ const tools=liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'',conversation:off,toolDefinitions:[{type:'function',name:'detent_action_x_1'},{type:'function',name:'show_pages'},{type:'function',name:'basket_add'}]}).tools.map((t:any)=>t.name);
+ assert.deepEqual(tools,['search_knowledge','conversation_guidance','record_details','show_pages']);
+ assert.equal(voiceToolAllowed('booking_options',off),false,'the server refuses it too (live-voice.ts voiceTools)');
+ assert.equal(voiceToolAllowed('search_knowledge',off),true);
+});
+
+test('conversation behaviour validation: ranges, unknown keys, MCP refused, only changed values stored',()=>{
+ const v=(raw:any)=>validateVoiceConversation(raw,{silenceDefault:650});
+ assert.deepEqual(v({mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]}),{},'the recommended values store nothing');
+ assert.deepEqual(v({silence_duration_ms:800,idle_timeout_ms:10000}),{silence_duration_ms:800,idle_timeout_ms:10000});
+ for(const [raw,message] of [[{threshold:0.1},/Threshold must be between 0.3 and 0.9/],[{threshold:'abc'},/Threshold/],[{prefix_padding_ms:5000},/Prefix padding/],[{silence_duration_ms:100},/Silence duration must be between 300 and 1500 ms/],
+  [{idle_timeout_ms:2000},/Idle timeout must be between 5 and 30 seconds/],[{mode:'off'},/turn detection type/],[{eagerness:'max'},/eagerness/],[{functions_off:['search_knowledge']},/always on/],
+  [{functions_off:['make_payment']},/Unknown function/],[{voice:'marin'},/Unsupported/],[{mcp_servers:[{url:'https://x.example'}]},/MCP servers are coming soon/]] as any[])
+  assert.throws(()=>v(raw),(e:any)=>e instanceof SettingsError&&message.test(e.message),JSON.stringify(raw));
+});
+
+async function conversationFixture(workspace:any){
+ const f=memoryService({Workspace:[{id:'W1',owner_email:'owner@example.invalid',admin_emails:['admin@example.invalid'],member_emails:['agent@example.invalid'],...workspace}]});
+ const file='server/functions/manageVoiceConversation/entry.ts',deps:any={},audits:any[]=[];let user:any=null;
+ for(const match of fsSync.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
+  const ref=match[2];
+  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
+  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user};
+  else if(ref.endsWith('/shared/staff-audit.ts'))deps[ref]={recordStaffAudit:async(_s:any,input:any)=>{audits.push(input);}};
+  else deps[ref]=await import(toUrl(pathMod.resolve(pathMod.dirname(file),ref)).href);
+ }
+ const handler=(await loadSource(file,deps)).default;
+ const call=async(as:any,body:any)=>{user=as;const r=await handler(new Request('https://engage.example/api/test',{method:'POST',body:JSON.stringify({workspaceId:'W1',...body})}));const text=await r.text();return {status:r.status,data:JSON.parse(text),text};};
+ return {...f,call,audits};
+}
+const OWNER={role:'user',email:'owner@example.invalid'},ADMIN={role:'user',email:'ADMIN@example.invalid'},AGENT={role:'user',email:'agent@example.invalid'},STAFF={role:'admin',email:'staff@detent.invalid'};
+
+test('conversation behaviour API: owner and admins change it, other users read only, reset restores the recommended settings',async()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const f=await conversationFixture({});
+ const first=await f.call(OWNER,{action:'get'});
+ assert.equal(first.status,200);assert.equal(first.data.canEdit,true);assert.equal(first.data.customised,false);
+ assert.deepEqual(first.data.settings,{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},'defaults are today\'s values');
+ assert.ok(first.data.functions.find((x:any)=>x.key==='search_knowledge').locked);
+ const read=await f.call(AGENT,{action:'get'});assert.equal(read.status,200);assert.equal(read.data.canEdit,false,'an agent user sees the settings read-only');
+ const refused=await f.call(AGENT,{action:'save',settings:{silence_duration_ms:900}});assert.equal(refused.status,403);
+ assert.equal((await f.call(AGENT,{action:'reset'})).status,403);
+ assert.equal((await f.call({role:'user',email:'stranger@example.invalid'},{action:'get'})).status,403);
+ assert.equal(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],undefined,'nothing written by a refused call');
+ const bad=await f.call(OWNER,{action:'save',settings:{silence_duration_ms:50}});assert.equal(bad.status,400);assert.match(bad.data.error,/Silence duration/);
+ const saved=await f.call(ADMIN,{action:'save',settings:{...first.data.settings,silence_duration_ms:900,idle_timeout_ms:15000,functions_off:['shop']}});
+ assert.equal(saved.status,200,saved.text);assert.equal(saved.data.customised,true);
+ assert.deepEqual(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],{silence_duration_ms:900,idle_timeout_ms:15000,functions_off:['shop']},'only the changes are stored');
+ const reset=await f.call(OWNER,{action:'reset'});assert.equal(reset.status,200);
+ assert.equal(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],null);assert.equal(reset.data.settings.silence_duration_ms,650);
+ assert.deepEqual(liveTurnDetection('speakerphone',readVoiceConversation(f.tables.Workspace[0])),liveTurnDetection('speakerphone'),'after reset the session is the default one');
+});
+
+test('MCP servers: off until Detent staff allow them (audited), owners cannot add one even by direct API call, nothing secret is ever returned',async()=>{
+ const f=await conversationFixture({});
+ const got=await f.call(OWNER,{action:'get'});
+ assert.equal(got.data.mcp.allowed,false);assert.match(got.data.mcp.message,/^Available on request/);
+ for(const action of ['add_mcp_server','save_mcp_server'])
+  {const r=await f.call(OWNER,{action,server:{label:'CRM',url:'https://mcp.example.com',authorization:'Bearer synthetic-secret-1'}});assert.equal(r.status,403,action);assert.equal(r.data.mcpGate,false);}
+ const viaSave=await f.call(OWNER,{action:'save',settings:{mcp_servers:[{url:'https://169.254.169.254/'}]}});assert.equal(viaSave.status,403,'not through save either');
+ const ownerGate=await f.call(OWNER,{action:'set_mcp_gate',allowed:true});assert.equal(ownerGate.status,403,'only staff switch the gate');
+ assert.equal(f.tables.Workspace[0].mcp_servers_allowed,undefined);assert.equal(f.audits.length,0);
+ const on=await f.call(STAFF,{action:'set_mcp_gate',allowed:true,reason:'Pilot'});
+ assert.equal(on.status,200);assert.equal(on.data.mcp.allowed,true);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,true);
+ assert.deepEqual(f.audits.map(a=>[a.action,a.actor,a.before.allowed,a.after.allowed]),[['voice.mcp_servers_allowed','staff@detent.invalid',false,true]]);
+ // Gate on: still Coming soon. Nothing is stored and no MCP address or secret reaches a voice session.
+ const add=await f.call(OWNER,{action:'add_mcp_server',server:{label:'CRM',url:'https://mcp.example.com',authorization:'Bearer synthetic-secret-1'}});
+ assert.equal(add.status,409);assert.equal(add.data.comingSoon,true);
+ const all=JSON.stringify(f.tables)+add.text+(await f.call(OWNER,{action:'get'})).text;
+ assert.doesNotMatch(all,/synthetic-secret-1|mcp\.example\.com/);
+ assert.ok(!liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'',conversation:readVoiceConversation(f.tables.Workspace[0])}).tools.some((t:any)=>t.type!=='function'),'no MCP tool in a session');
+});

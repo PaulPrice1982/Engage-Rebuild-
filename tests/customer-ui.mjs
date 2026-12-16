@@ -2126,3 +2126,63 @@ console.log('9 small talk staff rule checks passed.');
  }
  console.log(leadChecks+' leads list checks passed.');
 }
+// Build 6.1 (2026.12.16v0.16): Conversation behaviour for live voice (src/components/VoiceConversationSettings.jsx) and
+// the visitor's microphone prompt (WidgetChat.jsx, widget/micPrompt.js).
+{
+ let rtChecks=0;const rCheck=(value,label)=>{assert.ok(value,label);rtChecks++;};
+ const base={settings:{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},customised:false,
+  recommended:{},limits:{threshold:{min:0.3,max:0.9,step:0.05},prefix_padding_ms:{min:100,max:1000,step:50},silence_duration_ms:{min:300,max:1500,step:50},idle_timeout_ms:{min:5000,max:30000,step:1000}},
+  modes:['recommended','server_vad','semantic_vad'],eagerness:['low','medium','high','auto'],moveBookings:true,
+  functions:[{key:'search_knowledge',label:'Look up your approved knowledge',help:'Always on.',locked:true,on:true},{key:'booking_options',label:'Booking and callback options',help:'Shows options.',locked:false,on:true,booking:true}],
+  mcp:{allowed:false,available:false,message:'Available on request. Contact your Detent account manager if you would like to connect your own MCP servers.',servers:[]}};
+ const mountAs=(payload,sent)=>{const view=uiMount.mount('src/components/VoiceConversationSettings.jsx','VoiceConversationSettings',{Button:'Button',Switch:'Switch',
+  base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='get'?payload:{...payload,...(body.action==='reset'?{customised:false}:{customised:true})}};}}}});
+  return view;};
+ // Read-only for an agent user: every field disabled, no Save or Reset.
+ {const sent=[];const view=mountAs({...base,canEdit:false,staff:false},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  rCheck(sent[0]?.name==='manageVoiceConversation'&&sent[0].body.action==='get','the section loads from manageVoiceConversation');
+  rCheck(uiMount.words(t).includes('Only the account owner or an admin can change these settings.'),'other users are told the settings are read-only');
+  rCheck(uiMount.nodes(t).filter(n=>n.type==='input'||n.type==='select').every(n=>n.props.disabled===true),'other users cannot edit any field');
+  rCheck(!uiMount.byText(t,'Save conversation behaviour')&&!uiMount.byText(t,'Reset to recommended'),'other users have no Save or Reset');
+  rCheck(uiMount.words(t).includes('Available on request')&&!uiMount.nodes(t).some(n=>n.props?.['data-mcp-gate']!==undefined),'MCP shows Available on request and no staff switch for customers');}
+ // The owner: plain labels with ranges, the knowledge lookup locked on, save sends the form, Reset to recommended.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:false,customised:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();let t=view.render({workspace:{id:'W1'}});
+  const w=uiMount.words(t);
+  rCheck(['Automatic turn detection','Turn detection type','Threshold','Prefix padding (ms)','Silence duration (ms)','Idle timeout (seconds)','Eagerness','Tools and functions','MCP servers'].every(x=>w.includes(x)),'every setting on the list has a plain label');
+  rCheck(w.includes('Between 300 and 1500 ms.')&&w.includes('Between 5 and 30 seconds.'),'each number shows its allowed range');
+  rCheck(!/—/.test(w),'no em dashes in the section');
+  const sw=uiMount.nodes(t).filter(n=>n.type==='Switch');
+  rCheck(sw.find(n=>n.props['aria-label']==='Look up your approved knowledge')?.props.disabled===true&&sw.find(n=>n.props['aria-label']==='Booking and callback options')?.props.disabled===false,'knowledge lookup is locked on; other functions can be switched');
+  rCheck(w.includes('Let your team move bookings is on'),'the booking function shows the move-booking switch');
+  uiMount.nodes(t).find(n=>n.type==='input'&&n.props.name==='silence_duration_ms').props.onChange({target:{value:'900'}});t=view.render({workspace:{id:'W1'}});
+  sw.find(n=>n.props['aria-label']==='Booking and callback options').props.onCheckedChange(false);t=view.render({workspace:{id:'W1'}});
+  await uiMount.nodes(t).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();
+  const save=sent.find(s=>s.body.action==='save');
+  rCheck(save&&save.body.settings.silence_duration_ms===900&&save.body.settings.idle_timeout_ms===null&&save.body.settings.functions_off.includes('booking_options'),'Save sends the values as numbers, idle timeout off, and the switched-off function');
+  t=view.render({workspace:{id:'W1'}});await uiMount.byText(t,'Reset to recommended').props.onClick();await uiMount.flush();
+  rCheck(sent.some(s=>s.body.action==='reset')&&uiMount.words(view.render({workspace:{id:'W1'}})).includes('Recommended settings restored'),'Reset to recommended restores the tuned settings');}
+ // Detent staff: the MCP servers allowed switch.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  const gate=uiMount.nodes(t).find(n=>n.type==='Switch'&&n.props['aria-label']==='MCP servers allowed');
+  rCheck(gate&&gate.props.checked===false,'staff see MCP servers allowed, off by default');
+  await gate.props.onCheckedChange(true);rCheck(sent.some(s=>s.body.action==='set_mcp_gate'&&s.body.allowed===true),'the staff switch saves through set_mcp_gate');}
+ // The visitor's microphone prompt.
+ {const lib=fs.readFileSync('src/components/widget/micPrompt.js','utf8'),widget=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
+  const phrase="'To get started, enable microphone access.'";
+  rCheck(lib.includes('export const MIC_PROMPT='+phrase)&&widget.includes('const MIC_PROMPT = '+phrase),'the widget and the voice hooks use the same microphone prompt');
+  rCheck(['src/components/widget/useLiveVoiceConversation.js','src/components/widget/useVoiceConversation.js'].every(f=>/NotAllowedError'\?MIC_BLOCKED:/.test(fs.readFileSync(f,'utf8'))),'a blocked microphone gives the prompt with steps in both voice modes');
+  const micWin={location:{origin:'https://engage-dev.example'}};micWin.self=micWin.top=micWin;let starts=0,liveOpts=null;
+  const micChat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:micWin,
+   navigator:{permissions:{query:async({name})=>({state:name==='microphone'?'prompt':'granted'})}},
+   localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem:key=>String(key).startsWith('detent_voice_notice_')?'1':null,setItem(){},removeItem(){}},widgetHostOrigin:()=>micWin.location.origin,cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:opts=>{liveOpts=opts;return {phase:'idle',start(){starts++;}};},base44:{functions:{invoke:async()=>({data:{}})}}});
+  const props={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'mic-key'};
+  let t=micChat.render(props);
+  await uiMount.nodes(t).find(n=>n.type==='button'&&uiMount.words(n)==='Start voice conversation').props.onClick();await uiMount.flush();t=micChat.render(props);
+  rCheck(starts===1,'the microphone is still requested straight away (the permission check is not awaited)');
+  rCheck(uiMount.words(t).includes('To get started, enable microphone access. When your browser asks, choose Allow.'),'not yet granted: the chat shows To get started, enable microphone access.');
+  const blocked=lib.match(/MIC_BLOCKED=MIC_PROMPT\+'([^']+)'/)[1];
+  liveOpts.onError('To get started, enable microphone access.'+blocked);t=micChat.render(props);
+  rCheck(uiMount.words(t).includes('Your browser has blocked the microphone for this site.')&&!uiMount.nodes(t).some(n=>n.props?.role==='alert'&&uiMount.words(n).includes('microphone')),'blocked: the steps appear as a chat message (text mode and full screen), not an error');}
+ console.log(rtChecks+' conversation behaviour and microphone prompt checks passed.');
+}

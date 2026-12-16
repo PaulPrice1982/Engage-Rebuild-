@@ -60,6 +60,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
+import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
@@ -515,7 +516,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
+ // Build 6.1: this workspace's Conversation behaviour, read from the workspace row the call already has (no extra read).
+ const voiceConversation=readVoiceConversation(workspace);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions,conversation:voiceConversation}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
@@ -541,7 +544,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // v0.7 (auditor B5): the form block reaches the call the moment booking_options opens a form, before Live's next words.
   const refreshInstructions=()=>sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});
   approvedChanged=()=>{if(!entry.closed){refreshInstructions();void clips.refresh(instantAnswers());}};
-  const voiceTools=async(name:string,args:any)=>{const result=await live.run(name,args);if(name==='booking_options'&&live.formDirty)refreshInstructions();return result;};
+  // Build 6.1: a function the owner switched off is refused here too, including the server's own booking step.
+  const voiceTools=async(name:string,args:any)=>{if(!voiceToolAllowed(name,voiceConversation))return FUNCTION_OFF_RESULT;const result=await live.run(name,args);if(name==='booking_options'&&live.formDirty)refreshInstructions();return result;};
   // A form opened, changed or sent from typed chat in this conversation is read back and given to the call at once.
   const formFromChat=async()=>{if(entry.closed||live.formDirty)return;const local=live.form;const fresh:any=await entity('Conversation').get(conversation.id).catch(()=>null);
    // A form this call opened or changed while the record was being read is newer than the record: it is kept.

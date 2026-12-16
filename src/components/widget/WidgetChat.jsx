@@ -52,6 +52,13 @@ const createVisitorId = () => randomId();
 // an error or nothing; typing carries on. lib/deviceSupport.js uses the same words.
 const VOICE_NEEDS_HTTPS = 'Voice needs a secure (https) page. You can keep typing here.';
 const insecurePage = () => { try { return window.isSecureContext === false; } catch { return false; } };
+// Build 6.1: the microphone prompt (same words as ./micPrompt.js, checked by tests/customer-ui.mjs). When the browser has
+// not been given the microphone yet, pressing Start voice also shows this line in the chat, so the browser's question
+// makes sense; when the browser refuses, the voice hooks return the same line with the steps to allow it, and it is
+// shown in the chat too (text mode and phone full screen alike). The check never delays the microphone request.
+const MIC_PROMPT = 'To get started, enable microphone access.';
+const MIC_ASK = MIC_PROMPT + ' When your browser asks, choose Allow.';
+const micPermission = async () => { try { const status = await (typeof navigator === 'undefined' ? null : navigator)?.permissions?.query?.({ name: 'microphone' }); return status?.state || ''; } catch { return ''; } };
 
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
@@ -197,7 +204,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     sayLine(SWITCHED_OFF_LINE);
     if (framed) notifyOff();
   };
-  const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
+  const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else if (String(message || '').startsWith(MIC_PROMPT)) voiceBusy(message); else setError(message); };
   // Build five (widget branding): the business's colour and logo as last reported. They start from the configuration
   // the chat opened with and follow a newly saved colour or logo without a page reload (see the refresh below).
   // Build six: plus the banner, banner text, background and text colours (savedColours: only the ones set).
@@ -639,12 +646,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const voiceNoticeSeen=()=>{try{return sessionStorage.getItem(VOICE_NOTICE_KEY)==='1';}catch{return false;}};
   // Build six speed: the press is marked for the start-up timing (liveVoice.js VOICE_START_MARK), and switching a typed
   // conversation to voice runs alongside the microphone and connection setup instead of before it.
-  const startVoice=async()=>{try{performance.clearMarks?.(VOICE_START_MARK);performance.mark?.(VOICE_START_MARK);}catch{}unlockAudio({recording:true});cancelAppointmentClose();setError('');
+  const startVoice=async()=>{try{performance.clearMarks?.(VOICE_START_MARK);performance.mark?.(VOICE_START_MARK);}catch{}unlockAudio({recording:true});cancelAppointmentClose();setError('');askForMic();
     const switching=naturalVoice&&conversationRef.current?base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{}):null;
     if(naturalVoice)liveVoice.start(switching);else voice.start();};
   // The microphone button: on an insecure page nothing can start; the first time in this session the voice privacy
   // notice opens instead (the microphone is not requested); after that it starts voice straight away.
   const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
+  // Build 6.1: not awaited, so the microphone is still requested inside the tap (iPad and iPhone).
+  const askForMic=()=>{void micPermission().then(state=>{if(state==='prompt')voiceNotice({id:'mic-prompt',text:MIC_ASK});});};
   // After Continue and start voice the notice closes: focus goes to the microphone button at once (not to the page
   // body), then to End voice as soon as the call is on. Never scrolls (preventScroll).
   // Build six: with voice ready there are two voice buttons, the labelled one above the conversation's actions and,
