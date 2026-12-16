@@ -120,7 +120,7 @@ own.dispose();own.dispose();check(stopped===2&&closed===1,'A capture with its ow
 // choice), so Test voice plays it without waiting for another request, and a voice chosen again is not fetched twice.
 {
  const ui=await import('./helpers/ui-mount.mjs');const invokes=[];let played=0;
- const invoke=async(name,body)=>{invokes.push([name,body.action,JSON.stringify(body.settings)]);return {data:{audio:'AQID',mimeType:'audio/mpeg',sample:'Hello'}};};
+ const invoke=async(name,body)=>{invokes.push([name,body.action,JSON.stringify(body.settings),body.prefetch]);return {data:{audio:'AQID',mimeType:'audio/mpeg',sample:'Hello'}};};
  class FakeAudio{constructor(src){this.src=src;}play(){played++;return Promise.resolve();}pause(){}}
  const preview=ui.mount('src/components/VoicePreview.jsx','VoicePreview',{base44:{functions:{invoke}},Audio:FakeAudio,Button:'Button',Volume2:'Volume2'});
  let tree=preview.render({workspaceId:'w1',settings:{voice:'echo'}});await ui.flush();
@@ -130,5 +130,14 @@ own.dispose();own.dispose();check(stopped===2&&closed===1,'A capture with its ow
  const again=ui.mount('src/components/VoicePreview.jsx','VoicePreview',{base44:{functions:{invoke}},Audio:FakeAudio,Button:'Button',Volume2:'Volume2'});
  again.render({workspaceId:'w1',settings:{voice:'echo'},disabled:true});await ui.flush();
  check(invokes.length===1,'A disabled preview does not fetch');
+ // v0.12.2 (QA): the fetch on choice is marked as a prefetch, which the server answers only from samples it holds, so
+ // browsing voices (Realtime, ElevenLabs or any voice not yet recorded) makes no provider call and counts no usage.
+ const calls=[];
+ const sparse=async(name,body)=>{calls.push(body.prefetch===true?'prefetch':'press');return {data:body.prefetch?{held:false}:{audio:'AQID',mimeType:'audio/wav',sample:'Hello'}};};
+ const realtime=ui.mount('src/components/VoicePreview.jsx','VoicePreview',{base44:{functions:{invoke:sparse}},Audio:FakeAudio,Button:'Button',Volume2:'Volume2'});
+ const before=played;tree=realtime.render({workspaceId:'w1',settings:{realtime_voice_name:'ash'}});await ui.flush();
+ check(calls.join()==='prefetch'&&invokes[0][3]===true,'Choosing a voice only asks for a sample already held');
+ await ui.byText(tree,'Test voice').props.onClick();await ui.flush();
+ check(calls.join()==='prefetch,press'&&played===before+1,'Only pressing Test voice records a sample that was not held');
 }
 console.log(checks+' voice, audio-boundary and conversation checks passed.');

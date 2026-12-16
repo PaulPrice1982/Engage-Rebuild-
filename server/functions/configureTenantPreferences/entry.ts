@@ -52,11 +52,17 @@ export default async function(req){try{
  }
  if(body.action==='preview'){
   const requested=body.settings||{};
+  // v0.12.2 (QA): with the provider stub on, no sample is ever requested from a provider.
+  if(providerStubEnabled())return Response.json({error:'Voice samples are unavailable in this environment.'},{status:503});
+  // v0.12.2 (QA): a prefetch (the page fetching a sample as a voice is chosen) only returns a sample already recorded or
+  // being recorded; it never asks a provider or counts usage. Only a Test voice press records.
+  const prefetch=body.prefetch===true;
   if(requested.realtime_voice_name!==undefined){
    if(!realtime||!REALTIME_VOICES.includes(requested.realtime_voice_name))return Response.json({error:'Choose an available realtime voice.'},{status:400});
    if(!process.env.OPENAI_API_KEY)return Response.json({error:'Configure the OpenAI connection first.'},{status:503});
    // 2026.12.16 voice speed: a sample already recorded (or being recorded) is replayed without another provider call.
    const key=voiceSampleKey({provider:'openai-realtime',model:BRIDAL_REALTIME_MODEL,voice:requested.realtime_voice_name});
+   if(prefetch&&!voiceSampleHeld(key))return Response.json({held:false});
    if(!voiceSampleHeld(key)&&!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached.'},{status:429});
    try{
     const sample=await voiceSample(key,async()=>{const {realtimeVoiceSample}=await import('../../runtime/realtime-voice-sample.ts');return {audio:await realtimeVoiceSample(requested.realtime_voice_name,VOICE_SAMPLE,process.env.OPENAI_API_KEY),mimeType:'audio/wav'};});
@@ -73,6 +79,8 @@ export default async function(req){try{
     selection={[voiceKey]:requested.voice};
    }
    const preview={...auth.workspace,...selection};
+   // A prefetch of a sample not held stops here, before any provider check (ElevenLabs validation included).
+   if(prefetch&&!(()=>{try{return voiceSampleHeld(sampleKey(preview));}catch{return false;}})())return Response.json({held:false});
    if(preview.voice_provider==='elevenlabs'){
     if(!eleven.configured)return Response.json({error:'Voice is awaiting configuration in the Command Centre.'},{status:503});
     await validateElevenVoice(preview);
@@ -85,6 +93,7 @@ export default async function(req){try{
   // 2026.12.16 voice speed: the sample is recorded once per voice and replayed (voice-sample-cache.ts); only a new
   // recording counts towards the voice usage limit.
   const key=sampleKey(selection);
+  if(prefetch&&!voiceSampleHeld(key))return Response.json({held:false});
   if(!voiceSampleHeld(key)&&!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Try again later.'},{status:429});
   try{return Response.json({...await voiceSample(key,()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY)),sample:VOICE_SAMPLE});}
   catch{return Response.json({error:'The voice sample couldn’t be played. Try again shortly.'},{status:502});}
