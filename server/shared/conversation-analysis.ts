@@ -263,6 +263,11 @@ export function extractAnswer(question:string,index:ReturnType<typeof knowledgeI
 
 // ---------- proposals ----------
 const materiallyNew=(prior:number,now:number)=>now>=prior*1.5&&now>=prior+5;
+// 2026.12.16v0.15.1 gaps: how distinct_count is counted. Version 2 (v0.15) counts every live conversation by id; before
+// it, identical live conversations were counted once (rows without the field). A dismissed suggestion recorded under an
+// older counting has its count rebased on the first run under the new one instead of being renewed, so the change of
+// counting alone never brings dismissed suggestions back. Raise this whenever distinct_count is counted differently.
+export const COUNTING_VERSION=2;
 const rankOf=(c:Cluster)=>c.conversations.length*2+c.unanswered*3+c.abandoned+(c.no_match||0)*3+(c.fallback||0)*2+(c.weak||0);
 
 // ---------- the gap each suggestion fills ----------
@@ -344,7 +349,10 @@ export async function saveProposals(service:any,workspace:any,{quick,flows}:{qui
  const counts={created:0,updated:0,renewed:0,kept_dismissed:0};const idsByCluster=new Map<string,string>();
  const save=async(item:any)=>{
   const {cluster,clusters,...fields}=item;const prior:any=byKey.get(item.type+':'+item.intent_key);
-  if(!prior){const row=await table.create({workspace_id:workspace.id,...fields,revision:1,first_seen_at:run,last_seen_at:run,audit:[{at:run,by:actor,action:'proposed'}]});counts.created++;return row;}
+  if(!prior){const row=await table.create({workspace_id:workspace.id,...fields,counting_version:COUNTING_VERSION,revision:1,first_seen_at:run,last_seen_at:run,audit:[{at:run,by:actor,action:'proposed'}]});counts.created++;return row;}
+  if(prior.status==='dismissed'&&(Number(prior.counting_version)||1)<COUNTING_VERSION){
+   await table.update(prior.id,{distinct_count:item.distinct_count,counting_version:COUNTING_VERSION,last_seen_at:run,sample_count:item.sample_count,revision:(Number(prior.revision)||1)+1,
+    audit:[...(prior.audit||[]).slice(-30),{at:run,by:actor,action:'recounted',from:Number(prior.distinct_count)||0,to:item.distinct_count}]});counts.kept_dismissed++;return prior;}
   if(prior.status==='dismissed'&&!materiallyNew(Number(prior.distinct_count)||0,item.distinct_count)){
    await table.update(prior.id,{last_seen_at:run,sample_count:item.sample_count,revision:(Number(prior.revision)||1)+1});counts.kept_dismissed++;return prior;}
   const renewed=prior.status==='dismissed';
@@ -355,7 +363,7 @@ export async function saveProposals(service:any,workspace:any,{quick,flows}:{qui
     gap_count:item.gap_count||0,asked_count:item.asked_count||0}
    :{...fields,...(supplied?{proposed_answer:prior.proposed_answer,answer_origin:prior.answer_origin,knowledge_refs:prior.knowledge_refs,missing_facts:prior.missing_facts,status:prior.status}:{}),
      ...(renewed?{status:fields.status,renewal_reason:'Seen in '+item.distinct_count+' conversations now, up from '+(prior.distinct_count||0)+' when it was dismissed.'}:{}),last_seen_at:run};
-  const row=await table.update(prior.id,{...patch,revision:(Number(prior.revision)||1)+1,audit:[...(prior.audit||[]).slice(-30),{at:run,by:actor,action:renewed?'renewed':'refreshed'}]});
+  const row=await table.update(prior.id,{...patch,counting_version:COUNTING_VERSION,revision:(Number(prior.revision)||1)+1,audit:[...(prior.audit||[]).slice(-30),{at:run,by:actor,action:renewed?'renewed':'refreshed'}]});
   renewed?counts.renewed++:counts.updated++;return row;
  };
  for(const item of quick){const row=await save(item);idsByCluster.set(item.cluster,row.id);}

@@ -1062,6 +1062,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const replyForm=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
  const rf=replyForm.render({call:async()=>({}),initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.'}});
  check(nodes(rf).find(n=>n.props['aria-label']==='Question').props.value==='Is there parking?'&&nodes(rf).find(n=>n.props['aria-label']==='Answer').props.value.startsWith('Parking is available'),'Add instant reply opens with the question and answer filled in');
+ check(words(rf).includes('Filled in from a suggestion. Check the wording before saving.')&&!words(replyForm.render({call:async()=>({})})).includes('Filled in from a suggestion'),'a reply form filled in from a suggestion says so; a blank one does not');
  // Saving it there sends the suggestion's id, so the server accepts that suggestion and it does not stay open.
  let sentAdd=null;const rf2=replyForm.render({call:async(action,body)=>{sentAdd={action,body};return {};},initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:'g2'}});
  await nodes(rf2).find(n=>n.type==='Button'&&/Save|Add/.test(words(n))).props.onClick();
@@ -1071,6 +1072,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const ap={rows:[],busy:false,error:'',onCancel(){},onCreate:async(...args)=>{createdFlow=args;return true;},initial:{name:'Can I book a fitting?',trigger:'Can I book a fitting on Saturday?',response:'We hold fittings on Saturdays.'}};
  let at=addForm.render(ap);
  check(nodes(at).find(n=>n.props.name==='conversation-name').props.value==='Can I book a fitting?'&&nodes(at).find(n=>n.props.name==='conversation-phrase').props.value==='Can I book a fitting on Saturday?'&&words(at).includes('We hold fittings on Saturdays.'),'Add a conversation opens with the trigger and preferred response filled in');
+ check(words(at).includes('Filled in from a suggestion. Check the wording before saving.')&&!words(addForm.render({...ap,initial:null})).includes('Filled in from a suggestion'),'Add a conversation filled in from a suggestion says so; a blank one does not');
  await nodes(at).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  check(createdFlow&&createdFlow[1]==='Can I book a fitting on Saturday?'&&createdFlow[2]==='We hold fittings on Saturdays.','creating it passes the trigger and the preferred response to the editor');
 }
