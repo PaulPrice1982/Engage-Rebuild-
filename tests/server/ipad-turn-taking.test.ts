@@ -154,3 +154,34 @@ test('voice capture ends the turn in iPad room noise and resumes a context Safar
   if(saved.window===undefined)delete (globalThis as any).window;else (globalThis as any).window=saved.window;
  }
 });
+
+// Build 6.1.1: phone, tablet or desktop. Only a phone gets the phone voice profile; tablets and computers stay as 6.1.
+import {formFactorOf} from '../../src/lib/turnTaking.js';
+test('6.1.1 the browser tells a phone from a tablet and a computer, including iPadOS and "Request desktop website"',()=>{
+ const IPHONE_SAFARI='Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+ const IPHONE_CHROME='Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1';
+ const ANDROID_PHONE='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+ const ANDROID_TABLET='Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+ const WINDOWS='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+ const cases:[string,any,any,string][]=[
+  ['iPhone Safari',{userAgent:IPHONE_SAFARI,maxTouchPoints:5},{width:393,height:852},'phone'],
+  ['iPhone Chrome',{userAgent:IPHONE_CHROME,maxTouchPoints:5},{width:430,height:932},'phone'],
+  ['iPhone, Request desktop website',{userAgent:IPAD_UA,maxTouchPoints:5},{width:390,height:844},'phone'],
+  ['Android phone Chrome',{userAgent:ANDROID_PHONE,maxTouchPoints:5,userAgentData:{mobile:true}},{width:412,height:915},'phone'],
+  ['Android phone, desktop site',{userAgent:'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',maxTouchPoints:5},{width:412,height:915},'phone'],
+  ['iPad Safari (Macintosh user agent)',{userAgent:IPAD_UA,maxTouchPoints:5},{width:820,height:1180},'tablet'],
+  ['iPad mini',{userAgent:IPAD_UA,maxTouchPoints:5},{width:744,height:1133},'tablet'],
+  ['iPad, older user agent',{userAgent:'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)',maxTouchPoints:5},{width:810,height:1080},'tablet'],
+  ['Android tablet Chrome',{userAgent:ANDROID_TABLET,maxTouchPoints:10,userAgentData:{mobile:false}},{width:800,height:1280},'tablet'],
+  ['Android tablet Firefox',{userAgent:'Mozilla/5.0 (Android 14; Tablet; rv:133.0) Gecko/133.0 Firefox/133.0',maxTouchPoints:10},{width:800,height:1280},'tablet'],
+  ['Android tablet Samsung Internet',{userAgent:'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Safari/537.36',maxTouchPoints:10},{width:800,height:1280},'tablet'],
+  ['Android tablet saying Mobile but client hints not mobile',{userAgent:ANDROID_PHONE,maxTouchPoints:10,userAgentData:{mobile:false}},{width:800,height:1280},'tablet'],
+  ['Android phone Firefox',{userAgent:'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0',maxTouchPoints:5},{width:412,height:915},'phone'],
+  ['Android phone Samsung Internet',{userAgent:'Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36',maxTouchPoints:5},{width:384,height:832},'phone'],
+  ['Mac',{userAgent:IPAD_UA,maxTouchPoints:0},{width:1512,height:982},'desktop'],
+  ['Windows touch laptop',{userAgent:WINDOWS,maxTouchPoints:10},{width:1280,height:800},'desktop'],
+  ['Windows',{userAgent:WINDOWS,maxTouchPoints:0},{width:1920,height:1080},'desktop'],
+  ['no screen size',{userAgent:IPHONE_SAFARI,maxTouchPoints:5},undefined,'phone'],
+ ];
+ for(const [name,nav,screen,expected] of cases)assert.equal(formFactorOf(nav,screen),expected,name);
+});

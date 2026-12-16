@@ -155,3 +155,19 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
   components, like every other child.
 
 No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.
+
+## Build 6.1.1: phone voice session (2026.12.16)
+
+Only a phone on its own loudspeaker (`formFactor: 'phone'` from the widget, not on a headset) under the Recommended
+turn detection gets a different Realtime session. Every other voice session is byte for byte the 6.1 one: 35 sessions
+(computer, unknown, tablet or speakerphone, the built-in phone class without a form factor, wired and Bluetooth headsets,
+each with five owner settings) were compared as JSON between 7e4e74b and this change, with no difference.
+
+| Device | turn_detection |
+|---|---|
+| Computer, tablet (6.1, unchanged) | server_vad, threshold 0.6, prefix 300 ms, silence 650 ms, create_response true, interrupt_response true |
+| Headset (6.1, unchanged) | semantic_vad, eagerness high, create_response true, interrupt_response true |
+| Phone on its speaker (new) | server_vad, threshold 0.8, prefix 400 ms, silence 650 ms, create_response false, interrupt_response false |
+
+On a phone Engage confirms real words (and at least 300 ms of speech) before it stops the answer or asks for a reply
+(server/shared/phone-voice.ts), and recorded clips are not used. Noise reduction stays far_field.

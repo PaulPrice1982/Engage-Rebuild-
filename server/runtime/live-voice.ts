@@ -66,7 +66,9 @@ import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveConfirmsSpeech,liveNoiseReduction} from './live-brain-voice.ts';
+// Build 6.1.1: phones on their own loudspeaker confirm real words before the answer is stopped or a reply starts.
+import {isPhoneDevice,createSpeechConfirmGate,confirmedSpeech,PHONE_TURN} from '../shared/phone-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
 import {createLocalClips} from '../shared/local-voice-clips.ts';
@@ -228,7 +230,11 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const openingQuestion=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known}),behaviour);
  // P2-03: semantic turn-taking is part of the native voice pilot. The Bridal demo keeps its existing listening settings.
  const semantic=realtime&&tenantCapability(auth.workspace,'native_voice_v1'),profile=deviceProfile(body.device),deviceClassName=deviceClass(body.device),tuning=voiceTuning(auth.workspace,process.env,deviceClassName);
- const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,realtimeVoiceFor(auth.workspace),semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
+ // Build 6.1.1: the same phone profile on this older path (LIVE_ENGINE=off), outside the native voice pilot: a higher
+ // threshold and longer padding, and the voice service never stops the reply itself. Speech start no longer stops the
+ // reply; a transcript with real words does (transcriptRouter below). Tablets and computers are unchanged.
+ const phoneBridal=realtime&&!semantic&&isPhoneDevice(body.device);
+ const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,realtimeVoiceFor(auth.workspace),semantic?turnDetection(profile,{tuning}):phoneBridal?{type:'server_vad',...PHONE_TURN,silence_duration_ms:650,create_response:false,interrupt_response:false}:null,noiseReductionFor(profile)):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){
   let response;const liveSession:any=liveVoiceConfiguration({voice:regional?.value||liveVoiceFor(auth.workspace),regionalVoice:regional,openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
@@ -355,9 +361,10 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   const gate=semantic?createTurnGate({waitMs:tuning.spelling_wait_ms,deliver:(text:string)=>{void entry.controller.transcript(text);},field:()=>entry.spellingField||'',assistantSpeaking:()=>entry.speakingAtSpeechStart===true||speaking(),expectsReply:()=>entry.expectsReply===true||confirmationPending(entry.issued),onDropped:()=>{entry.turnTaking.dropped++;},onWait:(event:string)=>entry.turnStats.wait(event)}):null;
   entry.applyFormField=(type:string)=>{const next=['email','phone'].includes(type)?type:'';if(!semantic||next===(entry.spellingField||''))return;entry.spellingField=next;sendProvider({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:turnDetection(profile,{spelling:!!next,tuning})}}}});};
   if(realtimeSpeech)transcriptRouter=createRealtimeTranscriptRouter({
-   controller:semantic?{interrupt:()=>{},transcript:(text:string)=>{bargeIn.transcript(text);gate.transcript(text);return Promise.resolve();}}:entry.controller,deferInterrupt:semantic,
+   controller:semantic?{interrupt:()=>{},transcript:(text:string)=>{bargeIn.transcript(text);gate.transcript(text);return Promise.resolve();}}
+    :phoneBridal?{interrupt:()=>{},transcript:(text:string)=>{if(!confirmedSpeech(text,null))return Promise.resolve();realtimeSpeech.interrupt(true);entry.speech?.interrupt();entry.controller.interrupt();return entry.controller.transcript(text);}}:entry.controller,deferInterrupt:semantic||phoneBridal,
    // Whether the assistant was speaking is captured before this speech changes the state to listening.
-   onSpeech:()=>{entry.speakingAtSpeechStart=speaking();entry.turnStats.speechStarted(entry.speakingAtSpeechStart);if(semantic)bargeIn.speechStarted();else{realtimeSpeech.interrupt(false);entry.speech?.interrupt();}entry.audioError='';entry.voiceState='listening';},
+   onSpeech:()=>{entry.speakingAtSpeechStart=speaking();entry.turnStats.speechStarted(entry.speakingAtSpeechStart);if(semantic)bargeIn.speechStarted();else if(!phoneBridal){realtimeSpeech.interrupt(false);entry.speech?.interrupt();}entry.audioError='';entry.voiceState='listening';},
    onFailure:()=>{entry.audioError='I didn’t catch the full question. Please try again or type it here.';entry.voiceState='listening';},
   });
   if(socket){socket.on('message',bytes=>{try{const event=JSON.parse(bytes.toString());
@@ -559,7 +566,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote()+functionsOffInstructions(voiceConversation);
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions,conversation:voiceConversation}),dependencies.fetch||fetch);
+ // Build 6.1.1: a phone on its own loudspeaker (shared/phone-voice.ts). Tablets and computers are built exactly as in 6.1.
+ // phone: no recorded clips (they play outside echo cancellation); confirmsSpeech: the phone turn detection is in use
+ // (not when the owner chose a turn detection mode), so the confirm gate below runs.
+ const phone=isPhoneDevice(body.device);
+ const liveSession=liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions,conversation:voiceConversation,...(phone?{phone:true}:{})});
+ const turnConfig:any=liveSession.audio.input.turn_detection,confirmsSpeech=phone&&liveConfirmsSpeech(turnConfig);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveSession,dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
@@ -568,7 +581,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // holdingClips: the recorded holding lines, sent once; clipsDelivered: the browser has said it holds them.
   // holdingCue: the latest holding cue ({seq, n}: n is the clip to play, -1 to stop). localInstant: instant clip seqs.
   generation:0,holdingClips:[],clipsDelivered:false,holdingCue:null,cueSeq:0,clipSeq:0,localInstant:new Set<number>()};
- void clips.holdingReady.then(list=>{entry.holdingClips=list.map((clip,n)=>({n,audio:clip.audio,mimeType:clip.mimeType}));if(list.length)entry.notify?.();});
+ void clips.holdingReady.then(list=>{if(phone)return;entry.holdingClips=list.map((clip,n)=>({n,audio:clip.audio,mimeType:clip.mimeType}));if(list.length)entry.notify?.();});
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
  sessions.set(id,entry);
  return dbContext.run(undefined,async()=>{
@@ -620,13 +633,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // Build six speed: while the browser holds the recorded holding clips, the rotation runs over those lines (none
   // repeated until all have been used) and the chosen line is cued to play in the browser (localHolding). Otherwise the
   // full spoken rotation is said by Live as before.
-  const localReady=()=>entry.clipsDelivered===true&&!entry.holdingFailed&&clips.lines().length>0&&!entry.closed;
+  const localReady=()=>!phone&&entry.clipsDelivered===true&&!entry.holdingFailed&&clips.lines().length>0&&!entry.closed;
   const holdingLine=()=>{const lines=localReady()?clips.lines():VOICE_HOLDING_LINES;const line=nextHoldingLine(holdingUsed.filter(l=>lines.includes(l)),{lines});holdingUsed.push(line);if(holdingUsed.length>200)holdingUsed.shift();return line;};
   const cue=(n:number)=>{entry.cueSeq=(entry.cueSeq||0)+1;entry.holdingCue={seq:entry.cueSeq,n};entry.notify();};
   const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
    play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);entry.playCueSeq=entry.cueSeq;return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
-  const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
+  const localInstant=(said:string)=>{if(phone)return false;const list=clips.instant(said);if(!list||entry.closed)return false;
    const response=(entry.localResponse=(entry.localResponse||0)+1);entry.localCurrent=new Set<number>();
    list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);entry.localCurrent.add(seq);
     entry.audio.push({...clip,generation:entry.generation,seq,response,segment:index,segments:list.length,kind:'instant'});});
@@ -758,11 +771,20 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    void call.hangup();try{socket.terminate();}catch{}
    entry.notify();entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref?.();
   };
+  // Build 6.1.1: the phone's speech confirm gate. Its decisions (numbers and reasons only, never words) are kept for the
+  // ?voicedebug=1 readout. voiceConfirmedNow: the phone's browser heard sustained voice, not a touch, over the answer.
+  const decisions:any[]=[];entry.voiceDecisions=decisions;
+  const gate=confirmsSpeech?createSpeechConfirmGate({deliver,send:sendProvider,prefixMs:Number(turnConfig.prefix_padding_ms)||0,silenceMs:Number(turnConfig.silence_duration_ms)||0,
+   onDecision:(decision)=>{decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:decision.outcome,reason:decision.reason,speech_ms:decision.speechMs});if(decisions.length>20)decisions.shift();}}):null;
+  entry.voiceConfirmedNow=()=>{if(!gate||entry.closed)return;if(gate.confirmVoice()){decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:'barge_in',reason:'voice_on_phone',speech_ms:null});if(decisions.length>20)decisions.shift();}};
   socket.on('message',(bytes:any)=>{let event:any;try{event=JSON.parse(bytes.toString());}catch{return;}if(event.type==='error'&&event.error?.type!=='invalid_request_error'){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.notify();}
+   if(gate)gate.handle(event);else deliver(event);});
+  // What the voice service says reaches the brain and the next-step messages here; on a phone, through the gate.
+  function deliver(event:any){
    if(event.type==='input_audio_buffer.speech_started')speechRevision++;
    else if(event.type==='response.created'&&event.response?.id){responseRevision.set(String(event.response.id),speechRevision);if(responseRevision.size>16)responseRevision.delete(responseRevision.keys().next().value as string);}
    else if(event.type==='response.done')callRevision=responseRevision.get(String(event.response?.id||''))??speechRevision;
-   void brain.handle(event).catch(()=>{});void nextStep.heard(event).catch(()=>{});});
+   void brain.handle(event).catch(()=>{});void nextStep.heard(event).catch(()=>{});}
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
    // Build six speed (voice start-up): the side connection opens while the visitor's browser completes its own audio
@@ -795,7 +817,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     try{const client=createClientFromRequest(req);
      await voiceHeartbeatTick({access:()=>voiceAccess(client,req,body),valid:(current:any)=>validVoiceSession(client,current.workspace,conversation.id,body.sessionToken),
       switchedOff:()=>endSwitchedOff(entry),close:()=>entry.close(),refresh:refreshApproved});}catch{entry.close();}finally{checking=false;}},VOICE_HEARTBEAT_MS);entry.heartbeat.unref?.();
-   return {id,secret,sdp:call.sdp,maxDurationMs:callLimitMs,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName,voice:realtimeVoiceFor(workspace)};
+   // Build 6.1.1: confirmSpeech tells a phone's browser to run its touch guard and voice check; voiceProfile is only sent
+   // to the ?voicedebug=1 readout (device and listening settings, nothing about the visitor). Otherwise unchanged.
+   return {id,secret,sdp:call.sdp,maxDurationMs:callLimitMs,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName,voice:realtimeVoiceFor(workspace),
+    ...(confirmsSpeech?{confirmSpeech:true}:{}),...(body.voiceDebug===true?{voiceProfile:{profile:phone?'phone':'standard',formFactor:String(body.device?.formFactor||''),deviceClass:deviceClassName,turnDetection:turnConfig,noiseReduction:liveNoiseReduction(deviceClassName),confirmSpeech:confirmsSpeech,localClips:!phone}}:{})};
   }catch(error){entry.close();throw error;}
  });
 }

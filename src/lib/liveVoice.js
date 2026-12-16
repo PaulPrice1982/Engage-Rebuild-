@@ -1,12 +1,13 @@
 // Media stays on WebRTC. Only the trusted Engage backend can supply business
 // results or configure the voice model; the browser can request session closure.
 import {createVoiceClipPlayer} from './voiceClipPlayer.js';
-import {createSemanticBargeIn,describeDevice} from './turnTaking.js';
+import {createSemanticBargeIn,describeDevice,formFactorOf} from './turnTaking.js';
 import {deviceSupport,missingForVoice,unsupportedMessage,OPTIONAL} from './deviceSupport.js';
 import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
 import {callDuration,CLIENT_MARGIN_MS,VOICE_TIME_UP_TEXT} from './voiceLimits.js';
+import {createTouchGuard,createMicLevel,createVoiceCheck,createVoiceDebug,realWords} from './phoneVoice.js';
 // CH05: status requests wait server-side for new audio; this is only the pause after an empty answer.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250,HANDOVER_SETTLE_MS=4000;
@@ -93,7 +94,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,detachVisibility=()=>{},audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
  // Build six speed: the pre-recorded holding lines this call can play (by number, from the server), the holding player,
  // and the last holding cue seen. A clip only plays while nothing else is heard; anything else stops it at once.
- const hooks=voiceHooks(dependencies);let holdingClips=null,holdingPlayer=null,makeHoldingPlayer=null,cueAfter=0,visitorSpeaking=false,nativePlaying=false;
+ // Build 6.1.1: the phone voice profile (phoneVoice.js), on only when the server says this call confirms speech (a phone
+ // on its own loudspeaker). debug: the ?voicedebug=1 readout, off unless the page address asks for it.
+ const debug=realtime?(dependencies.createVoiceDebug||createVoiceDebug)():{enabled:false,log(){},close(){}};
+ let phoneMode=false,touchGuard=null,micLevel=null,voiceCheck=null,floorTimer=null,bargeMuted=false,decisionAfter=0;
+ const hooks=voiceHooks(dependencies);if(debug.enabled){const clipHook=hooks.clip;hooks.clip=(kind,state,reason='')=>{debug.log('clip '+kind+' '+state+(reason?' ('+reason+')':''));clipHook(kind,state,reason);};}
+ let holdingClips=null,holdingPlayer=null,makeHoldingPlayer=null,cueAfter=0,visitorSpeaking=false,nativePlaying=false;
  // holdingFailed: a holding clip could not be played (missing, undecodable or blocked). The server is told at once and
  // has Live say the holding line instead, for this turn if nothing has been heard yet and for the rest of the call.
  // localInstantSeqs: reply clips that are an instant reply played from recordings (the server has Live say the words
@@ -135,6 +141,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;stopClips('replaced');}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;answerBegun=true;stopHolding('reply');if(clip.kind==='instant'){localInstantSeqs.add(clip.seq);if(localInstantSeqs.size>64)localInstantSeqs.delete(localInstantSeqs.values().next().value);}clips?.enqueue(clip);}};
  const close=()=>{
   if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);detachVisibility();
+  clearInterval(floorTimer);touchGuard?.dispose();micLevel?.dispose();debug.log('call ended');
   signal?.removeEventListener('abort',close);
   stream?.getTracks().forEach(track=>track.stop());onset?.dispose();if(holdingPlayer?.playing)hooks.clip('holding','interrupted','closed');if(clips?.playing)hooks.clip('reply','interrupted','closed');holdingPlayer?.close();clips?.close();player?.pause();if(player)player.srcObject=null;hooks.state('idle');
   if(!realtime&&channel?.readyState==='open')channel.send(JSON.stringify({type:'session.close'}));
@@ -179,9 +186,19 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     if(event.type==='session.created'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');void greet();}
     // P2-03: in a semantic session, speech start ducks the reply; only a confirmed interruption stops it.
     // Build six speed: a holding clip always stops at once when the visitor speaks.
-    if(event.type==='input_audio_buffer.speech_started'){visitorSpeaking=true;newWait();stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
-    if(event.type==='input_audio_buffer.speech_stopped'){visitorSpeaking=false;bargeIn?.speechStopped();}
-    if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta){
+    // Build 6.1.1: on a phone, speech starting changes nothing by itself. While the assistant is heard, the phone's own
+    // microphone is checked (not during a touch or scroll); sustained voice stops the answer at once (confirmVoice).
+    // Otherwise the server decides from the transcript: real words get a reply, a tap or noise is dropped.
+    if(event.type==='input_audio_buffer.speech_started'){debug.log('speech started');
+     if(phoneMode){visitorSpeaking=true;if(nativePlaying||clips?.playing||holdingPlayer?.playing){if(voiceCheck)voiceCheck.start();else debug.log('no microphone check: waiting for words');}}
+     else{visitorSpeaking=true;newWait();stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}}
+    if(event.type==='input_audio_buffer.speech_stopped'){debug.log('speech stopped');visitorSpeaking=false;bargeIn?.speechStopped();voiceCheck?.stop();}
+    if(phoneMode&&event.type==='conversation.item.deleted')debug.log('noise ignored: no reply, no interruption');
+    if(debug.enabled&&event.type==='output_audio_buffer.cleared')debug.log('answer audio cleared');
+    if(debug.enabled&&event.type==='response.done'&&event.response?.status==='cancelled')debug.log('reply cancelled');
+    if(phoneMode&&event.type==='conversation.item.input_audio_transcription.completed'&&!realWords(event.transcript)){partialTranscripts.delete(event.item_id);return;}
+    if(phoneMode&&event.type==='conversation.item.input_audio_transcription.completed'){debug.log('words heard');newWait();stopHolding('visitor');onVisitorSpeech?.();}
+    if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta&&!phoneMode){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
      partialTranscripts.set(event.item_id,line);
      onCaption('You',line,false,event.item_id);
@@ -197,7 +214,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     if(event.type==='output_audio_buffer.started'){answerBegun=true;nativePlaying=true;hooks.startup('greeting');
      if(instantPlaying&&clips?.playing){stopHolding('assistant');nativeHeldBack=true;if(player)player.muted=true;}
      else{stopClips('assistant');nativeHeldBack=false;if(player)player.muted=false;}playing=true;onState('speaking');}
-    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){nativePlaying=false;if(nativeHeldBack){nativeHeldBack=false;if(clips?.playing)return;if(player)player.muted=false;}playing=false;onState('listening');}
+    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){nativePlaying=false;if(bargeMuted){bargeMuted=false;if(player&&!nativeHeldBack)player.muted=false;}if(nativeHeldBack){nativeHeldBack=false;if(clips?.playing)return;if(player)player.muted=false;}playing=false;onState('listening');}
     return;
    }
    if(event.type==='session.started'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');greet();}
@@ -217,15 +234,26 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   });
   if(closed)return api;
   const described=await describing;
-  const device={...(described||{}),support:Object.fromEntries(OPTIONAL.map(key=>[key,support[key]===true]))};
+  // Build 6.1.1: phone, tablet or desktop (turnTaking.js formFactorOf); only a phone changes how the call listens.
+  const device={...(described||{}),formFactor:(dependencies.formFactorOf||formFactorOf)(dependencies.navigator||globalThis.navigator||{},dependencies.screen||globalThis.screen),support:Object.fromEntries(OPTIONAL.map(key=>[key,support[key]===true]))};
   // Build six speed: anything the widget must finish first (switching a typed conversation to voice) ran alongside the
   // microphone and connection setup; it is awaited only here, just before the voice session is requested.
   if(before)await Promise.resolve(before).catch(()=>{});
   if(closed)return api;
-  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device})).data;
+  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device,...(debug.enabled?{voiceDebug:true}:{})})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
   if((realtime||regional)&&result.voiceProvider!==voiceProvider){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
+  if(debug.enabled)debug.log('device '+JSON.stringify({form:device.form,formFactor:device.formFactor,class:device.class,output:device.output})+(result.voiceProfile?'\nprofile '+JSON.stringify(result.voiceProfile):''));
+  // Build 6.1.1: the phone profile. The answer stops at once on this phone (muted here, and the server told) when the
+  // microphone check confirms voice over it; the server then cancels the reply and clears its audio.
+  if(realtime&&result.confirmSpeech===true){phoneMode=true;
+   const confirmVoice=()=>{if(closed||!lease)return;debug.log('voice over the answer: stopping it '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
+    void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).catch(()=>{});};
+   touchGuard=(dependencies.createTouchGuard||createTouchGuard)({target:dependencies.touchTarget||globalThis});
+   micLevel=(dependencies.createMicLevel||createMicLevel)(stream,dependencies);
+   voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:confirmVoice,onIgnore:reason=>debug.log('not an interruption ('+reason+') '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}))}):null;
+   if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);debug.log('microphone check '+(micLevel?'on, audio '+micLevel.state:'unavailable: waiting for words'));}
   if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.
@@ -261,10 +289,11 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed||polling)return false;polling=true;await greet();let waited=false;
    try{
     const sent=receipts.splice(0);
-    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(realtime?{holdingLoaded:holdingLoaded(),cueAfter,...(holdingFailed?{holdingFailed:true}:{})}:{}),...(sent.length?{receipts:sent}:{})});
+    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(debug.enabled?{voiceDebug:true}:{}),...(realtime?{holdingLoaded:holdingLoaded(),cueAfter,...(holdingFailed?{holdingFailed:true}:{})}:{}),...(sent.length?{receipts:sent}:{})});
     waited=data?.waited===true;
     if(closed)return;
     receive(data);if(realtime)receiveHolding(data);
+    if(debug.enabled)for(const d of data.voiceDecisions||[]){if(!(d?.seq>decisionAfter))continue;decisionAfter=d.seq;debug.log('server: '+d.outcome+' ('+d.reason+(d.speech_ms!==null&&d.speech_ms!==undefined?', '+d.speech_ms+' ms speech':'')+')');}
     if(data.notice&&data.notice.id!==noticeSeen){noticeSeen=data.notice.id;if(data.notice.kind==='time_up')timeUp=true;onNotice(data.notice);}
     if(data.closed&&(timeUp||data.endReason==='time_limit')){endForTime();return;}
     if(data.error){fail(data.error);return;}

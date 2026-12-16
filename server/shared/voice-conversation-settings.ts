@@ -9,6 +9,7 @@
 // (650 ms, or LIVE_VOICE_SILENCE_MS on Dev); headsets use semantic VAD at eagerness high. Reset clears the stored value.
 //
 // MCP servers: not offered yet (MCP_STATUS below says why). Nothing here stores or returns a secret.
+import {PHONE_TURN} from './phone-voice.ts';
 export const VOICE_CONVERSATION_FIELD='live_voice_conversation';
 export const TURN_MODES=['recommended','server_vad','semantic_vad'] as const;
 export const EAGERNESS=['low','medium','high','auto'] as const;
@@ -107,8 +108,18 @@ export function effectiveVoiceConversation(workspace:any,{silenceDefault}:{silen
 
 // The Realtime turn_detection for this call. loud: the device is a loudspeaker (today's server VAD branch).
 // With nothing stored this returns exactly what liveTurnDetection returned before, key for key.
-export function conversationTurnDetection(loud:boolean,settings:VoiceConversation,{silenceDefault}:{silenceDefault:number}){
+// Build 6.1.1: phone (shared/phone-voice.ts). Under "Recommended (chosen by device)" a phone on its own loudspeaker gets
+// server VAD at threshold 0.8 and 400 ms prefix padding, with create_response and interrupt_response off: Engage confirms
+// real words before the answer is stopped or a reply starts. A threshold, padding, silence or idle timeout the owner
+// has set still applies. A mode the owner chose (server VAD or semantic VAD) applies exactly as on every other device.
+export function conversationTurnDetection(loud:boolean,settings:VoiceConversation,{silenceDefault,phone=false}:{silenceDefault:number,phone?:boolean}){
  const mode=settings.mode||RECOMMENDED.mode;
+ if(phone&&mode==='recommended'){
+  const out:any={type:'server_vad',threshold:settings.threshold??PHONE_TURN.threshold,prefix_padding_ms:settings.prefix_padding_ms??PHONE_TURN.prefix_padding_ms,
+   silence_duration_ms:settings.silence_duration_ms??silenceDefault,create_response:false,interrupt_response:false};
+  if(settings.idle_timeout_ms)out.idle_timeout_ms=settings.idle_timeout_ms;
+  return out;
+ }
  const server=mode==='server_vad'||(mode==='recommended'&&loud);
  if(server){
   const out:any={type:'server_vad',threshold:settings.threshold??RECOMMENDED.threshold,prefix_padding_ms:settings.prefix_padding_ms??RECOMMENDED.prefix_padding_ms,
