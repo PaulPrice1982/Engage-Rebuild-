@@ -319,7 +319,8 @@ const PHASES=[
   const drawer=page.getByRole('dialog',{name:'Suggested flows'});
   check(await drawer.isVisible().catch(()=>false),'Conversation Web: with no conversations yet, Suggested flows is the first thing offered (the panel is open)');
   const quick=await section.locator('section[aria-label="Quick actions"] button strong').allInnerTexts();
-  check(quick[0]==='Suggested flows'&&!quick.some(t=>/knowledge and conversations/i.test(t)),'Conversation Web: Quick actions start with Suggested flows and hold no knowledge setup',quick.join(' | '));
+  // Changed 16/12/2026 (build 6.1, Paul: remove duplicated features): Quick actions no longer repeat the header buttons.
+  check(!quick.includes('Suggested flows')&&!quick.includes('Add a conversation')&&quick.includes('Upload example conversations')&&!quick.some(t=>/knowledge and conversations/i.test(t)),'Conversation Web: Quick actions do not repeat the header buttons and hold no knowledge setup',quick.join(' | '));
   await shot(page,'conversation-web-list');
   if(await drawer.isVisible().catch(()=>false))await drawer.getByRole('button',{name:'Close Suggested flows'}).click();
   await section.getByRole('button',{name:/Upload example conversations/}).click();
@@ -373,9 +374,10 @@ const PHASES=[
   check(!!route&&created.revision===before.revision+2&&step?.phrases?.[0]==='Do you sell veils and hair pieces?','Add a conversation: the server draft holds the new route and its first phrase, saved after the other editor\'s change','revision '+created.revision+', route '+JSON.stringify(route||null));
   check(await section.locator('li.ep-row').filter({hasText:'Veils and accessories'}).filter({hasText:'Not published'}).count()===1,'Add a conversation: the list shows it as Not published');
   // The editor saves too: rename the first step and press Save draft.
-  await editor.getByLabel(/Step name/).fill('Start: veils, headpieces and accessories');
+  // Changed 16/12/2026 (build 6.1): the editor opens on the simple view (trigger, preferred response, follow-on steps).
+  await editor.getByRole('textbox',{name:'Preferred response'}).fill('We have veils, headpieces and accessories to try with your dress.');
   await editor.getByRole('button',{name:'Save draft'}).click();
-  const renamed=await until(async()=>{const now=await web({action:'get'});return now.revision===created.revision+1&&now.graph.nodes.find(n=>n.id===route?.entry)?.purpose==='Start: veils, headpieces and accessories'?now:null;},20000,'the edited step to be saved').then(()=>true,()=>false);
+  const renamed=await until(async()=>{const now=await web({action:'get'});return now.revision===created.revision+1&&now.graph.nodes.find(n=>n.id===route?.entry)?.variants?.[0]?.text==='We have veils, headpieces and accessories to try with your dress.'?now:null;},20000,'the edited step to be saved').then(()=>true,()=>false);
   check(renamed,'the editor saves a change to the new conversation (Save draft)');
   await shot(page,'conversation-web-created-draft');
   await editor.getByRole('button',{name:'Close editor'}).click();
