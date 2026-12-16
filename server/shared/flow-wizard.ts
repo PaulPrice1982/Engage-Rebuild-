@@ -76,9 +76,9 @@ export function normaliseDraft(raw:any,{knowledge,sources,chunks,goal}:{knowledg
   const evidence=id&&quote?[{source_id:id,quote}]:[];
   const check=validateVariant({text,evidence},{sources,chunks});
   if(check.valid)return evidence;
-  // 2026.12.16v0.84: once the business saves the flow, its wording is its own and is said as written, so this is a
-  // note to check the figure, not a step it must complete.
-  if(numbersIn(text).length)warnings.push(where+' mentions '+numbersIn(text).join(', ')+', which is not in your approved knowledge. Once you save, the assistant says it exactly as written, so check it is right.');
+  // 2026.12.16v0.86 (answer-order audit): wording drafted here and saved unchanged is not the business's own
+  // (drafted-text.ts), so an unbacked figure in it stops publishing until the business changes the wording.
+  if(numbersIn(text).length)warnings.push(where+' mentions '+numbersIn(text).join(', ')+', which is not in your approved knowledge. As drafted it cannot be published: check the figure and change the wording (it then becomes your own and is said as you write it), or add the figure to your approved knowledge.');
   return [];
  };
  const text=(value:any)=>noDashes(clip(value,WIZARD_LIMITS.text));
