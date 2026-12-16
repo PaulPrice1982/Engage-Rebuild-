@@ -16,8 +16,27 @@ import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 import {enqueueJob,publicJob} from '../../shared/jobs.ts';
 import {instantReplies} from '../../shared/instant-replies.ts';
 import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal,activeReplyIds} from '../../shared/proposals.ts';
+import {generateEvidence} from '../../shared/ai.ts';
+import {wizardInput,knowledgeFor,wizardPrompt,normaliseDraft,WIZARD_SCHEMA} from '../../shared/flow-wizard.ts';
+import {counterHit} from '../../runtime/coordination.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
+
+// v0.14.1: Build with AI makes a model call, so each business may draft at most DRAFT_LIMIT flows a minute. Counted in
+// the shared RateCounter (one limit across every serving process); if that cannot be reached the limit is still applied
+// in this process's memory, so a database fault never switches it off.
+const DRAFT_LIMIT={name:'rate:draftFlow',limit:10,windowMs:60_000};
+const draftLocal=new Map<string,{start:number,count:number}>();
+async function draftAllowed(workspaceId:string){
+ const now=Date.now(),start=Math.floor(now/DRAFT_LIMIT.windowMs)*DRAFT_LIMIT.windowMs;
+ const local=draftLocal.get(workspaceId);
+ const counted=local&&local.start===start?local:{start,count:0};
+ const inMemory=counted.count<DRAFT_LIMIT.limit;if(inMemory)counted.count++;
+ if(draftLocal.size>10_000)draftLocal.clear();draftLocal.set(workspaceId,counted);
+ const resetIn=Math.max(1,Math.ceil((start+DRAFT_LIMIT.windowMs-now)/1000));
+ try{return {allowed:(await counterHit(DRAFT_LIMIT.name,workspaceId,{windowMs:DRAFT_LIMIT.windowMs,limit:DRAFT_LIMIT.limit,now})).allowed,resetIn};}
+ catch{return {allowed:inMemory,resetIn};}
+}
 
 // Optional action-level roles: {editors:[], reviewers:[], publishers:[]} lists of email addresses.
 function allowed(workspace:any,user:any,role:'editors'|'reviewers'|'publishers'){
@@ -40,6 +59,25 @@ export default async function(req:Request){
   if(auth.error)return fail(auth.error,auth.status);
   const workspace=auth.workspace,email=String(user?.email||''),separation=workspace.conversation_web_separation===true;
   if(!tenantCapability(workspace,'conversation_web_v1'))return fail('The Conversation Web is not enabled for this business.',404);
+  // Build 6.1 Build with AI: one flow drafted from the business's description and approved knowledge, for review. The
+  // model call runs outside the draft lock and nothing is written: the business saves the reviewed flow with 'save'.
+  if(body.action==='draft_flow'){
+   if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
+   const checked=wizardInput(body);if('error' in checked)return fail(String(checked.error),400);
+   const rate=await draftAllowed(String(workspace.id));
+   if(!rate.allowed)return new Response(JSON.stringify({error:'You have drafted '+DRAFT_LIMIT.limit+' flows in the last minute. Wait a minute, then try again. Nothing was saved.',rateLimited:true}),{status:429,headers:{'content-type':'application/json','retry-after':String(rate.resetIn)}});
+   const ev=await evidence(service,workspace.id);
+   const bySource=ev.sources.map((s:any)=>({id:s.id,title:String(s.title||'Approved knowledge'),text:[String(s.content||''),...ev.chunks.filter((c:any)=>c.source_id===s.id).map((c:any)=>String(c.content||''))].join('\n').trim()}));
+   const knowledge=knowledgeFor(bySource,checked.input.situation);
+   let raw:any;
+   try{
+    raw=await generateEvidence(service,workspace,{add_context_from_internet:false,prompt:wizardPrompt({businessName:String(workspace.business_name||''),sector:String(workspace.sector||workspace.business_sector||''),input:checked.input,knowledge}),response_json_schema:WIZARD_SCHEMA,max_output_tokens:1600,timeoutMs:60_000});
+    if(typeof raw==='string')raw=JSON.parse(raw);
+   }catch{return fail('The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.',502);}
+   const drafted=normaliseDraft(raw,{knowledge,sources:ev.sources,chunks:ev.chunks,goal:checked.input.goal});
+   if(!drafted.flow.response.text&&!drafted.flow.triggers.length)return fail('The flow could not be drafted from that description. Nothing was saved. Add a little more detail and try again.',502);
+   return Response.json({...drafted,knowledge:knowledge.length,saved:false});
+  }
   return await atomic('conversation-web-draft:'+workspace.id,async()=>{
    const {record,imports}=await listImports(service,workspace,email);
    const {graph,revision}=draftGraph(record);
@@ -77,8 +115,9 @@ export default async function(req:Request){
     const result=await applyFlowProposals(service,workspace,{record,graph,revision,ids:body.ids,actor:email,known:{...ev,activeReplyIds:activeReplyIds(workspace)},saveDraftGraph});
     return Response.json({results:result.results,drafted:result.drafted,revision:result.revision,validation:result.graph?validateGraph(result.graph,{sourceIds:ev.sourceIds}):null});
    }
-   if(['dismiss_proposal','restore_proposal'].includes(body.action)){
-    const result:any=await changeProposal(service,workspace,{id:body.id,action:body.action==='dismiss_proposal'?'dismiss':'restore',expectedRevision:body.expectedRevision,actor:email});
+   if(['dismiss_proposal','restore_proposal','snooze_proposal','unsnooze_proposal'].includes(body.action)){
+    const action=({dismiss_proposal:'dismiss',restore_proposal:'restore',snooze_proposal:'snooze',unsnooze_proposal:'unsnooze'} as const)[body.action as 'dismiss_proposal'];
+    const result:any=await changeProposal(service,workspace,{id:body.id,action,expectedRevision:body.expectedRevision,actor:email,days:Number(body.days)||undefined});
     return result.error?fail(result.error,result.status):Response.json(result);
    }
    if(body.action==='simulate'){

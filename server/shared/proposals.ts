@@ -72,8 +72,15 @@ export function publicProposal(p:any){
   missing_facts:p.missing_facts||[],supplied_facts:(p.supplied_facts||[]).map((f:any)=>({source_id:f.source_id,at:f.at,by:f.by,approved:!!f.approved})),
   ambiguities:p.ambiguities||[],graph_patch:p.type==='flow'?p.graph_patch||null:undefined,linked_reply_ids:p.linked_reply_ids||[],
   revision:Number(p.revision)||1,rank:Number(p.rank)||0,source:p.source||'analysis',renewal_reason:p.renewal_reason||'',
-  accepted_reply:p.accepted_reply||null,draft_revision:p.draft_revision??null,reviewer:p.reviewer||'',reviewed_at:p.reviewed_at||'',last_seen_at:p.last_seen_at||'',first_seen_at:p.first_seen_at||''};
+  accepted_reply:p.accepted_reply||null,draft_revision:p.draft_revision??null,reviewer:p.reviewer||'',reviewed_at:p.reviewed_at||'',last_seen_at:p.last_seen_at||'',first_seen_at:p.first_seen_at||'',
+  // 2026.12.16 gaps: the gap this fills, how often, an example visitor question and the recommended fix.
+  gap_kind:p.gap_kind||'',gap_count:Number(p.gap_count)||0,asked_count:Number(p.asked_count)||Number(p.distinct_count)||0,no_match_count:Number(p.no_match_count)||0,fallback_count:Number(p.fallback_count)||0,weak_count:Number(p.weak_count)||0,
+  example_question:p.example_question||(p.excerpts||[])[0]||'',recommended_fix:p.recommended_fix||(p.type==='flow'?'flow':p.status==='needs_answer'?'knowledge':'instant_reply'),
+  snoozed_until:snoozed(p)?p.snoozed_until:''};
 }
+// 2026.12.16 gaps: a snoozed suggestion is out of the open list until its date, then comes back by itself.
+export const SNOOZE_DAYS=[7,30];
+const snoozed=(p:any,at=Date.now())=>!!p?.snoozed_until&&Date.parse(p.snoozed_until)>at;
 
 async function allProposals(service:any,workspaceId:string,type?:string){
  return rows(await service.entities.ConversationProposal.filter(type?{workspace_id:workspaceId,type}:{workspace_id:workspaceId},'-created_date',2000));
@@ -107,11 +114,12 @@ const SORTS:Record<string,(a:any,b:any)=>number>={
 export async function listProposals(service:any,workspace:any,{type,q='',status='open',sort='rank',page=1,pageSize=25}:{type:'quick_reply'|'flow',q?:string,status?:string,sort?:string,page?:number,pageSize?:number}){
  const all=await allProposals(service,workspace.id,type);
  if(type==='quick_reply')await revalidateSupplied(service,workspace,all);
- const counts:Record<string,number>={total:all.length,open:0};
+ const counts:Record<string,number>={total:all.length,open:0,snoozed:0};
  for(const s of PROPOSAL_STATUSES)counts[s]=0;
- for(const p of all){counts[p.status]=(counts[p.status]||0)+1;if(p.status==='ready'||p.status==='needs_answer')counts.open++;}
+ for(const p of all){if(snoozed(p)&&['ready','needs_answer'].includes(p.status)){counts.snoozed++;continue;}counts[p.status]=(counts[p.status]||0)+1;if(p.status==='ready'||p.status==='needs_answer')counts.open++;}
  const needle=clean(q,120).toLowerCase();
- let filtered=all.filter(p=>status==='all'?true:status==='open'?['ready','needs_answer'].includes(p.status):p.status===status);
+ const asleep=(p:any)=>snoozed(p)&&['ready','needs_answer'].includes(p.status);
+ let filtered=all.filter(p=>status==='all'?true:status==='snoozed'?asleep(p):asleep(p)?false:status==='open'?['ready','needs_answer'].includes(p.status):p.status===status);
  if(needle)filtered=filtered.filter(p=>[p.title,p.canonical_intent,...(p.aliases||[]),p.proposed_answer].some((t:any)=>String(t||'').toLowerCase().includes(needle)));
  filtered.sort(SORTS[sort]||SORTS.rank);
  const size=Math.min(PAGE_MAX,Math.max(1,Math.floor(Number(pageSize))||25)),pages=Math.max(1,Math.ceil(filtered.length/size)),current=Math.min(pages,Math.max(1,Math.floor(Number(page))||1));
@@ -195,6 +203,19 @@ async function ownProposal(service:any,workspace:any,id:string){
  const p=id?await service.entities.ConversationProposal.get(String(id)).catch(()=>null):null;
  return p&&p.workspace_id===workspace.id?p:null;
 }
+
+// 2026.12.16 gaps: Create instant reply on a suggestion opens the Add instant reply form; saving it there is the
+// business accepting that suggestion with its own wording. Only an open quick-reply suggestion of this workspace is
+// read (another workspace's id reads as nothing). Called under the instant-replies lock by manageInstantReplies 'add'.
+export async function openQuickReplyProposal(service:any,workspace:any,id:string){
+ const p=await ownProposal(service,workspace,clean(id,80));
+ return p&&p.type==='quick_reply'&&['ready','needs_answer'].includes(p.status)?p:null;
+}
+export async function acceptWrittenReply(service:any,p:any,{question,answer,actor}:{question:string,answer:string,actor:string}){
+ const at=nowIso();
+ return service.entities.ConversationProposal.update(p.id,{status:'accepted',accepted_reply:{question,answer,at},reviewer:actor,reviewed_at:at,snoozed_until:'',
+  revision:(Number(p.revision)||1)+1,audit:[...(p.audit||[]).slice(-30),{at,by:actor,action:'accepted',via:'add_instant_reply'}]});
+}
 const err=(status:number,error:string,extra:any={})=>({status,error,...extra});
 
 export async function supplyAnswer(service:any,workspace:any,{id,answer,expectedRevision,actor}:{id:string,answer:string,expectedRevision?:number,actor:string}){
@@ -217,12 +238,19 @@ export async function supplyAnswer(service:any,workspace:any,{id,answer,expected
  return {ok:true,proposal:publicProposal(updated),source_id:sourceId,message:'Added to your knowledge as a draft. Approve it on the Knowledge page and this suggestion becomes ready to accept.'};
 }
 
-export async function changeProposal(service:any,workspace:any,{id,action,expectedRevision,actor,answer,aliases,title}:{id:string,action:'edit'|'dismiss'|'restore',expectedRevision?:number,actor:string,answer?:string,aliases?:string[],title?:string}){
+export async function changeProposal(service:any,workspace:any,{id,action,expectedRevision,actor,answer,aliases,title,days}:{id:string,action:'edit'|'dismiss'|'restore'|'snooze'|'unsnooze',expectedRevision?:number,actor:string,answer?:string,aliases?:string[],title?:string,days?:number}){
  const p=await ownProposal(service,workspace,id);
  if(!p)return err(404,'This suggestion no longer exists. Refresh the list.');
  if(!Number.isInteger(expectedRevision)||expectedRevision!==(Number(p.revision)||1))return err(409,'This suggestion changed since you opened it. Refresh and try again.',{revision:Number(p.revision)||1});
  const at=nowIso();let patch:any;
- if(action==='dismiss'){
+ if(action==='snooze'){
+  if(!['ready','needs_answer'].includes(p.status))return err(400,'Only an open suggestion can be snoozed.');
+  const span=SNOOZE_DAYS.includes(Number(days))?Number(days):SNOOZE_DAYS[0];
+  patch={snoozed_until:new Date(Date.now()+span*86_400_000).toISOString()};
+ }else if(action==='unsnooze'){
+  if(!snoozed(p))return err(400,'This suggestion is not snoozed.');
+  patch={snoozed_until:''};
+ }else if(action==='dismiss'){
   if(['accepted','drafted'].includes(p.status))return err(400,'This suggestion has already been used.');
   if(p.status==='dismissed')return err(400,'Already dismissed.');
   patch={status:'dismissed',prior_status:p.status,dismissed_count:Number(p.distinct_count)||0};
@@ -246,8 +274,8 @@ export async function changeProposal(service:any,workspace:any,{id,action,expect
   }
   if(!Object.keys(patch).length)return err(400,'Nothing to change.');
  }
- const updated=await service.entities.ConversationProposal.update(p.id,{...patch,revision:(Number(p.revision)||1)+1,audit:[...(p.audit||[]).slice(-30),{at,by:actor,action:{edit:'edited',dismiss:'dismissed',restore:'restored'}[action]}]});
- return {ok:true,proposal:publicProposal(updated)};
+ const updated=await service.entities.ConversationProposal.update(p.id,{...patch,revision:(Number(p.revision)||1)+1,audit:[...(p.audit||[]).slice(-30),{at,by:actor,action:{edit:'edited',dismiss:'dismissed',restore:'restored',snooze:'snoozed',unsnooze:'woken'}[action]}]});
+ return {ok:true,proposal:publicProposal(updated),...(action==='snooze'?{message:'Snoozed until '+new Date(patch.snoozed_until).toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'Europe/London'})+'.'}:action==='unsnooze'?{message:'Back in your open suggestions.'}:{})};
 }
 
 // ---------- flows ----------

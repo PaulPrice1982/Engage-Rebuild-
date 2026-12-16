@@ -20,9 +20,11 @@ const SAVABLE = ['new', 'update'];
 // Served from public/ at the site root, like /brand/ (import.meta is not available to the UI test harness).
 export const CSV_TEMPLATE = '/templates/instant-replies-template.csv';
 
-export function InstantReplyForm({ call, onSaved, onCancel }) {
-  const [question, setQuestion] = useState('');
-  const [answer, setAnswer] = useState('');
+// initial: a suggestion's question and its answer from approved knowledge (Create instant reply), to check and save.
+// initial.proposalId is that suggestion; the server marks it accepted when the reply is saved, so it does not stay open.
+export function InstantReplyForm({ call, onSaved, onCancel, initial = null }) {
+  const [question, setQuestion] = useState(() => String(initial?.question || ''));
+  const [answer, setAnswer] = useState(() => String(initial?.answer || ''));
   const [aliases, setAliases] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -30,7 +32,7 @@ export function InstantReplyForm({ call, onSaved, onCancel }) {
     setBusy(true);
     setError('');
     try {
-      const data = await call('add', { question: question.trim(), answer: answer.trim(), aliases: aliases.split('\n').map((line) => line.trim()).filter(Boolean) });
+      const data = await call('add', { question: question.trim(), answer: answer.trim(), aliases: aliases.split('\n').map((line) => line.trim()).filter(Boolean), ...(initial?.proposalId ? { proposalId: String(initial.proposalId) } : {}) });
       onSaved?.(data);
     } catch (err) {
       setError(readError(err));
@@ -44,6 +46,8 @@ export function InstantReplyForm({ call, onSaved, onCancel }) {
         <h3 className="font-semibold">Add instant reply</h3>
         <p className="text-sm text-muted-foreground">Write the question and the answer visitors should get. It is live as soon as you save it, in chat and voice. Any price, figure or promise in the answer must already be in your approved knowledge.</p>
       </div>
+      {/* 2026.12.16v0.15.1: a form filled in from a suggestion (or a link that looks like one) says so before it can go live. */}
+      {(initial?.question || initial?.answer) && <p role="note" className="ep-notice text-sm">Filled in from a suggestion. Check the wording before saving.</p>}
       <label className="block text-sm font-medium">Question
         <Input aria-label="Question" maxLength={300} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="For example: Do you offer alterations?" />
       </label>

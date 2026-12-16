@@ -9,7 +9,7 @@ import ConversationHandoverLink from '@/components/handover/ConversationHandover
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
 import {useRegionalFormat} from '@/lib/RegionalContext';
-import {messageSourceLabel} from '../../../server/shared/message-source.mjs';
+import {messageSourceLabel,replySourceView} from '../../../server/shared/message-source.mjs';
 
 // Booking options (09/12/2026): the booking link outcome of a conversation. Sent: the assistant gave the visitor the
 // business's own Book button (booking_link_offered_at). Opened: the visitor clicked it (booking_link_clicked_at,
@@ -280,6 +280,11 @@ export default function ConversationsPanel({ workspace, staff = false }) {
                     {/* Build two: a system line (callback, booking, live notice, a person) is never labelled not covered by knowledge. */}
                     {messageSourceLabel(systemLine(message) ? { ...message, grounded: null } : message)}
                   </p>
+                  {/* Build 6.1: where this reply came from (area, the record, and when, DD/MM/YYYY HH:MM UK time). Shown to the business only. */}
+                  {(() => { const source = replySourceView(message); if (!source) return null;
+                    return source.recorded
+                      ? <p data-reply-source="" className="mt-0.5 text-[11px] text-muted-foreground"><span className="font-medium">Source:</span> <span data-reply-source-area="">{source.area}</span> · <span data-reply-source-record="">{source.record}</span> · <time data-reply-source-time="" dateTime={message.reply_source?.at || message.created_date}>{source.when}</time></p>
+                      : <p data-reply-source="" className="mt-0.5 text-[11px] text-muted-foreground">{source.record}{source.when ? ' · ' + source.when : ''}</p>; })()}
                   {message.test_trace&&<details className="mt-2 rounded-md border bg-card p-3 text-xs"><summary className="cursor-pointer font-medium">Test audit · {Math.max(0,Math.round(Number(message.test_trace.timings?.totalMs)||0))} ms total</summary><div className="mt-3"><TestTraceDetails trace={message.test_trace}/></div></details>}
                 </div>
               </div>

@@ -717,3 +717,38 @@ test('S1: a cued holding clip is counted as heard only on the browser\'s start r
  assert.equal(usage.voice_timing.holding_samples.length,1,'Heard once, from the start report');
  assert.ok(usage.voice_timing.holding_samples[0]>=usage.voice_timing.holding_cued_samples[0]);
 });
+
+// Build 6.1 (2026.12.16): each spoken reply is stored with where it came from (area, record, time) for the business's
+// Conversations view; the call's turns sent to the visitor carry no source record and no document title.
+test('6.1 sources on voice: knowledge, Conversation Web and general replies are stored with their source; the visitor sees none',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1']});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'answer_questions',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions from approved prices, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const knowledge=await exchange(c,'How much are your veils?',[tool('search_knowledge',{query:'veil prices'})],'Our veils start at £150.');
+ const guided=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200. When is the wedding?');
+ c.speak('Thank you, that is lovely.');c.respond([say('You are very welcome.')]);const general=await c.turn();
+ await c.stop();
+ const replies=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent');
+ assert.deepEqual(replies.map((m:any)=>[m.reply_source?.area,m.reply_source?.record]),[['knowledge','Prices'],['web','Pricing: Answer price questions from approved prices, then ask when the wedding is.'],['general','']]);
+ assert.ok(replies.every((m:any)=>Number.isFinite(Date.parse(m.reply_source.at))));
+ for(const turn of [knowledge.turn,guided.turn,general]){const seen=JSON.stringify(turn);assert.ok(!seen.includes('reply_source')&&!seen.includes('"Prices"')&&!seen.includes('Pricing:'),'the visitor sees no source: '+seen.slice(0,200));}
+});
+
+// Build 6.1 sequencing (16/12/2026): through the real status route, a call playing an instant reply from its recordings
+// stays 'speaking' after Live's cancelled audio is cleared, and is free again only once the browser reports every clip
+// of that reply played to the end. Next-step messages and notices wait for that, so they follow the instant reply.
+test('6.1 sequencing: an instant reply played from recordings keeps the call speaking until its clips are reported played',async()=>{
+ const workspace=await plainWorkspace({instant_replies:[{question:'Do appointments cost anything?',answer:'Appointments are free.',status:'confirmed'}]});
+ await recordFor(workspace,['Appointments are free.']);
+ const c=await startCall(visitor(workspace.embed_key));assert.equal(c.started.status,200);await sleep(300);
+ c.speak('Do appointments cost anything?');
+ const clips=await until(async()=>{const r=await c.status({audioAfter:0});return (r.data.audioClips||[]).filter((clip:any)=>clip.kind==='instant').length?r.data.audioClips:null;},3000,'the instant clip');
+ c.event({type:'output_audio_buffer.cleared'});c.event({type:'output_audio_buffer.stopped'});await sleep(50);
+ assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'speaking','Still speaking while the instant reply plays in the browser');
+ const done=await c.status({audioAfter:clips.at(-1).seq,receipts:clips.filter((clip:any)=>clip.kind==='instant').map((clip:any)=>({seq:clip.seq,generation:clip.generation,status:'played',playedMs:900}))});
+ assert.equal(done.status,200);
+ assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'listening','Free once every clip has played');
+ await c.stop();
+});

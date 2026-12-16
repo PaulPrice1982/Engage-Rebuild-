@@ -263,3 +263,58 @@ test('build six speed: local call clips use only this tenant\'s recordings, ever
  const failing=createLocalClips(workspace,{store:broken,enabled:true});
  assert.deepEqual(await failing.holdingReady,[]);await failing.refresh([answer]);assert.equal(failing.instant(answer),null);
 });
+
+// 2026.12.16 voice speed (voice selection fix). Every voice a customer or staff can choose goes through the same Live
+// session configuration and the same recordings path, and a newly chosen voice has its live-call recordings (holding
+// lines, opening and instant replies) made first and in full. Before the fix the cap was shared between voices, so a
+// call voice the standard speech list lacks (ash, ballad, verse) got about half the recordings with the instant replies
+// cut, and a new voice was recorded in list order with its holding lines and instant replies last.
+import {AI_CATALOG} from '../../server/shared/ai.ts';
+import {LIVE_VOICES,REALTIME_VOICES} from '../../server/shared/tenant-preferences.mjs';
+import {liveVoiceSession} from '../../server/runtime/live-brain-voice.ts';
+import {liveCallSpeech,RETAINED_VOICES} from '../../server/shared/speech-cache.ts';
+const TTS_VOICES=AI_CATALOG.voices['gpt-4o-mini-tts'];
+const OFFERED_VOICES=[...new Set([...TTS_VOICES.filter((v:string)=>REALTIME_VOICES.includes(v)&&LIVE_VOICES.includes(v)),...LIVE_VOICES.filter((v:string)=>REALTIME_VOICES.includes(v))])];
+
+test('every offered voice uses the same live session path and gets its live-call recordings first and in full',async()=>{
+ assert.ok(OFFERED_VOICES.length>=10,'Customer and staff voices are all covered');
+ const withVoice=(session:any,voice:string)=>({...session,audio:{...session.audio,output:{...session.audio.output,voice}}});
+ const base=liveVoiceSession({instructions:'Synthetic instructions.',voice:'coral',deviceClassName:'desktop'});
+ const opening='Welcome to Synthetic Studios.';
+ const inputs={opening,callback:{fields:[]},questions:Array.from({length:30},(_,i)=>({key:'q'+i,wording:'Synthetic approved question number '+(i+1)+'?'}))};
+ const priority=liveCallSpeech({id:'tenant-a'},inputs);
+ assert.ok(priority.length>=localHoldingLines().length+1&&localHoldingLines().every(line=>priority.includes(line))&&priority.includes(opening));
+ for(const voice of OFFERED_VOICES){
+  assert.deepEqual(liveVoiceSession({instructions:'Synthetic instructions.',voice,deviceClassName:'desktop'}),withVoice(base,voice),voice+': same model and session settings, only the voice differs');
+  const workspace={id:'tenant-a',voice_enabled:true,realtime_voice_name:voice,live_voice_name:voice,voice_name:TTS_VOICES.includes(voice)?voice:'coral'};
+  const call=speechVoice(workspace,{realtime:true});
+  assert.deepEqual(call,{provider:'openai',model:'gpt-4o-mini-tts',voice},voice+': recordings use the same speech path');
+  const listed=prewarmVoices({},workspace,{env:{OPENAI_API_KEY:'synthetic'}});
+  assert.deepEqual([listed[0].provider,listed[0].model,listed[0].voice],[call!.provider,call!.model,call!.voice],voice+': the call voice is recorded first');
+  const store=memorySpeechStore(),order:string[]=[];
+  const voices=listed.map((v:any)=>({provider:v.provider,model:v.model,voice:v.voice,synthesise:async(text:string)=>{order.push(v.voice+'|'+text);return {audio:audioFor(text),mimeType:'audio/mpeg'};}}));
+  const report=await prewarmWorkspaceSpeech({},workspace,{store,voices,cap:priority.length+2,load:async()=>inputs});
+  assert.equal(report.failed,0);
+  for(const text of priority)assert.ok(await store.read('tenant-a',speechCacheKey('tenant-a',call!,text)+'.mp3'),voice+': recorded "'+text+'"');
+  assert.deepEqual(order.slice(0,priority.length),priority.map(text=>voice+'|'+text),voice+': live-call wording is recorded before anything else');
+ }
+});
+
+test('a voice chosen again keeps its recordings, so switching back records nothing',async()=>{
+ const store=memorySpeechStore(),texts=['Let me check that for you.','One moment.','Studios start from £18,000 excluding VAT.'];
+ const voice=(name:string)=>{const calls:string[]=[];return {calls,v:{provider:'openai',model:'gpt-4o-mini-tts',voice:name,synthesise:async(text:string)=>{calls.push(text);return {audio:audioFor(text),mimeType:'audio/mpeg'};}}};};
+ const coral=voice('coral'),echo=voice('echo'),coralAgain=voice('coral');
+ assert.equal((await prewarmSpeech({store,workspace:'tenant-a',voices:[coral.v],texts})).synthesised,3);
+ assert.equal((await prewarmSpeech({store,workspace:'tenant-a',voices:[echo.v],texts})).synthesised,3);
+ const back=await prewarmSpeech({store,workspace:'tenant-a',voices:[coralAgain.v],texts});
+ assert.deepEqual([back.synthesised,back.reused,coralAgain.calls.length],[0,3,0],'The earlier voice is ready at once');
+ const manifest=(await store.read('tenant-a','approved.json'))!.toString('utf8');
+ assert.ok(!/check|moment|Studios/.test(manifest),'The manifest still holds no wording');
+ // Changed wording is still removed in every kept voice, and at most RETAINED_VOICES earlier voices are kept.
+ await prewarmSpeech({store,workspace:'tenant-a',voices:[coralAgain.v],texts:texts.slice(0,2)});
+ assert.equal(await store.read('tenant-a',speechCacheKey('tenant-a',echo.v,texts[2])+'.mp3'),null,'Withdrawn wording is removed in an earlier voice too');
+ for(const name of ['sage','shimmer','alloy'])await prewarmSpeech({store,workspace:'tenant-a',voices:[voice(name).v],texts:texts.slice(0,2)});
+ const voicesKept=new Set<string>();
+ for(const name of ['coral','echo','sage','shimmer','alloy'])if(await store.read('tenant-a',speechCacheKey('tenant-a',{provider:'openai',model:'gpt-4o-mini-tts',voice:name},texts[0])+'.mp3'))voicesKept.add(name);
+ assert.deepEqual([...voicesKept].sort(),['alloy','sage','shimmer'].sort(),'The current voice and the last '+RETAINED_VOICES+' earlier voices');
+});

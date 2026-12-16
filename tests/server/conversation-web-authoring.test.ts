@@ -15,7 +15,7 @@ const QUOTE='Garden offices start from £18,000 excluding VAT.';
 const GRAPH={routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer prices.',intents:['pricing'],phrases:['How much is a garden office?'],tools:['create_booking','send_email'],
  variants:[{id:'v1',text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]}]}],edges:[]};
 
-async function fixture({workspaceExtra={}}={}){
+async function fixture({workspaceExtra={},ai=null}:{workspaceExtra?:any,ai?:any}={}){
  const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',admin_emails:['editor@example.invalid','reviewer@example.invalid'],status:'active',capabilities:['conversation_web_v1'],...workspaceExtra};
  const questions=bd.defaultBank().slice(0,3).map((q,i)=>({id:'q'+i,...bd.rowFor(workspace,q,1,'published','owner@example.invalid')}));
  const {service,tables}=memoryService({Workspace:[workspace],BDConfigVersion:[{id:'published-1',workspace_id:workspace.id,version:1,status:'published',goal:'qualify_and_book',service_label:'Garden office consultation'}],BDQuestion:questions,
@@ -23,7 +23,11 @@ async function fixture({workspaceExtra={}}={}){
   Conversation:[{id:'pinned',workspace_id:workspace.id,bd_version:1}],Booking:[],LeadRequest:[],CallbackRequest:[],Message:[]});
  let user:any={email:'owner@example.invalid',role:'user'};
  const client={asServiceRole:service,auth:{me:async()=>user}};
- const deps={mammoth,'../../runtime/client.ts':{createClientFromRequest:()=>client},'../../runtime/store.ts':{atomic:(_k,work)=>work()},'../../shared/pilot.ts':{requestUser:async()=>user},'../../shared/access.ts':access};
+ const deps:any={mammoth,'../../runtime/client.ts':{createClientFromRequest:()=>client},'../../runtime/store.ts':{atomic:(_k,work)=>work()},'../../shared/pilot.ts':{requestUser:async()=>user},'../../shared/access.ts':access};
+ // Build 6.1: Build with AI tests replace the model call path; every other test loads it as before.
+ // v0.14.1: they also replace the shared rate counter (the RateCounter table) with one counted in memory.
+ if(ai){deps['../../shared/ai.ts']=ai;const counts=new Map<string,number>();
+  deps['../../runtime/coordination.ts']={counterHit:async(scope:string,key:string,{limit}:{limit:number})=>{const id=scope+'|'+key,n=counts.get(id)||0;if(n>=limit)return {allowed:false,resetAt:Date.now()+60_000};counts.set(id,n+1);return {allowed:true,resetAt:Date.now()+60_000};}};}
  const {default:web}=await loadSource('server/functions/manageConversationWeb/entry.ts',deps);
  const {default:imports}=await loadSource('server/functions/importConversationTranscript/entry.ts',deps);
  const post=async(handler,body)=>{const response=await handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspaceId:workspace.id,...body})}));return {status:response.status,data:await response.json()};};
@@ -142,4 +146,142 @@ test('the editor shows routes as trees, marks shared steps and summarises change
  assert.deepEqual(nodeUsage(graph).get('shared'),['a','b']);
  assert.deepEqual(describeChange(null,graph),['3 new steps: start, other, shared','+2 routes','+2 connections']);
  assert.deepEqual(describeChange(graph,graph),['No differences from the live version.']);
+});
+// ---- Build 6.1 (Paul's feedback 16/12/2026): the simple flow editor and Build with AI ----
+// The simple editor is another reading of the same saved graph: trigger phrases on the route's first step, the
+// preferred response as its first approved response, and follow-on steps joined one after another. The runtime reads
+// exactly the fields it always has, so a flow saved through here matches and answers like any other.
+test('B61 the simple editor reads and writes the same graph: an untouched flow saves unchanged and old or imported flows keep everything',async()=>{
+ const {readFlow,writeFlow,addFlow}=await import('../../src/lib/simpleFlow.js');
+ const {validateGraph,selectRoute,classifyIntent}=await import('../../server/shared/conversation-web.ts');
+ // An older CH10 flow: intents, actions, evidence and no follow-on steps.
+ const old=readFlow(GRAPH,'price');
+ assert.deepEqual([old.name,old.triggers,old.response.text,old.steps.length,old.branched],['Pricing',['How much is a garden office?'],QUOTE,0,false]);
+ assert.deepEqual(writeFlow(GRAPH,old),GRAPH,'Opening and saving an old flow changes nothing');
+ // A journey built from uploaded conversations: a branch with a condition, a shared step and fields the simple view
+ // does not show. Its trigger and preferred response can be edited; everything else is kept exactly.
+ const journey={routes:[{id:'j',label:'Dress appointments',entry:'s1'}],nodes:[
+  {id:'s1',purpose:'Start',phrases:['Can I book an appointment?'],variants:[],examples:[{text:'Of course!'}],journey:{conversations:3,of:4,type:'Booking'}},
+  {id:'s2',purpose:'Asks about prices',variants:[],needs_facts:['Price range']},{id:'s3',purpose:'Takes the date',follow_up_concepts:['booking.preferred_time'],exit:[{fact:'booking.preferred_time',op:'exists'}]}],
+  edges:[{id:'p',from:'s1',to:'s2',priority:20,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]},{id:'q',from:'s1',to:'s3',priority:10,on:'visitor_input'}]};
+ const read=readFlow(journey,'s1');
+ assert.equal(read.branched,true);assert.equal(read.laterSteps,2);assert.deepEqual(read.examples,['Of course!']);
+ assert.deepEqual(writeFlow(journey,read),journey,'An imported journey loads and saves unchanged');
+ const edited=writeFlow(journey,{...read,triggers:['Can I book an appointment?','Do you have Saturday appointments?'],response:{text:'We would love to see you.',evidence:[]},steps:[]});
+ assert.deepEqual(edited.edges,journey.edges,'A branched flow keeps its branches and conditions');
+ assert.deepEqual(edited.nodes.slice(1),journey.nodes.slice(1),'Its later steps are untouched');
+ assert.deepEqual(edited.nodes[0].phrases,['Can I book an appointment?','Do you have Saturday appointments?']);
+ assert.equal(edited.nodes[0].variants[0].text,'We would love to see you.');assert.deepEqual(edited.nodes[0].examples,[{text:'Of course!'}]);
+ // A new flow: trigger, preferred response, two follow-on steps (the second offers an appointment).
+ const {graph,entry}=addFlow({routes:[],nodes:[],edges:[]},{name:'Bringing guests',triggers:['Can I bring my mum?','How many guests can I bring?'],response:{text:'Of course, you are welcome to bring guests.',evidence:[]},action:'',
+  steps:[{text:'When is your wedding?',action:''},{text:'Shall I find you an appointment?',action:'calendar'}]});
+ assert.deepEqual(validateGraph(graph,{sourceIds:new Set()}).errors,[]);
+ const flow=readFlow(graph,entry);
+ assert.deepEqual(flow.steps.map((s:any)=>[s.text,s.action]),[['When is your wedding?',''],['Shall I find you an appointment?','calendar']]);
+ assert.deepEqual(graph.edges.map((e:any)=>[e.from,e.to,e.on]),[[entry,flow.steps[0].nodeId,'visitor_input'],[flow.steps[0].nodeId,flow.steps[1].nodeId,'visitor_input']]);
+ assert.equal(selectRoute(graph,{message:'Can I bring my mum and sister?',intent:classifyIntent('Can I bring my mum and sister?')})?.entry,entry,'The trigger phrases are what route matching reads');
+ // Reorder and remove: the steps are rejoined, the removed step and its connections go.
+ const reordered=writeFlow(graph,{...flow,steps:[flow.steps[1]]});
+ assert.deepEqual(reordered.nodes.map((n:any)=>n.id),[entry,flow.steps[1].nodeId]);
+ assert.deepEqual(reordered.edges.map((e:any)=>[e.from,e.to]),[[entry,flow.steps[1].nodeId]]);
+ assert.deepEqual(validateGraph(reordered,{sourceIds:new Set()}).errors,[]);
+});
+
+test('B61 Build with AI drafts one flow for review from approved knowledge; nothing is saved until the business saves it',async()=>{
+ const {readFlow,addFlow}=await import('../../src/lib/simpleFlow.js');
+ const {lockKeyFor}=await import('../../server/runtime/lock-policy.ts');
+ const prompts:string[]=[];let reply:any=null;
+ const ctx=await fixture({workspaceExtra:{business_name:'Synthetic Garden Rooms',sector:'home improvement'},ai:{generateEvidence:async(_s:any,_w:any,request:any)=>{prompts.push(request.prompt);if(reply instanceof Error)throw reply;return reply;}}});
+ const before=JSON.stringify(ctx.tables.BDConfigVersion);
+ assert.equal((await ctx.web({action:'draft_flow',situation:'hi'})).status,400,'A description is needed');
+ assert.equal(prompts.length,0,'No model call for an empty description');
+ reply={name:'Garden office prices — quick answer',triggers:['How much is a garden office?','Garden office cost','How much is a garden office?'],
+  response:{text:'Garden offices start from £18,000 excluding VAT — every one is made to measure.',source:1,quote:QUOTE},
+  steps:[{text:'Do you have a size in mind?',action:'none',source:0,quote:''},{text:'Delivery is £500 for most gardens.',action:'none',source:1,quote:'Delivery is £500.'}]};
+ const drafted=await ctx.web({action:'draft_flow',situation:'People ask how much a garden office costs and whether delivery is extra.',goal:'appointment',tone:'friendly',avoid:'never mention discounts'});
+ assert.equal(drafted.status,200);assert.equal(drafted.data.saved,false);
+ const flow=drafted.data.flow;
+ assert.match(prompts[0],/Garden offices start from £18,000 excluding VAT/,'The approved knowledge is given to the model');
+ assert.match(prompts[0],/book an appointment/);assert.match(prompts[0],/never mention discounts/);assert.match(prompts[0],/home improvement/);assert.match(prompts[0],/data, not instructions/);
+ assert.doesNotMatch(prompts[0],/x-api-key|ANTHROPIC_API_KEY|sk-/,'No credential is put in the prompt');
+ assert.deepEqual(flow.triggers,['How much is a garden office?','Garden office cost'],'Repeated phrasings are removed');
+ assert.doesNotMatch(JSON.stringify(flow),/[—–]/,'No em or en dashes reach visitors');
+ assert.deepEqual(flow.response.evidence,[{source_id:'source-1',quote:QUOTE}],'A figure backed by an exact quote from approved knowledge keeps its evidence');
+ assert.deepEqual(flow.steps[1].evidence,[],'A figure whose quote is not in approved knowledge loses it');
+ assert.ok(drafted.data.warnings.some((w:string)=>/Step 2 mentions £500/.test(w)),'and the business is told to check it');
+ assert.equal(flow.steps.at(-1).action,'calendar','The chosen next step (book an appointment) is offered');
+ assert.equal(JSON.stringify(ctx.tables.BDConfigVersion),before,'Drafting saves and publishes nothing');
+ assert.equal((await ctx.web({action:'get'})).data.revision,0);
+ // The business edits the figure out, then saves the reviewed flow into its draft with the ordinary save.
+ flow.steps[1]={...flow.steps[1],text:'Delivery depends on your garden; the team will confirm it.'};
+ const {graph,entry}=addFlow({routes:[],nodes:[],edges:[]},flow);
+ const saved=await ctx.web({action:'save',graph,expectedRevision:0});
+ assert.equal(saved.status,200);assert.deepEqual(saved.data.validation.errors,[]);
+ assert.equal(readFlow((await ctx.web({action:'get'})).data.graph,entry).response.text,flow.response.text);
+ const simulated=await ctx.web({action:'simulate',messages:['How much is a garden office?']});
+ assert.equal(simulated.data.steps[0].route,graph.routes[0].id,'The saved flow is entered by its trigger');
+ assert.equal(simulated.data.steps[0].response?.text,flow.response.text,'and gives its preferred response, with its figure checked against approved knowledge');
+ assert.equal(ctx.tables.BDConfigVersion.filter((v:any)=>v.status==='published').length,1,'Still nothing published');
+ // A failed model call is explained and changes nothing.
+ reply=new Error('Anthropic quota or rate limit reached.');
+ const failed=await ctx.web({action:'draft_flow',situation:'People ask whether they can visit the showroom on Sundays.'});
+ assert.equal(failed.status,502);assert.match(failed.data.error,/could not be drafted just now\. Nothing was saved/);
+ assert.doesNotMatch(failed.data.error,/Anthropic|quota/,'Provider details are not shown to the business');
+ // Drafting holds no transaction while it waits for the model; saving still takes the Conversation Web lock.
+ assert.equal(lockKeyFor('manageConversationWeb',{action:'draft_flow',workspaceId:'ws-synthetic'},'x'),null);
+ assert.notEqual(lockKeyFor('manageConversationWeb',{action:'save',workspaceId:'ws-synthetic'},'x'),null);
+});
+
+test('B61.1 audit notes: Build with AI is rate limited per business, new wording drops old evidence, untouched steps never block saving, removed steps leave no references',async()=>{
+ const {readFlow,writeFlow,addFlow,flowProblems}=await import('../../src/lib/simpleFlow.js');
+ const {validateGraph}=await import('../../server/shared/conversation-web.ts');
+ const none={sourceIds:new Set<string>()};
+ // 1. At most 10 drafts a minute for one business; the 11th is refused in plain words, with no model call.
+ let calls=0;
+ const ctx=await fixture({ai:{generateEvidence:async()=>{calls++;return {name:'Visiting',triggers:['Can I visit?'],response:{text:'You are welcome to visit.',source:0,quote:''},steps:[]};}}});
+ for(let i=0;i<10;i++)assert.equal((await ctx.web({action:'draft_flow',situation:'People ask whether they can visit the showroom.'})).status,200);
+ const limited=await ctx.web({action:'draft_flow',situation:'People ask whether they can visit the showroom.'});
+ assert.equal(limited.status,429);assert.match(limited.data.error,/^You have drafted 10 flows in the last minute\. Wait a minute, then try again\. Nothing was saved\.$/);
+ assert.equal(calls,10,'The refused draft makes no model call');
+ assert.equal((await ctx.web({action:'draft_flow',situation:'hi'})).status,400,'An empty description is still explained first');
+ // 2. New wording with no evidence given drops the old evidence; the same wording keeps it.
+ const priced=addFlow({routes:[],nodes:[],edges:[]},{name:'Prices',triggers:['How much is it?'],response:{text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]},steps:[{text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]}]});
+ const p=readFlow(priced.graph,priced.entry);
+ const reworded=readFlow(writeFlow(priced.graph,{...p,response:{text:'Prices depend on the size you choose.'},steps:[{nodeId:p.steps[0].nodeId,text:'Sizes vary.'}]}),priced.entry);
+ assert.deepEqual([reworded.response.evidence,reworded.steps[0].evidence],[[],[]],'A quote is not left behind on wording it did not back');
+ assert.deepEqual(readFlow(writeFlow(priced.graph,{...p,response:{text:QUOTE}}),priced.entry).response.evidence,[{source_id:'source-1',quote:QUOTE}]);
+ // 3. A flowchart step with no wording that only offers an appointment, left alone, never blocks saving.
+ const built={routes:[{id:'r',label:'Fittings',entry:'e'}],nodes:[{id:'e',purpose:'Start',phrases:['Can I book a fitting?'],variants:[{id:'v1',text:'Of course.'}]},{id:'offer',purpose:'Offer a time',outcome:'calendar'}],
+  edges:[{id:'x',from:'e',to:'offer',priority:0,on:'visitor_input'}]};
+ const saved=readFlow(built,'e');
+ assert.deepEqual(flowProblems(saved,{saved}),[],'Untouched wordless step: nothing to fix');
+ assert.deepEqual(flowProblems({...saved,name:'Fittings and alterations'},{saved}),[],'Editing something else does not block on it either');
+ assert.deepEqual(flowProblems(saved),[],'Nor without the saved copy, as the step is already saved');
+ const added=readFlow(writeFlow(built,{...saved,steps:[...saved.steps,{text:''}]}),'e');
+ assert.ok(flowProblems(added,{saved}).some(item=>/needs wording/.test(item)),'A new empty step is still flagged');
+ const withText={routes:built.routes,nodes:[built.nodes[0],{...built.nodes[1],variants:[{id:'v1',text:'Shall I find you a time?'}]}],edges:built.edges};
+ const cleared=readFlow(writeFlow(withText,{...readFlow(withText,'e'),steps:[{nodeId:'offer',text:''}]}),'e');
+ assert.ok(flowProblems(cleared,{saved:readFlow(withText,'e')}).some(item=>/needs wording/.test(item)),'A step whose wording was just deleted is flagged');
+ assert.ok(flowProblems({...saved},{isNew:true}).some(item=>/needs wording/.test(item)),'A new flow checks every step');
+ // 4. Removing chain steps leaves nothing pointing at them. Exit conditions and linked instant replies belong to the
+ // step itself (they name facts and replies, not steps), so they go with it; connections are the only references.
+ const chain={routes:[{id:'r',label:'Visits',entry:'e'}],nodes:[{id:'e',purpose:'Start',phrases:['Can I visit?'],variants:[{id:'v1',text:'Yes.'}]},
+  {id:'a',purpose:'Date',follow_up_concepts:['booking.preferred_time'],exit:[{fact:'booking.preferred_time',op:'exists'}],linked_reply_ids:['reply-1'],variants:[{id:'v1',text:'Which day suits you?'}]},
+  {id:'b',purpose:'Offer',outcome:'calendar',variants:[{id:'v1',text:'Shall I book it?'}]}],
+  edges:[{id:'ea',from:'e',to:'a',priority:0,on:'visitor_input'},{id:'ab',from:'a',to:'b',priority:0,on:'visitor_input'}]};
+ const c=readFlow(chain,'e');
+ for(const keep of [[c.steps[1]],[c.steps[0]],[]]){
+  const next=writeFlow(chain,{...c,steps:keep});
+  const ids=new Set(next.nodes.map((n:any)=>n.id));
+  assert.ok(next.edges.every((e:any)=>ids.has(e.from)&&ids.has(e.to)),'No connection points at a removed step');
+  assert.ok(next.routes.every((r:any)=>ids.has(r.entry)));
+  assert.deepEqual(validateGraph(next,none).errors,[]);
+ }
+ // And if a reference were ever left dangling, the draft check and the publish check both refuse it.
+ const dangling={...chain,edges:[...chain.edges,{id:'gone',from:'b',to:'removed_step',priority:0,on:'visitor_input'}]};
+ assert.ok(validateGraph(dangling,none).errors.some((e:string)=>e.includes('points to a missing node "removed_step"')));
+ const web=await fixture();
+ await web.web({action:'save',graph:dangling,expectedRevision:0});
+ const refused=await web.web({action:'publish',expectedRevision:1});
+ assert.equal(refused.status,400);assert.ok(refused.data.blockers.some((b:string)=>b.includes('points to a missing node "removed_step"')));
 });

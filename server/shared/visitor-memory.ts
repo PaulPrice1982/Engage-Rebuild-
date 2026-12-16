@@ -9,6 +9,7 @@
 import {digestToken} from './guardrails.ts';
 import {readState,recordFacts,currentFact} from './conversation-state.ts';
 import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
+import {replySource} from './message-source.mjs';
 
 const DAY_MS=86_400_000;
 export const MEMORY_CONCEPTS=['service.need','booking.preferred_time','booking.meeting_format'] as const;
@@ -154,7 +155,7 @@ export async function forgetTurn({service,workspace,conversation,token,visitorMe
  const digest=conversation.memory_digest||await memoryDigest(memoryToken);
  const {cleared}=await forgetMemory(service,workspace.id,digest,{now,currentId:conversation.id});
  const answer=cleared>0?FORGET_CONFIRMED:FORGET_NOTHING;
- const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:false});
+ const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:false,reply_source:replySource('memory','Forget me request')});
  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded:false,sources:[],answerStatus:'memory_forgotten',bd:null,memoryForgotten:true,memoryCleared:cleared};
  const recorded=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;

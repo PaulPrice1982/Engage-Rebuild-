@@ -26,6 +26,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
 import {execFileSync} from 'node:child_process';
+import {TEXT_HOLD_AFTER_MS} from '../server/shared/holding-lines.mjs';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Timing profile. Each provider step is "time to first token + output tokens / tokens per second", multiplied by a
@@ -63,7 +64,8 @@ export const DEFAULT_PROFILE={
  name:'default (doc estimates, 08/12/2026)',
  spread:1.35,
  network:{rtt_ms:80,downlink_kbps:8000},
- widget:{render_ms:32,local_holding_ms:500,collect_waits_ms:[250,250,250,250,250,600]},
+ // Build 6.1 sequencing: the chat's own holding line is read from the product (the 2 s mark, holding-lines.mjs).
+ widget:{render_ms:32,local_holding_ms:TEXT_HOLD_AFTER_MS,collect_waits_ms:[250,250,250,250,250,600]},
  responses:{
   answer:{ttft_ms:600,output_tokens:110,tokens_per_s:90},
   check:{ttft_ms:1100,output_tokens:60,tokens_per_s:85},

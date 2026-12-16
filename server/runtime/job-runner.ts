@@ -4,8 +4,9 @@
 import {entities,exclusive} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {randomBytes} from 'node:crypto';
-import {PROCESS_ID} from './coordination.ts';
-import {claimNextJob,claimJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob,failStuckJobs} from '../shared/jobs.ts';
+import {PROCESS_ID,onlyOne} from './coordination.ts';
+import {claimNextJob,claimJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob,failStuckJobs,enqueueJob} from '../shared/jobs.ts';
+import {scheduleConversationAnalysis,analysisSchedule} from '../shared/analysis-schedule.ts';
 import {invalidateAnswerCache} from '../shared/answer-cache.ts';
 import {processHandover} from '../shared/handover.ts';
 import {readUpload,noSourceMessage,sourceFields} from '../shared/knowledge-ingest.ts';
@@ -142,6 +143,16 @@ export function startJobRunner({concurrency=Math.max(1,Math.floor(Number(process
  const sweep=()=>{void failStuckJobs().catch(()=>{});};
  sweep();
  const sweeper=setInterval(sweep,60_000);sweeper.unref?.();
+ // 2026.12.16 gaps: new conversations feed the suggestions without anyone pressing Analyse conversations
+ // (shared/analysis-schedule.ts). One process queues at a time (shared lease); each run only queues workspaces with a
+ // visitor message since their last analysis started.
+ const schedule=analysisSchedule();
+ const analyse=()=>{if(stopped)return;void onlyOne('conversation-analysis-schedule',30*60_000,()=>scheduleConversationAnalysis({service:{entities:entities('worker')},
+  enqueue:workspace=>enqueueJob({workspace,type:'conversation_analysis',requestId:'scheduled:'+workspace.id+':'+new Date().toISOString().slice(0,16)})}))
+  .then(({ran,result})=>{if(ran&&result?.queued)console.log(JSON.stringify({event:'conversation_analysis_scheduled',...result}));})
+  .catch(()=>console.error(JSON.stringify({event:'conversation_analysis_schedule_failed'})));};
+ const analysisFirst=schedule.on?setTimeout(analyse,120_000):null,analysisTimer=schedule.on?setInterval(analyse,schedule.everyMs):null;
+ analysisFirst?.unref?.();analysisTimer?.unref?.();
  const lane=async()=>{
   while(!stopped){
    active++;let ran=null;
@@ -153,5 +164,5 @@ export function startJobRunner({concurrency=Math.max(1,Math.floor(Number(process
  for(let i=0;i<concurrency;i++)lane();
  // Stops claiming new jobs; resolves when the jobs in hand have finished (their leases would otherwise expire and
  // another worker would resume them from their last checkpoint).
- return async()=>{stopped=true;clearInterval(sweeper);if(active)await new Promise<void>(resolve=>idle.push(resolve));};
+ return async()=>{stopped=true;clearInterval(sweeper);if(analysisFirst)clearTimeout(analysisFirst);if(analysisTimer)clearInterval(analysisTimer);if(active)await new Promise<void>(resolve=>idle.push(resolve));};
 }

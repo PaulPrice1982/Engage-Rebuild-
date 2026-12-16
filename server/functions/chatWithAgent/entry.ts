@@ -25,9 +25,11 @@ import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-met
 import {appointmentHandling,bookingSettings,chosenHandling} from '../../shared/callback-schema.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
-import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
+import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply,approvedTextFor} from '../../shared/answer-first.ts';
+import {publishedWeb,webAnswer} from '../../shared/web-answer.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
+import {replySource,webStepRecord} from '../../shared/message-source.mjs';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,CATALOGUE_RETRIEVAL,answerRecords,answerSchema,buildAnswerPrompt,catalogueQuestion,promptPassages} from '../../shared/answer-prompt.ts';
@@ -66,7 +68,7 @@ import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 // Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
 // on records already loaded: no model call is added to any turn.
-import {paceGate,pacePatch,buyingIntent,instantPaceCheck} from '../../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld} from '../../shared/pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend,nextStepAfter} from '../../shared/next-step-turn.ts';
 import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -224,6 +226,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    reads.index.catch(()=>{});
    return reads;
   })():null;
+  // 2026.12.16v0.7: the published Conversation Web, read beside the other configuration (cached), so its preferred
+  // responses can answer after instant replies and before knowledge (web-answer.ts).
+  const webRead=answerFirstEnabled()&&!rehearsal&&!warm?publishedWeb(cachedConfigReads(service),workspace).catch(()=>null):Promise.resolve(null);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
@@ -286,9 +291,23 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // does not fit is recorded on the turn (instant_skipped) so the dashboard can show why the normal path answered.
   const instantSkipped=answerFirstEnabled()&&!rehearsal&&!warm?instantFit({conversation,body,message:visitorText,state:visitorState}):'';
   let skippedMatch=instantSkipped&&matchInstantReply(workspace,visitorText)?instantSkipped:'';
+  let webPreferred:any=null;
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!instantSkipped){
-   const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
+   let instant:any=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.skipped)skippedMatch=String(instant.skipped);
+   // 2026.12.16v0.7: the stated answer order. With no instant reply, a message that matches a published Conversation Web
+   // trigger is answered from that step's preferred response, before any knowledge lookup (web-answer.ts). On Live, Live
+   // is given it as the answer to phrase naturally in this conversation, with no lookup (webPreferred below); on the
+   // previous engine, which has no model to phrase it, it is released and recorded as an instant reply is, with its own
+   // trace (engine conversation_web).
+   let webHit:any=null;
+   if(!instant?.answer){
+    const web=await webRead;
+    webHit=web?await webAnswer({web,workspace,message:visitorText,approvedText:()=>approvedTextFor(service,workspace.id),turn:Number(conversation.message_count)||0,bookingAsked:bookingAsked(visitorText),state:visitorState}).catch(()=>null):null;
+    if(!webHit?.answer)webHit=null;
+    else if(livePrefetch){webPreferred=webHit;webHit=null;}
+    else instant=webHit;
+   }
    if(instant?.answer){
     // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
     // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
@@ -301,24 +320,28 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     let paced:any=null;
     if(instantPaceCheck({follow,stepDue,behaviour})){
      paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.role==='visitor'&&m.id!==visitorMessage.id).map(m=>String(m.content||'')):[],text:visitorText,asksToBook:bookingAsked(visitorText)});
-     if(stepDue||(paced?.helpful&&!paced.questionAllowed))follow=null;
+     // Build 6.1: under Helpful first the flow's follow-up stays as a conversational question unless it is an offer or a
+     // repeat the pace holds (pace.ts followUpHeld).
+     if(stepDue||followUpHeld(follow,paced))follow=null;
     }
     const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
-    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
+    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:webHit?'web-v1':'instant-v1',responseClass:'instant'};
     // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
     if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,responseClass:'instant'});}catch{}
     // RUN-01e: a journey the visitor is part-way through is suspended, not lost, so it can be resumed afterwards.
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
      return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
-    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+    const turnTrace=webHit?{version:2,engine:'conversation_web',channel,delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:webHit.kind,...(webHit.variant?{variant:webHit.variant}:{})},
+     conversationWeb:{route:instant.entry.route,node:instant.entry.node},factChanges:changedConcepts(initialState,visitorState),
+     timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
-    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:replySource('instant',instant.question)});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
     if(sentStep)response.nextStep=sentStep.payload;
-    if(testHarness)response.testTrace={version:2,engine:'instant',nextStep:(sentStep?nextStep:withoutSend(nextStep)).trace||withoutSend(nextStep).reason,...(paced?.helpful?{pace:paced.reason}:{})};
+    if(testHarness)response.testTrace={version:2,engine:webHit?'conversation_web':'instant',nextStep:(sentStep?nextStep:withoutSend(nextStep)).trace||withoutSend(nextStep).reason,...(paced?.helpful?{pace:paced.reason}:{})};
     // v0.7 live START: a new question asked after the reply is recorded as the outstanding question, as on every other path.
     const askedNew=follow&&!follow.repeat?follow:null;
     if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
@@ -328,7 +351,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(sentStep?1:0),preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
-      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText)}),
+      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText),paced:paced?.questionAllowed===true}),
       // v0.7 live
       ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
@@ -356,7 +379,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,testHarness,
+    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,testHarness,webPreferred,
     // The index read at the start of this turn is used for every lookup in it, so no read runs between Live's rounds.
     search:async(query:string,limit:number)=>{const index=await livePrefetch.index;return index?.search?index.search(query,false,limit):[];}});
   }
@@ -848,7 +871,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      }
      const priorAsked=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
      const nextAskedKeys=question?[...new Set([...priorAsked,question.key])]:priorAsked;
-     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!question&&question.key!=='handoff_interest',offer:question?.key==='handoff_interest',intent:buyingIntent(visitorText)}),...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
+     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!question&&question.key!=='handoff_interest',offer:question?.key==='handoff_interest',intent:buyingIntent(visitorText),paced:true}),...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
      bd={state,version:config.version,mode:bookingMeta.booking_mode||'callback_request',calendarReady:calendarLive,
@@ -966,10 +989,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
    actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?(instantMatch?'instant_match':'answer_cache'):'generated',...(instantMatch?{instant_match_score:instantMatch}:{}),qualification:speculation,commercial:commercialCheck,
    timings:{answer_ready_ms:answerReadyMs,...(firstSentenceMs?{first_sentence_ms:firstSentenceMs}:{}),...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
-  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
+  // Build 6.1: where this reply came from, for the business's Conversations view only (never sent to the visitor).
+  const sourceOfReply=webTrace?.variant?replySource('web',webStepRecord(engagement?.meta?.conversation_web,webTrace)):sources.length?replySource('knowledge',sources):answerStatus==='out_of_scope'?replySource('guard'):replySource('general');
+  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,reply_source:sourceOfReply,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
-  if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
+  if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false,reply_source:replySource('question',bd.question.wording)});
   // Build six: the next-step message, exactly as written, as its own bubble after the answer. Only after an answer (or
   // a social reply), never with a question, a form, booking step or clarification in the same turn.
   // Build six (QA): a due message fires whether or not the knowledge answered (next-step-turn.ts nextStepAfter).

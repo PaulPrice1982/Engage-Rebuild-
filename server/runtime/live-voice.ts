@@ -41,7 +41,7 @@ import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 // v0.7 live
 import {historyEvents,HISTORY_REPLAY} from '../shared/live-text.ts';
-import {engagementMode,ANSWER_ONLY_VOICE_NOTE} from '../shared/live-turn-plan.ts';
+import {engagementMode,ANSWER_ONLY_VOICE_NOTE,bookingAsked} from '../shared/live-turn-plan.ts';
 import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE,minorVisitor} from '../shared/live-turn-plan.ts';
 // v0.7 threads: the visitor's separate interests, kept for the whole call and refreshed in Live's instructions.
 import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
@@ -54,12 +54,16 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
-import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid} from '../shared/answer-first.ts';
+import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor} from '../shared/answer-first.ts';
+import {publishedWeb,checkedResponses,voiceWebReply} from '../shared/web-answer.ts';
+import {setWebPosition,suspendRoute,webPosition} from '../shared/conversation-web.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
+import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
+import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
@@ -423,18 +427,34 @@ export async function voiceHeartbeatTick({access,valid,switchedOff,close,refresh
 // answer. Recorded as a normal spoken turn: the visitor's words (saveVisitor), the reply with an instant turn trace
 // (usage counts and the responsiveness dashboard), the conversation's message count and anything this call has learned.
 // workspace and approved are read on every turn, so a reply edited or withdrawn during the call applies at once.
-export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,visitorAt,guarded,entry,live,conversation,store=entity,lock=atomic,nextStep}:{
+// 2026.12.16v0.7: web (optional) is the call's published Conversation Web and its checked preferred responses
+// (web-answer.ts). With no instant reply, words that match a trigger are answered with the step's preferred response in
+// the same way, before Live's own reply or any knowledge lookup, and the visitor is placed on that step.
+export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,visitorAt,guarded,entry,live,conversation,store=entity,lock=atomic,nextStep,web}:{
  workspace:()=>any,approved:()=>any[],lastReply:()=>string,setLastReply:(said:string)=>void,visitorAt:()=>number,guarded:()=>boolean,entry:any,live:any,conversation:any,
- store?:(name:string)=>any,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,nextStep?:(text:string)=>Promise<any>}){
+ store?:(name:string)=>any,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,nextStep?:(text:string)=>Promise<any>,web?:()=>{web:any,checked:Map<string,any>}|null}){
  const formOpen=()=>!!entry.formActive||live.form?.status==='open'||!!live.formShown||['details_required','finding_time'].includes(String(live.bd?.state||live.keptBd?.state||''));
  return {
-  instant:(text:string)=>voiceInstantReply({workspace:workspace(),approved:approved(),message:text,lastReply:lastReply(),formOpen:formOpen(),
-   answerOnly:guarded()||engagementMode(live.state)==='answer_only'}),
+  instant:(text:string)=>{
+   const answerOnly=guarded()||engagementMode(live.state)==='answer_only';
+   const hit=voiceInstantReply({workspace:workspace(),approved:approved(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly});
+   if(hit?.answer||(hit?.skipped&&hit.skipped!=='evidence_changed'))return hit;
+   const book=typeof web==='function'?web():null;
+   const webHit=book?voiceWebReply({web:book.web,checked:book.checked,workspace:workspace(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly,bookingAsked:bookingAsked(text),state:live.state}):null;
+   return webHit?.answer?webHit:hit;
+  },
   saveInstant:async({instant,text,message,timings}:any)=>{if(!message)return null;const said=String(instant.said||instant.answer);setLastReply(said);
    const current=workspace();
    const gap=Number(visitorAt())-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
+   // A Conversation Web reply places the visitor on its step (a journey they were part-way through is suspended).
+   if(instant.web&&typeof live.apply==='function'){const to=instant.web;live.apply((s:any)=>{const at=webPosition({conversation_state:s});
+    const stack=at.route&&at.node&&at.route!==to.route?suspendRoute(at.stack,{route:at.route,node:at.node}):at.stack.filter((item:any)=>item?.route!==to.route);
+    return setWebPosition(s,{version:to.version,route:to.route,node:to.node,stack});});live.position=webPosition({conversation_state:live.state});}
    const reply=await store('Message').create({conversation_id:conversation.id,workspace_id:current.id,owner_email:current.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',
-    turn_trace:{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});
+    reply_source:instant.web?replySource('web',webStepRecord(live.graph,{route:instant.web.route,node:instant.web.node})||instant.question):replySource('instant',instant.question),
+    turn_trace:instant.web?{version:2,engine:'conversation_web',channel:'voice',delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:instant.web.kind,...(instant.web.variant?{variant:instant.web.variant}:{})},
+     conversationWeb:{route:instant.web.route,node:instant.web.node},timings:{...(timings||{}),answer_source:'conversation_web'}}
+    :{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});
    await lock('conversation:'+conversation.id,async()=>{const fresh=await store('Conversation').get(conversation.id);
     await store('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
    const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;
@@ -480,6 +500,14 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  let guardNote=conversation?.safeguarding||conversation?.visitor_control?.request==='stop'?GUARDED_VOICE_NOTE:engagementMode(readState(conversation))==='answer_only'?ANSWER_ONLY_VOICE_NOTE:'';
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:knowledgeSearch});
+ // 2026.12.16v0.7: the published Conversation Web and its preferred responses, checked against approved knowledge. Read
+ // while the call opens without holding it up (a trigger said before they are ready is answered by Live as before), and
+ // checked again whenever approved knowledge or the instant replies change during the call.
+ let webBook:{web:any,checked:Map<string,any>}|null=null;
+ const webEarly=publishedWeb(service,workspace).catch(()=>null);
+ const checkWeb=async()=>{const [web,text]=await Promise.all([webEarly,approvedTextFor(service,workspace.id).catch(()=>null)]);
+  if(typeof text!=='string')return;live.approvedText=text;webBook=web?{web,checked:checkedResponses(web,text)}:null;};
+ void checkWeb().catch(()=>{});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
  const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch,visitor:()=>lastVisitor,stillCurrent:async()=>speechRevision===callRevision}).catch(()=>[]);
  // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
@@ -512,10 +540,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // booking button or times on screen (offersAllowed, shared with typed chat).
  const voiceOffers=()=>!guardNote&&!minorVisitor(conversation)&&offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
+ // Build 6.1: this workspace's Conversation behaviour, read from the workspace row the call already has (no extra read).
+ const voiceConversation=readVoiceConversation(workspace);
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote()+functionsOffInstructions(voiceConversation);
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions,conversation:voiceConversation}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
@@ -540,8 +570,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   // v0.7 (auditor B5): the form block reaches the call the moment booking_options opens a form, before Live's next words.
   const refreshInstructions=()=>sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});
-  approvedChanged=()=>{if(!entry.closed){refreshInstructions();void clips.refresh(instantAnswers());}};
-  const voiceTools=async(name:string,args:any)=>{const result=await live.run(name,args);if(name==='booking_options'&&live.formDirty)refreshInstructions();return result;};
+  approvedChanged=()=>{if(!entry.closed){refreshInstructions();void clips.refresh(instantAnswers());void checkWeb().catch(()=>{});}};
+  // Build 6.1: a function the owner switched off is refused here too, including the server's own booking step.
+  const voiceTools=async(name:string,args:any)=>{if(!voiceToolAllowed(name,voiceConversation))return FUNCTION_OFF_RESULT;const result=await live.run(name,args);if(name==='booking_options'&&live.formDirty)refreshInstructions();return result;};
   // A form opened, changed or sent from typed chat in this conversation is read back and given to the call at once.
   const formFromChat=async()=>{if(entry.closed||live.formDirty)return;const local=live.form;const fresh:any=await entity('Conversation').get(conversation.id).catch(()=>null);
    // A form this call opened or changed while the record was being read is newer than the record: it is kept.
@@ -582,8 +613,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);entry.playCueSeq=entry.cueSeq;return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
   const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
-   const response=(entry.localResponse=(entry.localResponse||0)+1);
-   list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);
+   const response=(entry.localResponse=(entry.localResponse||0)+1);entry.localCurrent=new Set<number>();
+   list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);entry.localCurrent.add(seq);
     entry.audio.push({...clip,generation:entry.generation,seq,response,segment:index,segments:list.length,kind:'instant'});});
    while(entry.audio.length>24)entry.audio.shift();if(entry.localInstant.size>64)entry.localInstant.delete(entry.localInstant.values().next().value);
    entry.notify();return true;};
@@ -621,7 +652,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // words (saveVisitor), the reply with an instant turn trace (usage counts and the responsiveness dashboard), the
    // conversation's message count and anything this call has learned.
    ...voiceInstantHooks({workspace:instantWorkspace,approved:()=>approvedNow.approved(),lastReply:()=>lastAgentText,setLastReply:(said:string)=>{lastAgentText=said;},
-    visitorAt:()=>Number(lastVisitor.at),guarded:()=>!!guardNote,entry,live,conversation,nextStep:(text:string)=>{paceAfter(text,lastAgentText);return nextStep(text);}}),
+    visitorAt:()=>Number(lastVisitor.at),guarded:()=>!!guardNote,entry,live,conversation,nextStep:(text:string)=>{paceAfter(text,lastAgentText);return nextStep(text);},web:()=>webBook}),
    approved:()=>approvedNow.approved().map((a:any)=>String(a.answer||'')),onDiscard:()=>discardVoiceTurn(live),
    saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
     if(decision.kind==='scope'){
@@ -669,6 +700,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // Cards from this turn's tools: checked again, stored on the message and shown on screen while the reply is spoken.
     const cardTurn=finishCardTurn(live,workspace);
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
+     // Build 6.1: where this spoken reply came from, for the business's Conversations view only.
+     reply_source:liveReplySource({instantQuestion:record.saidApproved?.question||'',knowledge:sources,cards:cardTurn.cards,booking:live.bd,web:lastVisitor.id&&live.voicePlan?.for===lastVisitor.id&&live.voicePlan.result?.step?webStepRecord(live.graph,live.position):''}),
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...record.trace,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
@@ -692,10 +725,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
   // instant reply as cancelled (not counted as a use). A clip the browser could not play (failed: a load or decode
   // error) has the same words said by Live instead. Once every clip has been reported the call is listening again.
-  entry.receive=async(receipts:any)=>{let cut=false,failed=false;
-   for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50)){const seq=Number(receipt?.seq);if(!entry.localInstant.has(seq))continue;
+  // Build 6.1 sequencing: when the latest instant reply's clips have all been reported, the brain is told it has ended.
+  entry.receive=async(receipts:any)=>{let cut=false,failed=false,current=false;
+   for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50)){const seq=Number(receipt?.seq);if(entry.localCurrent?.delete(seq))current=true;if(!entry.localInstant.has(seq))continue;
     entry.localInstant.delete(seq);if(receipt?.status==='unplayed'&&receipt?.failed===true)failed=true;else if(receipt?.status==='interrupted'||receipt?.status==='unplayed')cut=true;}
    if(failed&&!cut){entry.localInstant.clear();brain.localInstantFailed();}else if(cut||failed)brain.localInstantCut();
+   if(current&&!entry.localCurrent.size&&!cut&&!failed)brain.localInstantDone();
    if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
   // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
   // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.

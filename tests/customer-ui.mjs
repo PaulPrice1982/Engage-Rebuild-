@@ -2,9 +2,9 @@ import {formatDate,formatDateTime,formatZonedDateTime,formatBookingTime} from '.
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import {dateWords,dateTimeWords} from '../src/lib/dateWords.js';
-import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
+import {ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS} from '../server/shared/holding-lines.mjs';
 // Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
-import {messageSourceLabel} from '../server/shared/message-source.mjs';
+import {messageSourceLabel,replySourceView} from '../server/shared/message-source.mjs';
 import {colourProblems} from '../server/shared/widget-colours.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -80,7 +80,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // Product and page cards (2026-12-09): the widget renders the card row under a reply as a child component; stubbed like every other child (checked below).
  'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
-const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,messageSourceLabel,
+const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,messageSourceLabel,
+ // Build 6.1: Conversations shows each reply's source with the shared replySourceView; the real one is used.
+ replySourceView,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
  // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
@@ -388,10 +390,39 @@ for(const cut of [false,true]){const calls=[];const streams=[];
  let view=heldChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=heldChat.render(chatProps);
  const sent=nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  view=heldChat.render(chatProps);const early=nodes(view).some(n=>n.props&&'data-holding' in n.props);
- await new Promise(r=>setTimeout(r,650));view=heldChat.render(chatProps);
+ // Changed in Build 6.1 (product owner's timing rule, 16/12/2026): the line now appears at the 2 s mark, not at half a
+ // second, so the check looks at 2 s; at half a second nothing is drawn yet.
+ await new Promise(r=>setTimeout(r,650));view=heldChat.render(chatProps);const notYet=!nodes(view).some(n=>n.props&&'data-holding' in n.props);
+ await new Promise(r=>setTimeout(r,1350));view=heldChat.render(chatProps);
  const holding=nodes(view).find(n=>n.props&&'data-holding' in n.props);
- check(!early&&holding&&ALL_HOLDING_LINES.some(line=>words(holding).includes(line.replace(/[.…]+$/,'').slice(0,12))),'RC2.1: with no reply line yet, the rotating holding line appears after half a second');
+ check(!early&&holding&&ALL_HOLDING_LINES.some(line=>words(holding).includes(line.replace(/[.…]+$/,'').slice(0,12))),'RC2.1: with no reply line yet, the rotating holding line appears (Build 6.1: at the 2 s mark)');
+ check(notYet,'6.1 sequencing: no holding line before the 2 s mark');
  release();await sent;}
+// Build 6.1 sequencing (16/12/2026, product owner's timing rules): nothing types over anything else. An instant reply
+// shown first is never joined by a hold statement under it, and the checked reply replaces it only after it has been
+// drawn. When nothing of the answer is on screen, the hold statement appears at the 2 s mark (not before), is the only
+// one on screen (a server holding line is not a second one), changes to the next line of the rotation with no repeat,
+// and goes the moment the answer is drawn.
+for(const kind of ['instant','holding']){let finish;const rest=new Promise(resolve=>{finish=resolve;});
+ const first=kind==='instant'?{answer:'Yes, we do.',partial:true,conversationId:'c-seq',sessionToken:'s-seq',grounded:true,sources:[]}:{answer:'Let me check that for you.',partial:true,holding:true,conversationId:'c-seq',sessionToken:'s-seq',grounded:false,sources:[]};
+ const seqChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,clearTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{stream:async()=>({data:first,rest:rest.then(()=>({status:200,data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-seq',sessionToken:'s-seq',messageId:'m-seq',bd:null}}))}),invoke:async()=>({data:{ok:true}})}}});
+ let view=seqChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=seqChat.render(chatProps);
+ const sent=nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});const t0=Date.now();
+ view=seqChat.render(chatProps);await new Promise(r=>setTimeout(r,20));view=seqChat.render(chatProps);
+ const holdNodes=()=>nodes(view).filter(n=>n.props&&'data-holding' in n.props);
+ await new Promise(r=>setTimeout(r,1500));view=seqChat.render(chatProps);
+ check(holdNodes().length===0&&!words(view).includes('Let me check that for you.'),'6.1 sequencing: no hold statement before the 2 s mark ('+kind+')');
+ await new Promise(r=>setTimeout(r,Math.max(0,2050-(Date.now()-t0))));view=seqChat.render(chatProps);
+ if(kind==='instant')check(words(view).includes('Yes, we do.')&&holdNodes().length===0,'6.1 sequencing: while an instant reply is on screen no hold statement is drawn under it');
+ else{
+  const firstLine=words(holdNodes()[0]||{});
+  check(holdNodes().length===1&&!words(view).includes('Let me check that for you.')&&firstLine.length>0,'6.1 sequencing: at the 2 s mark exactly one hold statement is on screen (the server holding line is not a second one)');
+  await new Promise(r=>setTimeout(r,3100));view=seqChat.render(chatProps);
+  const nextLine=words(holdNodes()[0]||{});
+  check(holdNodes().length===1&&nextLine!==firstLine&&nextLine.length>0,'6.1 sequencing: the hold statement rotates in place to a different line, one at a time');}
+ finish();await sent;view=seqChat.render(chatProps);
+ check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2&&holdNodes().length===0,'6.1 sequencing: the checked reply follows ('+kind+'), drawn once, and the hold statement stops at once');}
 // v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
 // control, and the person's messages arrive by polling without touching the reply path.
 {const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};
@@ -977,6 +1008,30 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(pageCalls.some(c=>c.body.cursor==='n2'),'deleting the last loaded conversation loads the next page');
  check(!words(pv).includes('No conversations yet')&&words(pv).includes('Question 80')&&words(pv).includes('Question 81'),'the next page is shown instead of No conversations yet');
 }
+// Build 6.1 (2026.12.16, defect: Conversations no longer showed where each reply came from): under each assistant reply
+// the portal shows its source area, the record and the date and time in UK form; a reply stored before 6.1 with nothing
+// to go on says "Source not recorded"; a visitor message has no source line.
+{
+ const sourceInvoke=async(name,body)=>body.action==='messages'?{data:{items:[
+  {id:'s1',role:'visitor',content:'Will my dress fit if I lose weight?',created_date:'2026-12-16T10:00:00.000Z'},
+  {id:'s2',role:'agent',content:'Yes, alterations are included.',created_date:'2026-12-16T10:00:02.000Z',reply_source:{area:'instant',record:'What happens if I lose or gain weight before my wedding?',at:'2026-12-16T10:00:02.000Z'}},
+  {id:'s3',role:'agent',content:'Dresses run from £900.',created_date:'2026-12-16T10:01:00.000Z',sources:['Price guide'],reply_source:{area:'knowledge',record:'Price guide',at:'2026-12-16T10:01:00.000Z'}},
+  {id:'s4',role:'agent',content:'They start at £1,200. When is the wedding?',created_date:'2026-06-02T15:30:00.000Z',reply_source:{area:'web',record:'Pricing: Answer price questions',at:'2026-06-02T15:30:00.000Z'}},
+  {id:'s5',role:'agent',content:'Congratulations!',created_date:'2026-12-16T10:03:00.000Z',reply_source:{area:'general',record:'',at:'2026-12-16T10:03:00.000Z'}},
+  {id:'s6',role:'agent',content:'An older reply.',created_date:'2026-12-14T09:00:00.000Z'}]}}:{data:{items:[{id:'cs',preview:'Will my dress fit',updated_date:'2026-12-16T10:00:00.000Z',message_count:6}],nextCursor:null}};
+ const panel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:sourceInvoke}}});
+ const sws={id:'tenant-s'};panel.render({workspace:sws});await flush();await flush();panel.render({workspace:sws});await flush();await flush();
+ const view=panel.render({workspace:sws});
+ const lines=nodes(view).filter(n=>n.type==='p'&&'data-reply-source' in n.props).map(words);
+ check(lines.length===5,'every assistant reply has a source line and the visitor message has none');
+ check(lines[0]==='Source: Instant Replies · What happens if I lose or gain weight before my wedding? · 16/12/2026 10:00','an Instant Reply shows its area, its question and the UK date and time');
+ check(lines[1]==='Source: Knowledge · Price guide · 16/12/2026 10:01','a knowledge reply shows the document');
+ check(lines[2]==='Source: Conversation Web · Pricing: Answer price questions · 02/06/2026 16:30','a Conversation Web reply shows the route and step, in UK summer time');
+ check(lines[3]==='Source: General answer · General answer, no single record · 16/12/2026 10:03','a reply with no single record says so plainly');
+ check(lines[4]==='Source not recorded · 14/12/2026 09:00','an older reply without source data says Source not recorded, with nothing broken');
+ const area=nodes(view).find(n=>n.props&&'data-reply-source-area' in n.props),time=nodes(view).find(n=>n.type==='time'&&'data-reply-source-time' in n.props);
+ check(words(area)==='Instant Replies'&&time.props.dateTime==='2026-12-16T10:00:02.000Z','the area and the machine-readable time are marked up for the source line');
+}
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
  readingPanel.render(props());await flush();const rows=nodes(readingPanel.render(props())).find(node=>node.props['aria-label']==='Knowledge sources');
@@ -1021,6 +1076,60 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
   const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
   await form.props.onSubmit({preventDefault(){}});
   check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
+// 2026.12.16 gaps (build 6.1): each suggestion says what the gap is, how often it happened, an example visitor question
+// and the recommended fix; Create opens the right editor already filled in (Supply answer for new knowledge, the Add
+// instant reply form, or the Conversation Web's Add a conversation form with trigger and preferred response); Snooze
+// hides a suggestion for a week.
+{
+ const base={type:'quick_reply',aliases:[],sample_count:6,excerpts:[],missing_facts:[],knowledge_refs:[],date_range:{}};
+ const items=[
+  {...base,id:'g1',status:'needs_answer',title:'Do you sell bridal veils?',canonical_intent:'Do you sell bridal veils?',distinct_count:1,asked_count:1,gap_count:1,gap_kind:'no_match',example_question:'Do you sell bridal veils?',recommended_fix:'knowledge',proposed_answer:'',revision:2},
+  {...base,id:'g2',status:'ready',title:'Is there parking?',canonical_intent:'Is there parking?',distinct_count:2,asked_count:2,gap_count:2,gap_kind:'fallback',example_question:'Is there parking near you?',recommended_fix:'instant_reply',proposed_answer:'Parking is available behind the shop on Bridge Street.',knowledge_refs:[{source_id:'s1',title:'Visiting us'}],revision:1},
+  {...base,id:'g3',status:'needs_answer',title:'Can I book a fitting?',canonical_intent:'Can I book a fitting?',distinct_count:3,asked_count:3,gap_count:0,gap_kind:'repeated',example_question:'Can I book a fitting on Saturday?',recommended_fix:'flow',proposed_answer:'',revision:4},
+ ];
+ const calls=[];const assigned=[];let created=null;
+ const call=async(action,body)=>{calls.push({action,body});
+  if(action==='proposals')return {items,matching:3,page:1,pages:1,pageSize:20,counts:{total:3,open:3,ready:1,needs_answer:2,snoozed:0},job:null,lastRun:null};
+  if(action==='snooze_proposal')return {ok:true,message:'Snoozed until 23 December 2026.'};
+  throw new Error('unexpected '+action);};
+ const location={href:'https://engage.example/portal?workspace=w1&section=instant',assign:href=>assigned.push(href)};
+ const drawer=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',{...components,formatDate:v=>String(v),window:{addEventListener(){},removeEventListener(){}},location,URL});
+ const props={kind:'quick_reply',open:true,call,listAction:'proposals',onClose(){},onCreate:item=>{created=item;}};
+ drawer.render(props);await flush();let tree=drawer.render(props);
+ const row=title=>nodes(tree).find(n=>n.type==='li'&&words(n).includes(title));
+ const button=(title,text)=>nodes(row(title)).find(n=>n.type==='Button'&&words(n).includes(text));
+ const veils=words(row('Do you sell bridal veils?'));
+ check(veils.includes('Gap: No good match.')&&veils.includes('Asked 1 time, not properly answered 1 time.')&&veils.includes('Example visitor question: “Do you sell bridal veils?”')&&veils.includes('Recommended fix: New knowledge'),'a suggestion says what the gap is, how often, an example visitor question and the recommended fix');
+ check(words(row('Is there parking?')).includes('Gap: Fell back to a general answer.')&&words(row('Can I book a fitting?')).includes('Recommended fix: New conversation flow'),'each gap and fix is named in plain words');
+ check(!/—/.test(words(tree)),'no em dashes in the panel');
+ button('Do you sell bridal veils?','Create knowledge').props.onClick();tree=drawer.render(props);
+ check(nodes(tree).some(n=>n.type==='Textarea'&&n.props['aria-label']==='Your answer to Do you sell bridal veils?'),'Create knowledge opens Supply answer for that question');
+ button('Is there parking?','Create instant reply').props.onClick();
+ check(created?.id==='g2'&&created.proposed_answer.startsWith('Parking is available'),'Create instant reply hands the question and its answer to the Add instant reply form');
+ button('Can I book a fitting?','Create conversation flow').props.onClick();
+ const target=new URL(assigned[0]||'/','https://engage.example');
+ check(target.searchParams.get('section')==='flows'&&target.searchParams.get('workspace')==='w1'&&target.searchParams.get('gap_fix')==='flow'&&target.searchParams.get('gap_q')==='Can I book a fitting on Saturday?'&&target.searchParams.get('gap_id')==='g3','Create conversation flow opens the Conversation Web for this workspace with the visitor question as the trigger');
+ await button('Is there parking?','Snooze for a week').props.onClick();await flush();
+ const snooze=calls.find(c=>c.action==='snooze_proposal');
+ check(snooze&&snooze.body.id==='g2'&&snooze.body.days===7&&snooze.body.expectedRevision===1,'Snooze for a week is sent for that suggestion at the revision seen');
+ // The editors that Create opens start filled in.
+ const replyForm=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
+ const rf=replyForm.render({call:async()=>({}),initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.'}});
+ check(nodes(rf).find(n=>n.props['aria-label']==='Question').props.value==='Is there parking?'&&nodes(rf).find(n=>n.props['aria-label']==='Answer').props.value.startsWith('Parking is available'),'Add instant reply opens with the question and answer filled in');
+ check(words(rf).includes('Filled in from a suggestion. Check the wording before saving.')&&!words(replyForm.render({call:async()=>({})})).includes('Filled in from a suggestion'),'a reply form filled in from a suggestion says so; a blank one does not');
+ // Saving it there sends the suggestion's id, so the server accepts that suggestion and it does not stay open.
+ let sentAdd=null;const rf2=replyForm.render({call:async(action,body)=>{sentAdd={action,body};return {};},initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:'g2'}});
+ await nodes(rf2).find(n=>n.type==='Button'&&/Save|Add/.test(words(n))).props.onClick();
+ check(sentAdd?.action==='add'&&sentAdd.body.proposalId==='g2'&&sentAdd.body.question==='Is there parking?','saving an instant reply created from a suggestion names that suggestion, so it is marked accepted');
+ let createdFlow=null;
+ const addForm=mount('src/components/bd/ConversationWebList.jsx','AddConversationForm',{...components,AMBER_BUTTON:'',checkConversationName:()=>''});
+ const ap={rows:[],busy:false,error:'',onCancel(){},onCreate:async(...args)=>{createdFlow=args;return true;},initial:{name:'Can I book a fitting?',trigger:'Can I book a fitting on Saturday?',response:'We hold fittings on Saturdays.'}};
+ let at=addForm.render(ap);
+ check(nodes(at).find(n=>n.props.name==='conversation-name').props.value==='Can I book a fitting?'&&nodes(at).find(n=>n.props.name==='conversation-phrase').props.value==='Can I book a fitting on Saturday?'&&words(at).includes('We hold fittings on Saturdays.'),'Add a conversation opens with the trigger and preferred response filled in');
+ check(words(at).includes('Filled in from a suggestion. Check the wording before saving.')&&!words(addForm.render({...ap,initial:null})).includes('Filled in from a suggestion'),'Add a conversation filled in from a suggestion says so; a blank one does not');
+ await nodes(at).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(createdFlow&&createdFlow[1]==='Can I book a fitting on Saturday?'&&createdFlow[2]==='We hold fittings on Saturdays.','creating it passes the trigger and the preferred response to the editor');
 }
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
@@ -1628,7 +1737,7 @@ console.log('9 small talk staff rule checks passed.');
   return {data:{}};};
  const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
- const chat=cMount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=cMount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return JSON.stringify({id:'c1',token:'t1'});},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};
@@ -1860,7 +1969,7 @@ console.log('9 small talk staff rule checks passed.');
  const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
  let configState='on';const asked=[];
  const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
- const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
@@ -1883,7 +1992,7 @@ console.log('9 small talk staff rule checks passed.');
  const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
  const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
  let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
- const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
  const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
@@ -1907,7 +2016,7 @@ console.log('9 small talk staff rule checks passed.');
  let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
  const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
-  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
    useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
  const props={config:{greeting:'Hello',logoUrl:'https://logo.example/missing.png'},workspaceKey:'demo-key'};
@@ -1996,7 +2105,7 @@ console.log('9 small talk staff rule checks passed.');
  let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
  const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
-  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
    useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
  const saved=new Map();const local={getItem:k=>saved.has(k)?saved.get(k):null,setItem:(k,v)=>saved.set(k,String(v))};const sent=[];
@@ -2125,4 +2234,136 @@ console.log('9 small talk staff rule checks passed.');
   lCheck(tt.includes('Requested: 10/01/2027 14:30 GMT')&&tt.includes('As soon as possible')&&tt.includes('Added by owner@example.invalid'),'a requested time shows in the Time column, a simple callback says As soon as possible, and a lead added by hand says who added it');
  }
  console.log(leadChecks+' leads list checks passed.');
+}
+// Build 6.1 (2026.12.16v0.16): Conversation behaviour for live voice (src/components/VoiceConversationSettings.jsx) and
+// the visitor's microphone prompt (WidgetChat.jsx, widget/micPrompt.js).
+{
+ let rtChecks=0;const rCheck=(value,label)=>{assert.ok(value,label);rtChecks++;};
+ const base={settings:{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},customised:false,
+  recommended:{},limits:{threshold:{min:0.3,max:0.9,step:0.05},prefix_padding_ms:{min:100,max:1000,step:50},silence_duration_ms:{min:300,max:1500,step:50},idle_timeout_ms:{min:5000,max:30000,step:1000}},
+  modes:['recommended','server_vad','semantic_vad'],eagerness:['low','medium','high','auto'],moveBookings:true,
+  functions:[{key:'search_knowledge',label:'Look up your approved knowledge',help:'Always on.',locked:true,on:true},{key:'booking_options',label:'Booking and callback options',help:'Shows options.',locked:false,on:true,booking:true,warning:'If you switch this off, a visitor who asks to book in a voice call is told booking is not available by voice.'}],
+  mcp:{allowed:false,available:false,message:'Not available yet. Connecting your own MCP servers is coming soon.',servers:[]}};
+ const mountAs=(payload,sent)=>{const view=uiMount.mount('src/components/VoiceConversationSettings.jsx','VoiceConversationSettings',{Button:'Button',Switch:'Switch',
+  base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='get'?payload:{...payload,...(body.action==='reset'?{customised:false}:{customised:true})}};}}}});
+  return view;};
+ // Read-only for an agent user: every field disabled, no Save or Reset.
+ {const sent=[];const view=mountAs({...base,canEdit:false,staff:false},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  rCheck(sent[0]?.name==='manageVoiceConversation'&&sent[0].body.action==='get','the section loads from manageVoiceConversation');
+  rCheck(uiMount.words(t).includes('Only the account owner or an admin can change these settings.'),'other users are told the settings are read-only');
+  rCheck(uiMount.nodes(t).filter(n=>n.type==='input'||n.type==='select').every(n=>n.props.disabled===true),'other users cannot edit any field');
+  rCheck(!uiMount.byText(t,'Save conversation behaviour')&&!uiMount.byText(t,'Reset to recommended'),'other users have no Save or Reset');
+  rCheck(uiMount.words(t).includes('Not available yet. Connecting your own MCP servers is coming soon.')&&!uiMount.nodes(t).some(n=>n.props?.['data-mcp-gate']!==undefined),'MCP says Not available yet and there is no staff switch for customers');}
+ // The owner: plain labels with ranges, the knowledge lookup locked on, save sends the form, Reset to recommended.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:false,customised:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();let t=view.render({workspace:{id:'W1'}});
+  const w=uiMount.words(t);
+  rCheck(['Automatic turn detection','Turn detection type','Threshold','Prefix padding (ms)','Silence duration (ms)','Idle timeout (seconds)','Eagerness','Tools and functions','MCP servers'].every(x=>w.includes(x)),'every setting on the list has a plain label');
+  rCheck(w.includes('Between 300 and 1500 ms.')&&w.includes('Between 5 and 30 seconds.'),'each number shows its allowed range');
+  rCheck(!/—/.test(w),'no em dashes in the section');
+  const sw=uiMount.nodes(t).filter(n=>n.type==='Switch');
+  rCheck(sw.find(n=>n.props['aria-label']==='Look up your approved knowledge')?.props.disabled===true&&sw.find(n=>n.props['aria-label']==='Booking and callback options')?.props.disabled===false,'knowledge lookup is locked on; other functions can be switched');
+  rCheck(w.includes('Let your team move bookings is on'),'the booking function shows the move-booking switch');
+  rCheck(uiMount.nodes(t).some(n=>n.props?.['data-function-warning']==='booking_options'&&uiMount.words(n).startsWith('Warning: If you switch this off'))&&!uiMount.nodes(t).some(n=>n.props?.['data-function-warning']==='search_knowledge'),'v0.16.1: a function with a side effect shows its warning beside the switch');
+  rCheck(w.includes('Off by default.')&&w.includes('pacing and holding lines are tuned without it'),'v0.16.1: idle timeout says it is off by default and why');
+  uiMount.nodes(t).find(n=>n.type==='input'&&n.props.name==='silence_duration_ms').props.onChange({target:{value:'900'}});t=view.render({workspace:{id:'W1'}});
+  sw.find(n=>n.props['aria-label']==='Booking and callback options').props.onCheckedChange(false);t=view.render({workspace:{id:'W1'}});
+  await uiMount.nodes(t).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();
+  const save=sent.find(s=>s.body.action==='save');
+  rCheck(save&&save.body.settings.silence_duration_ms===900&&save.body.settings.idle_timeout_ms===null&&save.body.settings.functions_off.includes('booking_options'),'Save sends the values as numbers, idle timeout off, and the switched-off function');
+  t=view.render({workspace:{id:'W1'}});await uiMount.byText(t,'Reset to recommended').props.onClick();await uiMount.flush();
+  rCheck(sent.some(s=>s.body.action==='reset')&&uiMount.words(view.render({workspace:{id:'W1'}})).includes('Recommended settings restored'),'Reset to recommended restores the tuned settings');}
+ // Detent staff: the MCP servers allowed switch.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  const gate=uiMount.nodes(t).find(n=>n.type==='Switch'&&n.props['aria-label']==='MCP servers allowed');
+  rCheck(gate&&gate.props.checked===false,'staff see MCP servers allowed, off by default');
+  await gate.props.onCheckedChange(true);rCheck(sent.some(s=>s.body.action==='set_mcp_gate'&&s.body.allowed===true),'the staff switch saves through set_mcp_gate');}
+ // The visitor's microphone prompt.
+ {const lib=fs.readFileSync('src/components/widget/micPrompt.js','utf8'),widget=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
+  const phrase="'To get started, enable microphone access.'";
+  rCheck(lib.includes('export const MIC_PROMPT='+phrase)&&widget.includes('const MIC_PROMPT = '+phrase),'the widget and the voice hooks use the same microphone prompt');
+  rCheck(['src/components/widget/useLiveVoiceConversation.js','src/components/widget/useVoiceConversation.js'].every(f=>/NotAllowedError'\?MIC_BLOCKED:/.test(fs.readFileSync(f,'utf8'))),'a blocked microphone gives the prompt with steps in both voice modes');
+  const micWin={location:{origin:'https://engage-dev.example'}};micWin.self=micWin.top=micWin;let starts=0,liveOpts=null;
+  const micChat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:micWin,
+   navigator:{permissions:{query:async({name})=>({state:name==='microphone'?'prompt':'granted'})}},
+   localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem:key=>String(key).startsWith('detent_voice_notice_')?'1':null,setItem(){},removeItem(){}},widgetHostOrigin:()=>micWin.location.origin,cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:opts=>{liveOpts=opts;return {phase:'idle',start(){starts++;}};},base44:{functions:{invoke:async()=>({data:{}})}}});
+  const props={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'mic-key'};
+  let t=micChat.render(props);
+  await uiMount.nodes(t).find(n=>n.type==='button'&&uiMount.words(n)==='Start voice conversation').props.onClick();await uiMount.flush();t=micChat.render(props);
+  rCheck(starts===1,'the microphone is still requested straight away (the permission check is not awaited)');
+  rCheck(uiMount.words(t).includes('To get started, enable microphone access. When your browser asks, choose Allow.'),'not yet granted: the chat shows To get started, enable microphone access.');
+  const blocked=lib.match(/MIC_BLOCKED=MIC_PROMPT\+'([^']+)'/)[1];
+  liveOpts.onError('To get started, enable microphone access.'+blocked);t=micChat.render(props);
+  rCheck(uiMount.words(t).includes('Your browser has blocked the microphone for this site.')&&!uiMount.nodes(t).some(n=>n.props?.role==='alert'&&uiMount.words(n).includes('microphone')),'blocked: the steps appear as a chat message (text mode and full screen), not an error');}
+ console.log(rtChecks+' conversation behaviour and microphone prompt checks passed.');
+}
+// Build 6.1 (Paul's feedback 16/12/2026: "extremely complex", "too many steps", features that duplicate each other): the
+// Conversation Web editor reads each flow as Trigger, then Preferred response, then optional follow-on steps, and
+// Build with AI drafts a flow from a short description for the business to check, edit and save. Synthetic data only.
+{
+ const uiMount=await import('./helpers/ui-mount.mjs');
+ const sf=await import('../src/lib/simpleFlow.js');
+ let flowChecks=0;const fcheck=(value,label)=>{assert.ok(value,label);flowChecks++;};
+ const icons=Object.fromEntries(['Button','Loader2','Sparkles','ArrowUp','ArrowDown','Trash2','Plus','LinesTextarea'].map(n=>[n,n]));
+ const libs={NEXT_ACTIONS:sf.NEXT_ACTIONS,SIMPLE_LIMITS:sf.SIMPLE_LIMITS,figureNote:sf.figureNote,flowProblems:sf.flowProblems};
+ const editor=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','SimpleFlowEditor',{...icons,...libs});
+ // An existing flow, saved before this build, with two follow-on steps.
+ const graph={routes:[{id:'r1',label:'Bringing guests',entry:'a'}],nodes:[{id:'a',purpose:'Start',phrases:['Can I bring my mum?','How many guests?'],variants:[{id:'v1',text:'Of course, guests are welcome.',evidence:[]}]},
+  {id:'b',purpose:'When is your wedding?',variants:[{id:'v1',text:'When is your wedding?',evidence:[]}]},{id:'c',purpose:'Offer',variants:[{id:'v1',text:'Shall I find you a time?',evidence:[]}],outcome:'calendar'}],
+  edges:[{id:'e1',from:'a',to:'b',priority:0,on:'visitor_input'},{id:'e2',from:'b',to:'c',priority:0,on:'visitor_input'}]};
+ let changed=null;const props=()=>({flow:sf.readFlow(graph,'a'),onChange:next=>{changed=next;},sources:[{id:'s1',title:'Prices'}]});
+ let tree=editor.render(props());
+ const sections=uiMount.nodes(tree).filter(n=>n.type==='section').map(n=>n.props['aria-label']);
+ fcheck(sections.join()==='Trigger,Preferred response,Follow-on steps','the editor reads in conversation order: Trigger, then Preferred response, then Follow-on steps');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='LinesTextarea').props.list.join('|')==='Can I bring my mum?|How many guests?','the trigger shows what a visitor might say, one per line');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.value==='Of course, guests are welcome.','the preferred response shows the saved wording');
+ const stepBoxes=uiMount.nodes(tree).filter(n=>n.type==='textarea'&&/^Follow-on step/.test(n.props['aria-label']||''));
+ fcheck(stepBoxes.map(n=>n.props.value).join('|')==='When is your wedding?|Shall I find you a time?','the follow-on steps follow, in order');
+ fcheck(uiMount.nodes(tree).find(n=>n.type?.name==='NextStepSelect'&&n.props.label==='Next step after step 2').props.value==='calendar','each step shows its next step (Offer an appointment)');
+ fcheck(!/Step name|Skip this step once we know|The assistant asks for|Evidence source|Exact quote/.test(uiMount.words(tree)),'the simple editor holds no flowchart-only controls (they are under More options)');
+ uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.onChange({target:{value:'Of course! You can bring up to four guests.'}});
+ fcheck(changed.response.text==='Of course! You can bring up to four guests.'&&changed.steps.length===2,'editing the preferred response changes only that');
+ const after=sf.writeFlow(graph,changed);
+ fcheck(after.nodes.find(n=>n.id==='a').variants[0].text==='Of course! You can bring up to four guests.'&&JSON.stringify(after.edges)===JSON.stringify(graph.edges),'and is written back into the same saved graph');
+ uiMount.byText(tree,'Add a follow-on step').props.onClick();
+ fcheck(changed.steps.length===3&&changed.steps[2].text==='','Add a follow-on step adds an empty step at the end');
+ uiMount.byText(tree,'Remove step 1').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c','Remove takes that step out');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Move step 2 up').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c,b','steps can be reordered');
+ // A figure needs its exact sentence from approved knowledge; the source fields appear only then.
+ tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
+ const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
+ const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
+ fcheck(/A price or figure is only said if it is in your approved knowledge/.test(uiMount.words(source))&&uiMount.nodes(source).some(n=>n.props['aria-label']==='Exact sentence for the preferred response'),'a figure asks for the approved sentence that contains it');
+ fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
+ // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.
+ const branched={...graph,edges:[...graph.edges,{id:'e3',from:'a',to:'c',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]}]};
+ let advanced=0;tree=editor.render({flow:sf.readFlow(branched,'a'),onChange(){},onAdvanced:()=>advanced++});
+ fcheck(/This flow has branches, with 2 later steps/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>/^Follow-on step \d/.test(n.props?.['aria-label']||'')),'a branched flow loads, with its later steps left to the flowchart');
+ uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Open the flowchart').props.onClick();fcheck(advanced===1,'Open the flowchart goes to More options');
+ // Build with AI: describe, review and edit, save. Nothing is saved before Save to my draft.
+ const wizard=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FlowWizard',{...icons,...libs,WIZARD_GOAL_OPTIONS:[{value:'answer',label:'Just get a helpful answer'},{value:'appointment',label:'Book an appointment'}]});
+ const drafts=[],saves=[];let refuse=true;
+ const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
+ const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async flow=>{saves.push(flow);return true;}};
+ let w=wizard.render(wprops);
+ const form=()=>uiMount.nodes(w).find(n=>n.type==='form');
+ fcheck(/Step 1 of 2/.test(uiMount.words(w))&&['What do visitors ask or say?','What would you like the visitor to do next?','Tone','Anything to avoid?'].every(label=>uiMount.nodes(w).some(n=>n.props['aria-label']===label)),'step 1 asks what visitors say, what they should do next, the tone and anything to avoid');
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(!drafts.length&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/Describe what visitors ask/.test(uiMount.words(n))),'an empty description is explained and nothing is sent');
+ uiMount.nodes(w).find(n=>n.props['aria-label']==='What do visitors ask or say?').props.onChange({target:{value:'Brides ask whether they can bring family to the appointment.'}});w=wizard.render(wprops);
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(drafts.length===1&&drafts[0].goal==='appointment'&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/could not be drafted just now\. Nothing was saved/.test(uiMount.words(n)))&&form(),'a failed draft gives a clear reason and stays on step 1 with the answers kept');
+ refuse=false;await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ const review=uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor');
+ fcheck(/Step 2 of 2/.test(uiMount.words(w))&&review?.props.flow===drafted&&review.props.isNew&&/Step 1 mentions £500/.test(uiMount.words(w))&&!saves.length,'the draft opens for review and inline editing with its warnings; nothing is saved yet');
+ review.props.onChange({...drafted,response:{text:'',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();w=wizard.render(wprops);
+ fcheck(!saves.length&&/Finish the items above/.test(uiMount.words(w)),'a flow without a preferred response is not saved');
+ uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor').props.onChange({...drafted,response:{text:'Of course! Bring whoever you like.',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();
+ fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.','Save to my draft saves the edited flow, only when pressed');
+ fcheck(!/Publish/.test(uiMount.words(w))&&/visitors only see it after you publish/.test(uiMount.words(w)),'the wizard never publishes: visitors only see the flow after Publish');
+ console.log(flowChecks+' simple flow editor and Build with AI checks passed.');
 }

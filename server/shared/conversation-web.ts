@@ -139,12 +139,15 @@ export function selectRoute(graph:any,{message='',intent='',intents=[] as string
   const position=wanted.findIndex(item=>(entry.intents||[]).includes(item));
   const intentMatch=position<0?0:position===0?1:0.75;
   const phrases=(Array.isArray(entry.phrases)?entry.phrases:[]).filter((phrase:any)=>String(phrase||'').trim());
-  let shared=0,overlap=0;
+  let shared=0,overlap=0,whole=false;
   for(const phrase of phrases){
    const p=tokens(phrase);let common=0;for(const w of p)if(words.has(w))common++;
    shared=Math.max(shared,common);overlap=Math.max(overlap,p.size?common/p.size:0);
+   // 2026.12.16v0.7: a phrase with one content word ("Do you do alterations?") could never be entered by its words,
+   // since it can share at most one. Every content word of a phrase being in the message now counts too.
+   if(p.size>0&&common===p.size)whole=true;
   }
-  const enters=phrases.length?shared>=ROUTE_ENTRY.sharedWords||(shared>=ROUTE_ENTRY.sharedWithIntent&&intentMatch>0):intentMatch>0;
+  const enters=phrases.length?shared>=ROUTE_ENTRY.sharedWords||whole||(shared>=ROUTE_ENTRY.sharedWithIntent&&intentMatch>0):intentMatch>0;
   if(!enters)continue;
   const score=intentMatch*2+overlap;
   if(score>0&&(!best||score>best.score))best={route,score};

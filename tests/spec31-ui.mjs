@@ -176,7 +176,8 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(routeForAdded(draft,['zz','d'])?.id==='r3'&&routeForAdded(draft,['b'])===null,'a flow approved into the draft is found by the first step the server added');
 
  const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','X','BookOpen','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList','AddConversationForm',
-  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs'].map(n=>[n,n]));
+  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs','SimpleFlowEditor','FlowWizard','ChevronDown','ChevronRight'].map(n=>[n,n]));
+ const simpleFlowLib=await import('../src/lib/simpleFlow.js');
  const list=mount('src/components/bd/ConversationWebList.jsx','ConversationWebList',{...stub,AMBER_BUTTON:'amber',currentMonth:()=>'2026-12',byActivity:(items)=>items,useUsageHits:()=>({hits:new Map([['r1',4]])}),ROUTE_STATUSES:['Live','Draft','Not published'],filterRows});
  const opened=[];
  const lprops={workspace:{id:'w1'},rows,revision:7,liveVersion:3,busy:false,dirty:false,suggestOpen:false,onSuggest(){},onAdd(){},onOpen:r=>opened.push(['open',r.id]),onSimulate:r=>opened.push(['simulate',r.id]),onSteps(){},onTranscripts(){},onHistory(){},onUpload(){},onTest(){},knowledgeHref:'/portal?section=knowledge'};
@@ -187,7 +188,14 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  byText(tree,'Open').props.onClick();byText(tree,'Simulate').props.onClick();
  check(opened.join()==='open,r1,simulate,r1','Open and Simulate act on that conversation');
  const quick=nodes(tree).find(n=>n.type==='QuickActions').props.items.map(i=>i.label);
- check(quick[0]==='Suggested flows'&&quick.includes('Upload example conversations')&&!quick.some(l=>/knowledge and conversations/.test(l)),'Quick actions start with Suggested flows; the setup without the knowledge steps is Upload example conversations');
+ // Changed 16/12/2026 (build 6.1) because the behaviour under test changed at the customer's request (Paul: remove
+ // features that duplicate each other): Quick actions no longer repeat Suggested flows and Add a conversation, which
+ // head the page as its first buttons.
+ check(quick[0]==='Upload example conversations'&&!quick.includes('Suggested flows')&&!quick.includes('Add a conversation')&&!quick.some(l=>/knowledge and conversations/.test(l)),'Quick actions do not repeat the header buttons; the setup without the knowledge steps is Upload example conversations');
+ check(!byText(tree,'Build with AI'),'Build with AI is offered only where the page can open it');
+ {let built=0;const withBuild=list.render({...lprops,onBuild:()=>built++});const buttons=nodes(withBuild).filter(n=>n.type==='Button').map(n=>words(n));
+  check(buttons[0]==='Suggested flows'&&buttons[1]==='Build with AI'&&buttons[2]==='Add a conversation','the header row reads Suggested flows, Build with AI, Add a conversation');
+  byText(withBuild,'Build with AI').props.onClick();check(built===1,'Build with AI opens the wizard');}
  tree=list.render({...lprops,panel:{type:'Editor',props:{},children:[]},openEntry:'c'});
  check(nodes(tree).some(n=>n.type==='Editor')&&nodes(tree).findIndex(n=>n.type==='Editor')<nodes(tree).findIndex(n=>n.type==='ul')&&words(tree).includes('In the editor'),'what is open shows inside the page above the list, and the open conversation is marked');
  nodes(tree).find(n=>n.type==='input'&&n.props.type==='search').props.onChange({target:{value:'nothing like this'}});tree=list.render(lprops);
@@ -210,6 +218,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
    if(body.expectedRevision!==server.revision)throw new Error('stale save');server={...server,graph:body.graph,revision:server.revision+1};return {data:{saved:true,revision:server.revision}};}
   throw new Error('unexpected '+body.action);};
  const globals={...stub,base44:{functions:{invoke}},useToast:()=>({toast(){}}),OUTCOME_LABELS:{},testedPath:flowLib.testedPath,addRoute:flowLib.addRoute,routeRows,hasNoConversations,routeForAdded,...webView,AMBER_BUTTON:'amber',StepTypeChanger:'StepTypeChanger',
+  readFlow:simpleFlowLib.readFlow,writeFlow:simpleFlowLib.writeFlow,addFlow:simpleFlowLib.addFlow,
   URL,globalThis:{location:{href:'https://engage.example/portal?workspace=w1&section=flows'}}};
  const panel=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  const props={workspace:{id:'w1'},page:true};
@@ -219,7 +228,12 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(shown&&shown.props.rows.length===3&&!inPanel(tree).length&&!nodes(tree).find(n=>n.type==='SuggestionsDrawer').props.open,'with conversations the page opens on the list with nothing else open');
  check(shown.props.knowledgeHref==='/portal?workspace=w1&section=knowledge','the Knowledge link keeps the workspace');
  shown.props.onOpen(shown.props.rows[1]);tree=panel.render(props);
- check(inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='c')&&words(inPanel(tree)).includes('Editing: Prices')&&byText(inPanel(tree),'Publish')&&nodes(tree).find(n=>n.type==='ConversationWebList').props.openEntry==='c','Open shows that conversation in the editor inside the page, beside the list, with Save draft and Publish');
+ // Changed 16/12/2026 (build 6.1) because the behaviour under test changed at the customer's request (Paul: too many
+ // steps): Open now shows the simple editor (trigger, preferred response, follow-on steps) first, with the flowchart
+ // behind More options, instead of the flowchart straight away.
+ check(inPanel(tree).some(n=>n.type==='SimpleFlowEditor'&&n.props.flow?.entry==='c'&&n.props.flow?.name==='Prices')&&!inPanel(tree).some(n=>n.type==='ConversationFlowDesigner')&&words(inPanel(tree)).includes('Editing: Prices')&&byText(inPanel(tree),'Publish')&&nodes(tree).find(n=>n.type==='ConversationWebList').props.openEntry==='c','Open shows that conversation in the simple editor inside the page, beside the list, with Save draft and Publish');
+ nodes(inPanel(tree)).find(n=>n.type==='button'&&words(n).includes('More options')).props.onClick();tree=panel.render(props);
+ check(inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='c')&&!nodes(inPanel(tree)).some(n=>n.props?.role==='tab'&&words(n)==='All steps'),'More options shows the flowchart at that conversation; the duplicate All steps tab is gone');
  check(!byText(inPanel(tree),'Suggested flows'),'the editor does not repeat the Suggested flows button that heads the page');
  nodes(inPanel(tree)).find(n=>n.type==='button'&&words(n).includes('Close editor')).props.onClick();tree=panel.render(props);
  check(!inPanel(tree).length,'Close editor returns to the list alone');
@@ -232,7 +246,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const saves=sent.filter(b=>b.action==='save'),save=saves.at(-1);
  const route=save?.graph.routes.find(r=>r.label==='Wedding dresses');
  check(ok===true&&saves.length===2&&saves[0].expectedRevision===7&&save.expectedRevision===8&&route&&save.graph.nodes.find(n=>n.id===route.entry).phrases[0]==='Can I try on dresses?','a revision conflict rereads the draft and saves the new conversation once more at the latest revision, with its first phrase');
- check(server.graph.routes.length===4&&inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected===route.entry)&&words(inPanel(tree)).includes('Editing: Wedding dresses'),'the saved conversation opens in the editor');
+ check(server.graph.routes.length===4&&inPanel(tree).some(n=>n.type==='SimpleFlowEditor'&&n.props.flow?.entry===route.entry)&&words(inPanel(tree)).includes('Editing: Wedding dresses'),'the saved conversation opens in the editor');
  shown=nodes(tree).find(n=>n.type==='ConversationWebList');shown.props.onAdd();tree=panel.render(props);
  const refusing=async(name,body)=>{if(body.action==='save'){const e=new Error('400');e.response={status:400,data:{error:'The Conversation Web is too large or not readable.'}};throw e;}return invoke(name,body);};
  globals.base44.functions.invoke=refusing;
@@ -243,11 +257,36 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  // From a conversation-derived suggestion: Open in editor shows the suggested graph; Save draft sends the proposal id.
  const suggested={...server.graph,routes:[...server.graph.routes,{id:'s-route',label:'Alterations questions',entry:'s-abc'}],nodes:[...server.graph.nodes,node('s-abc',{phrases:['Do you do alterations?']})]};
  nodes(tree).find(n=>n.type==='SuggestionsDrawer').props.onPreview(suggested,'proposal-1',{entry:'s-abc',valid:true});tree=panel.render(props);
- check(inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='s-abc')&&words(inPanel(tree)).includes('Editing: Alterations questions')&&words(inPanel(tree)).includes('Showing 1 suggested flow'),'a suggestion opens in the editor as a draft, at its first step');
+ check(inPanel(tree).some(n=>n.type==='SimpleFlowEditor'&&n.props.flow?.entry==='s-abc'&&n.props.flow?.triggers?.[0]==='Do you do alterations?')&&words(inPanel(tree)).includes('Editing: Alterations questions')&&words(inPanel(tree)).includes('Showing 1 suggested flow'),'a suggestion opens in the editor as a draft, at its first step');
  await byText(inPanel(tree),'Save draft').props.onClick();await flush();await flush();tree=panel.render(props);
  const fromSuggestion=sent.filter(b=>b.action==='save').at(-1);
  check(fromSuggestion.fromProposalIds.join()==='proposal-1'&&fromSuggestion.graph.routes.some(r=>r.entry==='s-abc')&&server.graph.routes.some(r=>r.entry==='s-abc'),'Save draft keeps the suggested flow in the draft and marks the suggestion as drafted');
 
+ // Build 6.1: the simple editor writes into the draft that Save draft sends, and Build with AI drafts (nothing saved),
+ // then saves the reviewed flow as a new conversation and opens it in the simple editor.
+ {
+  nodes(tree).find(n=>n.type==='ConversationWebList').props.onOpen(nodes(tree).find(n=>n.type==='ConversationWebList').props.rows.find(r=>r.entry==='c'));tree=panel.render(props);
+  const simple=inPanel(tree).find(n=>n.type==='SimpleFlowEditor');
+  simple.props.onChange({...simple.props.flow,triggers:['How much are your dresses?'],response:{text:'Our team will talk you through prices at your appointment.',evidence:[]}});tree=panel.render(props);
+  check(inPanel(tree).find(n=>n.type==='SimpleFlowEditor').props.flow.response.text==='Our team will talk you through prices at your appointment.','an edit in the simple editor shows straight away');
+  await byText(inPanel(tree),'Save draft').props.onClick();await flush();await flush();tree=panel.render(props);
+  const savedPrices=sent.filter(b=>b.action==='save').at(-1).graph.nodes.find(n=>n.id==='c');
+  check(savedPrices.phrases.join()==='How much are your dresses?'&&savedPrices.variants[0].text==='Our team will talk you through prices at your appointment.'&&savedPrices.purpose==='Changed wording','Save draft saves the trigger and preferred response on the conversation’s first step, keeping its other fields');
+  const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
+  globals.base44.functions.invoke=async(name,body)=>{if(body.action==='draft_flow'){sent.push(body);return {data:{flow:drafted,warnings:[],saved:false}};}return invoke(name,body);};
+  nodes(tree).find(n=>n.type==='ConversationWebList').props.onBuild();tree=panel.render(props);
+  const wizard=inPanel(tree).find(n=>n.type==='FlowWizard');
+  check(!!wizard&&!inPanel(tree).some(n=>n.type==='SimpleFlowEditor'),'Build with AI opens the wizard inside the page');
+  const revisionBefore=server.revision;
+  const out=await wizard.props.onDraft({situation:'Brides ask about bringing guests.',goal:'appointment',tone:'',avoid:''});
+  check(out.flow===drafted&&sent.at(-1).action==='draft_flow'&&sent.at(-1).situation==='Brides ask about bringing guests.'&&server.revision===revisionBefore,'drafting asks the server for a draft and saves nothing');
+  const ok=await wizard.props.onSave(drafted);await flush();tree=panel.render(props);
+  const wizardSave=sent.filter(b=>b.action==='save').at(-1),newRoute=wizardSave.graph.routes.find(r=>r.label==='Bringing guests');
+  check(ok===true&&wizardSave.expectedRevision===revisionBefore&&newRoute&&wizardSave.graph.nodes.find(n=>n.id===newRoute.entry).phrases[0]==='Can I bring my mum?','Save to my draft adds the reviewed flow to the draft as a new conversation');
+  check(inPanel(tree).some(n=>n.type==='SimpleFlowEditor'&&n.props.flow?.entry===newRoute.entry&&n.props.flow.steps[0]?.action==='calendar')&&words(inPanel(tree)).includes('Editing: Bringing guests'),'the saved flow opens in the simple editor, with its follow-on step offering an appointment');
+  check(!sent.some(b=>b.action==='publish'),'nothing is published by the wizard');
+  globals.base44.functions.invoke=invoke;
+ }
  const enquiry=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  enquiry.render({workspace:{id:'w1'}});await flush();tree=enquiry.render({workspace:{id:'w1'}});
  check(!nodes(tree).some(n=>n.type==='ConversationWebList')&&nodes(tree).some(n=>n.type==='ConversationFlowDesigner')&&byText(tree,'Suggested flows'),'Enquiry setup still shows the editor directly, with its own Suggested flows button');
@@ -338,7 +377,8 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(words(tree).includes('Needs a fact')&&nodes(tree).some(n=>n.type==='AlertTriangle'),'a step that needs a fact from approved knowledge is marked');
  check(words(tree).includes('Dress appointments'),'the journey is its own band, named after the conversation type');
  const summary=webView.journeySummary({status:'completed',result:{counts:{conversations:30},journeys:[{steps:7},{steps:5}],skipped:[]}});
- check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Review each one on the Flow tab, then publish.','the finished upload says what was added and that it is not published');
+ // Changed 16/12/2026 (build 6.1): the Flow tab is now the Flowchart under More options, so the summary no longer names it.
+ check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Open each one in the Conversation Web list to check it, then publish.','the finished upload says what was added and that it is not published');
  let polls=0;const done=await webView.waitForJob(async()=>({data:{job:{id:'j',status:++polls<3?'processing':'completed',progress:{percent:50}}}}),'w1','j',{sleep:async()=>{}});
  check(done.status==='completed'&&polls===3,'the screen follows the background job until it finishes');
 }

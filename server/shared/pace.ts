@@ -2,10 +2,13 @@
 //
 // helpful_first (the default for workspaces created from build six on, which carry assistant_pace 'helpful_first'
 // from customer-onboarding.ts, and for any workspace whose customer chooses it): the assistant helps first and earns the
-// right to qualify. Enforced here, in code, on every channel:
-//  1. no qualifying question (question bank or flow follow-up) until the visitor shows buying intent (asks about booking,
-//     appointments, availability, prices or costs, or says they want to visit, try or buy) or has asked 3 questions;
-//  2. at most one qualifying question every PACE_GAP visitor turns;
+// right to push. It answers first, then asks one short, relevant follow-up question of its own (build 6.1). Enforced
+// here, in code, on every channel:
+//  1. the business's own qualifying push (the question bank's next question as an instruction, a repeated unanswered
+//     question) waits until the visitor shows buying intent (asks about booking, appointments, availability, prices or
+//     costs, or says they want to visit, try or buy) or has asked 3 questions; the assistant's own conversational
+//     follow-up question is never held by this rule;
+//  2. at most one such paced question every PACE_GAP visitor turns;
 //  3. the booking or callback offer (handoff_interest) is made at most once per conversation unless the visitor asks;
 //  4. after a decline, no further offers (bd_handoff 'declined', unchanged);
 //  5. a visitor asking to book is always served at once (booking options or the form), whatever the pace.
@@ -13,6 +16,11 @@
 // behaviour from before build six exactly: every function here then allows everything, and no
 // instruction wording changes.
 // Pace applies to the goals qualify_and_book and qualify_only; answer_only is unchanged.
+// Build 6.1: rules 1 and 2 hold the business's own qualifying push (the question bank's next question as an
+// instruction, a repeated outstanding question) and rule 3 the booking offer. They never stop the conversation itself:
+// under Helpful first the assistant still ends a reply with one short, relevant question of its own about the
+// visitor's situation, chosen for what they have said, how they feel and the business's sector (live-brain.ts
+// HELPFUL_FIRST_RULE, followUpTopics below). Only a booking or callback offer is removed from a reply (live-chat.ts).
 import {questionLike} from './instant-match.ts';
 import {schedulingIntent} from './request-type.mjs';
 
@@ -54,15 +62,43 @@ export function paceGate({behaviour,conversation,turn,visitorTexts=[],text,asksT
  return {helpful:true,questionAllowed,offerAllowed,intent,questions,reason};
 }
 
+// Build 6.1: under Helpful first an instant reply's flow follow-up is a conversational question and is kept, unless it
+// is a booking or callback offer the pace does not allow, or a repeat of an unanswered question before the visitor has
+// shown interest. Book actively (gate.helpful false) is unchanged: nothing is held here.
+export const followUpHeld=(follow:any,gate:any)=>!!follow&&!!gate?.helpful&&(follow.key==='handoff_interest'||OFFER.test(String(follow.wording||''))?!gate.offerAllowed:(follow.repeat===true&&!gate.questionAllowed));
+
+// Build 6.1: what a good follow-up question is about in each sector (persona.ts SECTORS keys), for Helpful first.
+const FOLLOW_UP_TOPICS:Record<string,string>={
+ bridal:'the wedding date or season, the dress styles they love, how the dress search is going and who is helping them choose',
+ retail:'what they are shopping for and who it is for, the occasion, and the size, colour or style they like',
+ law_firm:'a little more about their situation, any dates or deadlines, and what outcome they hope for',
+ professional_services:'what they want to achieve, the size of the business or project, and their timescale',
+ healthcare:'which treatment or service interests them and whether they have visited before (never a clinical question)',
+ hospitality:'the occasion, the date, how many people and any preferences',
+ education:'which course or subject interests them, when they hope to start and what they would like it to lead to',
+};
+export const followUpTopics=(sector:any)=>FOLLOW_UP_TOPICS[String(sector||'')]||'what they hope to achieve, their timescale and what matters most to them';
+
 // The conversation fields that record a qualifying question or offer delivered this turn (helpful first only).
-export function pacePatch({behaviour,conversation,turn,asked,offer,intent}:{behaviour:any,conversation:any,turn:number,asked:boolean,offer:boolean,intent?:boolean}){
+// Build 6.1: only a question the pace allowed this turn (paced: true) starts a new PACE_GAP window. A conversational
+// follow-up asked while the pace holds the business's own push (paced: false) is not counted, so it never delays the
+// booking offer once the visitor shows interest. A caller that cannot tell (Live voice) counts a question only after
+// buying intent and outside the current window.
+export function pacePatch({behaviour,conversation,turn,asked,offer,intent,paced}:{behaviour:any,conversation:any,turn:number,asked:boolean,offer:boolean,intent?:boolean,paced?:boolean}){
  if(!helpfulFirst(behaviour))return {};
- return {...(asked?{pace_question_turn:turn}:{}),...(offer?{pace_offers:(Number(conversation?.pace_offers)||0)+1}:{}),...(intent&&conversation?.pace_intent!==true?{pace_intent:true}:{})};
+ const last=Number(conversation?.pace_question_turn);
+ const counted=asked&&(paced!==undefined?paced:(intent===true||conversation?.pace_intent===true)&&(!Number.isFinite(last)||last<=0||turn-last>=PACE_GAP));
+ return {...(counted?{pace_question_turn:turn}:{}),...(offer?{pace_offers:(Number(conversation?.pace_offers)||0)+1}:{}),...(intent&&conversation?.pace_intent!==true?{pace_intent:true}:{})};
 }
 
 // A trailing qualifying question or booking offer in a reply, removed when the pace does not allow one this turn. The
 // reply is kept as it is when nothing would be left.
-const OFFER=/\b(?:book|booking|appointment|consultation|arrange|call(?:\s?back)?|ring you|contact you|in touch|pop in|come in|visit)\b/i;
+// Build 6.1: offer wording only. "visit", "come in", "pop in" and "in touch" also appear in conversational questions
+// ("Have you had a chance to visit any other boutiques?") and are no longer treated as an offer.
+// 2026.12.16v0.9.2 (audit): an invitation to visit ("Would you like to pop in for a fitting?") is an offer too, so the
+// visit words count when they follow an invitation within about 40 characters, as do finding a time, reserving a slot
+// and calling the visitor (QA), checking availability, dropping by, giving them a ring or pencilling them in.
+const OFFER=/\b(?:book|booking|appointments?|consultations?|call ?back|callback|arrange (?:a |an )?(?:time|call|visit|fitting|appointment|consultation)|arrange (?:that|this|it) for you|ring you|contact you)\b|\b(?:would you like|do you want|would you be able|shall i|can i|could i|i can|i could|happy to)\b.{0,40}?\b(?:visit|come in|pop in|come and see|come along|try-?on|try (?:\S+ ){0,2}on|find you a (?:time|slot|date)|reserve|slots?|call you|phone you|check (?:\S+ ){0,2}availability|drop (?:by|in)|give you a (?:ring|call)|pencil you in)\b/i;
 export function withoutPacedQuestion(text:string,{isQualifying}:{isQualifying:(sentence:string)=>boolean}){
  const parts=String(text||'').trim().split(/(?<=[.?!])\s+/);
  const last=parts.at(-1)||'';

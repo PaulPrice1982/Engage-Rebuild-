@@ -94,6 +94,88 @@ test('voice sample uses an unsaved allowed voice and fixed text without modifyin
   if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;
  }
 });
+// 2026.12.16 voice speed: a voice's sample is recorded once and replayed, and loading the page records the offered
+// voices in the background, so Test voice after choosing a voice plays without a provider call. Before the fix every
+// press synthesised the sample again (1.1 to 2.5 s measured per voice).
+test('voice samples are recorded once per voice, warmed when the page loads, and replayed without a provider call',async()=>{
+ const {clearVoiceSamples}=await import('../../server/shared/voice-sample-cache.ts');clearVoiceSamples();
+ const f=await fixture('configureTenantPreferences',{VoiceUsage:[],AgentUsage:[]});
+ const originalFetch=globalThis.fetch,originalKey=process.env.OPENAI_API_KEY;
+ const requests:any[]=[];
+ process.env.OPENAI_API_KEY='synthetic-preview-key';
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(url,'https://api.openai.com/v1/audio/speech');
+  requests.push(JSON.parse(String(options?.body)).voice);
+  return new Response(Uint8Array.from([1,2,3]));
+ };
+ try{
+  const first=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(first.status,200);assert.deepEqual(requests,['marin']);assert.equal(f.tables.VoiceUsage.length,1);
+  const again=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(again.status,200);assert.equal(again.data.audio,first.data.audio);assert.equal(again.data.sample,first.data.sample);
+  assert.deepEqual(requests,['marin'],'The same voice is not synthesised twice');assert.equal(f.tables.VoiceUsage.length,1,'A replay does not count towards the voice limit');
+  const page=await f.call({action:'get'});
+  const offered=page.data.catalog.voiceChoices.map((item:any)=>item.value);
+  assert.ok(offered.includes('echo')&&offered.includes('shimmer'));
+  for(let i=0;i<100&&requests.length<offered.length;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual([...requests].sort(),[...offered].sort(),'Loading the page records each offered voice once');
+  for(const voice of offered){const sample=await f.call({action:'preview',settings:{voice}});assert.equal(sample.status,200);assert.equal(sample.data.mimeType,'audio/mpeg');}
+  assert.equal(requests.length,offered.length,'Every offered voice then plays without a provider call');
+  // v0.12.1 (audit): samples are shared by every workspace, so warming them when the page loads charges no workspace;
+  // only a Test voice press that makes a new recording is charged, once, to the workspace that pressed it.
+  clearVoiceSamples();f.tables.AgentUsage.length=0;
+  await f.call({action:'get'});
+  for(let i=0;i<100&&requests.length<offered.length*2;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(requests.length,offered.length*2);assert.equal(f.tables.AgentUsage.length,0,'Loading the page records no tenant usage');
+  clearVoiceSamples();
+  await f.call({action:'preview',settings:{voice:'echo'}});await f.call({action:'preview',settings:{voice:'echo'}});
+  assert.equal(f.tables.AgentUsage.length,1,'A real press that records is charged exactly once');
+  assert.equal(f.tables.AgentUsage[0].workspace_id,'A');
+ }finally{
+  globalThis.fetch=originalFetch;clearVoiceSamples();
+  if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;
+ }
+});
+// v0.12.2 (QA): with the provider stub on no sample is requested from a provider, and a prefetch (the page fetching a
+// sample as a voice is chosen) is answered only from samples already held: no provider call and no usage, for OpenAI,
+// Realtime and ElevenLabs alike. Only a Test voice press records.
+test('the provider stub never reaches a provider, and a voice sample prefetch makes no provider call and counts no usage',async()=>{
+ const {clearVoiceSamples}=await import('../../server/shared/voice-sample-cache.ts');clearVoiceSamples();
+ const before={fetch:globalThis.fetch,key:process.env.OPENAI_API_KEY,eleven:process.env.ELEVENLABS_API_KEY,origin:process.env.PUBLIC_ORIGIN,stub:process.env.ENGAGE_PROVIDER_STUB};
+ const speech:string[]=[];
+ process.env.OPENAI_API_KEY='synthetic-preview-key';process.env.ELEVENLABS_API_KEY='synthetic-eleven-preview-key';process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ globalThis.fetch=async(url,options)=>{
+  const path=String(url);
+  if(path.endsWith('/v1/models'))return Response.json([{model_id:'eleven_flash_v2_5',can_do_text_to_speech:true,name:'Flash'}]);
+  if(path.includes('/v2/voices'))return Response.json({voices:[{voice_id:'PreviewVoice',name:'Demo voice',category:'premade'}]});
+  speech.push(path);
+  return new Response(Uint8Array.from([1,2,3]),{headers:{'Content-Type':'audio/mpeg'}});
+ };
+ try{
+  const f=await fixture('configureTenantPreferences',{VoiceUsage:[],AgentUsage:[]});
+  process.env.ENGAGE_PROVIDER_STUB='on';
+  const stubbed=await f.call({action:'preview',settings:{voice:'marin'}});
+  assert.equal(stubbed.status,503);assert.deepEqual(speech,[],'The provider stub never asks a provider for a sample');
+  delete process.env.ENGAGE_PROVIDER_STUB;
+  const browse=await f.call({action:'preview',prefetch:true,settings:{voice:'echo'}});
+  assert.equal(browse.status,200);assert.equal(browse.data.held,false);assert.equal(browse.data.audio,undefined);
+  assert.deepEqual(speech,[]);assert.equal(f.tables.VoiceUsage.length,0);assert.equal(f.tables.AgentUsage.length,0);
+  const press=await f.call({action:'preview',settings:{voice:'echo'}});
+  assert.equal(press.status,200);assert.equal(speech.length,1);assert.equal(f.tables.VoiceUsage.length,1,'A press records');
+  const held=await f.call({action:'preview',prefetch:true,settings:{voice:'echo'}});
+  assert.equal(held.data.audio,press.data.audio,'A prefetch returns a sample already held');assert.equal(speech.length,1);assert.equal(f.tables.VoiceUsage.length,1);
+  const bridal=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',embed_key:bridalDemoKey}],VoiceUsage:[]});
+  const rt=await bridal.call({action:'preview',prefetch:true,settings:{realtime_voice_name:'ash'}});
+  assert.equal(rt.data.held,false);assert.equal(bridal.tables.VoiceUsage.length,0,'A Realtime prefetch records nothing');
+  const eleven=await fixture('configureTenantPreferences',{Workspace:[{id:'A',status:'active',owner_email:'owner@example.com',voice_provider:'elevenlabs',elevenlabs_model:'eleven_flash_v2_5',elevenlabs_voice_id:'SavedVoice'}],VoiceUsage:[],AgentUsage:[]});
+  const el=await eleven.call({action:'preview',prefetch:true,settings:{voice:'PreviewVoice'}});
+  assert.equal(el.data.held,false);assert.deepEqual(speech.length,1,'An ElevenLabs prefetch makes no speech request');assert.equal(eleven.tables.VoiceUsage.length,0);assert.equal(eleven.tables.AgentUsage.length,0);
+ }finally{
+  globalThis.fetch=before.fetch;clearVoiceSamples();
+  for(const [name,value] of [['OPENAI_API_KEY',before.key],['ELEVENLABS_API_KEY',before.eleven],['PUBLIC_ORIGIN',before.origin],['ENGAGE_PROVIDER_STUB',before.stub]])if(value===undefined)delete process.env[name];else process.env[name]=value;
+ }
+});
 test('ElevenLabs voice samples use the tenant model and reject unavailable voices',async()=>{
  const saved={id:'A',status:'active',owner_email:'owner@example.com',voice_provider:'elevenlabs',elevenlabs_model:'eleven_flash_v2_5',elevenlabs_voice_id:'SavedVoice'};
  const f=await fixture('configureTenantPreferences',{Workspace:[saved],VoiceUsage:[],AgentUsage:[]});

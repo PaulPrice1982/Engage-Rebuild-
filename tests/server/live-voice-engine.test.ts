@@ -415,3 +415,173 @@ test('S1: a clip that fails before it started is never counted; Live says the li
  await e.brain.handle({type:'input_audio_buffer.speech_started'});await e.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
  e.set({ready:false});e.brain.localHoldingFailed();assert.equal(e.brain.stats().holding_samples.length,1,'The first turn stays counted');
 });
+
+// Build 6.1 (2026.12.16v0.16): Conversation behaviour per workspace (shared/voice-conversation-settings.ts,
+// functions/manageVoiceConversation). Synthetic workspaces only.
+import {readVoiceConversation,validateVoiceConversation,voiceToolAllowed,functionsOffInstructions,SettingsError,VOICE_CONVERSATION_FIELD} from '../../server/shared/voice-conversation-settings.ts';
+import fsSync from 'node:fs';
+import pathMod from 'node:path';
+import {pathToFileURL as toUrl} from 'node:url';
+import {loadSource} from './helpers/load-source.ts';
+import {memoryService} from './helpers/memory-service.ts';
+
+test('conversation behaviour: unset keeps today\'s tuned session exactly; set values reach the next session',()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const before=(device:string)=>liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:device});
+ for(const device of ['speakerphone','desktop','mobile','','wired_headset','bluetooth_headset'])
+  assert.deepEqual(liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:device,conversation:readVoiceConversation({id:'w'})}),before(device),'nothing stored: unchanged for '+device);
+ assert.deepEqual(liveTurnDetection('speakerphone',{}),{type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,create_response:true,interrupt_response:true});
+ assert.deepEqual(liveTurnDetection('wired_headset',{}),{type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true});
+ // A malformed stored value never stops a call: it falls back to the recommended value.
+ assert.deepEqual(readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'push_to_talk',threshold:7,silence_duration_ms:'x',functions_off:['search_knowledge','nope']}}),{});
+ const ws={[VOICE_CONVERSATION_FIELD]:{threshold:0.75,prefix_padding_ms:400,silence_duration_ms:900,idle_timeout_ms:12000,eagerness:'low'}};
+ const loud:any=liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'speakerphone',conversation:readVoiceConversation(ws)}).audio.input.turn_detection;
+ assert.deepEqual(loud,{type:'server_vad',threshold:0.75,prefix_padding_ms:400,silence_duration_ms:900,create_response:true,interrupt_response:true,idle_timeout_ms:12000});
+ assert.deepEqual(liveTurnDetection('wired_headset',readVoiceConversation(ws)),{type:'semantic_vad',eagerness:'low',create_response:true,interrupt_response:true},'headsets keep meaning based detection, with the owner\'s eagerness');
+ assert.equal((liveTurnDetection('wired_headset',readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'server_vad',idle_timeout_ms:8000}})) as any).idle_timeout_ms,8000,'forced server VAD on every device');
+ assert.equal(liveTurnDetection('speakerphone',readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{mode:'semantic_vad'}})).type,'semantic_vad');
+ // Functions switched off are not offered; looking up knowledge cannot be switched off.
+ const off=readVoiceConversation({[VOICE_CONVERSATION_FIELD]:{functions_off:['booking_options','detent_actions','shop']}});
+ const tools=liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'',conversation:off,toolDefinitions:[{type:'function',name:'detent_action_x_1'},{type:'function',name:'show_pages'},{type:'function',name:'basket_add'}]}).tools.map((t:any)=>t.name);
+ assert.deepEqual(tools,['search_knowledge','conversation_guidance','record_details','show_pages']);
+ assert.equal(voiceToolAllowed('booking_options',off),false,'the server refuses it too (live-voice.ts voiceTools)');
+ assert.equal(voiceToolAllowed('search_knowledge',off),true);
+});
+
+test('conversation behaviour validation: ranges, unknown keys, MCP refused, only changed values stored',()=>{
+ const v=(raw:any)=>validateVoiceConversation(raw,{silenceDefault:650});
+ assert.deepEqual(v({mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]}),{},'the recommended values store nothing');
+ assert.deepEqual(v({silence_duration_ms:800,idle_timeout_ms:10000}),{silence_duration_ms:800,idle_timeout_ms:10000});
+ for(const [raw,message] of [[{threshold:0.1},/Threshold must be between 0.3 and 0.9/],[{threshold:'abc'},/Threshold/],[{prefix_padding_ms:5000},/Prefix padding/],[{silence_duration_ms:100},/Silence duration must be between 300 and 1500 ms/],
+  [{idle_timeout_ms:2000},/Idle timeout must be between 5 and 30 seconds/],[{mode:'off'},/turn detection type/],[{eagerness:'max'},/eagerness/],[{functions_off:['search_knowledge']},/always on/],
+  [{functions_off:['make_payment']},/Unknown function/],[{voice:'marin'},/Unsupported/],[{mcp_servers:[{url:'https://x.example'}]},/MCP servers are coming soon/]] as any[])
+  assert.throws(()=>v(raw),(e:any)=>e instanceof SettingsError&&message.test(e.message),JSON.stringify(raw));
+});
+
+async function conversationFixture(workspace:any){
+ const f=memoryService({Workspace:[{id:'W1',owner_email:'owner@example.invalid',admin_emails:['admin@example.invalid'],member_emails:['agent@example.invalid'],...workspace}]});
+ const file='server/functions/manageVoiceConversation/entry.ts',deps:any={},audits:any[]=[];let user:any=null,auditFails=false;
+ for(const match of fsSync.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
+  const ref=match[2];
+  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
+  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user};
+  else if(ref.endsWith('/shared/staff-audit.ts'))deps[ref]={recordStaffAudit:async(_s:any,input:any)=>{if(auditFails)throw Error('audit store down');audits.push(input);}};
+  else deps[ref]=await import(toUrl(pathMod.resolve(pathMod.dirname(file),ref)).href);
+ }
+ const handler=(await loadSource(file,deps)).default;
+ const call=async(as:any,body:any)=>{user=as;const r=await handler(new Request('https://engage.example/api/test',{method:'POST',body:JSON.stringify({workspaceId:'W1',...body})}));const text=await r.text();return {status:r.status,data:JSON.parse(text),text};};
+ return {...f,call,audits,failAudit:(v:boolean)=>{auditFails=v;}};
+}
+const OWNER={role:'user',email:'owner@example.invalid'},ADMIN={role:'user',email:'ADMIN@example.invalid'},AGENT={role:'user',email:'agent@example.invalid'},STAFF={role:'admin',email:'staff@detent.invalid'};
+
+test('conversation behaviour API: owner and admins change it, other users read only, reset restores the recommended settings',async()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const f=await conversationFixture({});
+ const first=await f.call(OWNER,{action:'get'});
+ assert.equal(first.status,200);assert.equal(first.data.canEdit,true);assert.equal(first.data.customised,false);
+ assert.deepEqual(first.data.settings,{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},'defaults are today\'s values');
+ assert.ok(first.data.functions.find((x:any)=>x.key==='search_knowledge').locked);
+ const read=await f.call(AGENT,{action:'get'});assert.equal(read.status,200);assert.equal(read.data.canEdit,false,'an agent user sees the settings read-only');
+ const refused=await f.call(AGENT,{action:'save',settings:{silence_duration_ms:900}});assert.equal(refused.status,403);
+ assert.equal((await f.call(AGENT,{action:'reset'})).status,403);
+ assert.equal((await f.call({role:'user',email:'stranger@example.invalid'},{action:'get'})).status,403);
+ assert.equal(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],undefined,'nothing written by a refused call');
+ const bad=await f.call(OWNER,{action:'save',settings:{silence_duration_ms:50}});assert.equal(bad.status,400);assert.match(bad.data.error,/Silence duration/);
+ const saved=await f.call(ADMIN,{action:'save',settings:{...first.data.settings,silence_duration_ms:900,idle_timeout_ms:15000,functions_off:['shop']}});
+ assert.equal(saved.status,200,saved.text);assert.equal(saved.data.customised,true);
+ assert.deepEqual(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],{silence_duration_ms:900,idle_timeout_ms:15000,functions_off:['shop']},'only the changes are stored');
+ const reset=await f.call(OWNER,{action:'reset'});assert.equal(reset.status,200);
+ assert.equal(f.tables.Workspace[0][VOICE_CONVERSATION_FIELD],null);assert.equal(reset.data.settings.silence_duration_ms,650);
+ assert.deepEqual(liveTurnDetection('speakerphone',readVoiceConversation(f.tables.Workspace[0])),liveTurnDetection('speakerphone'),'after reset the session is the default one');
+});
+
+test('MCP servers: off until Detent staff allow them (audited), owners cannot add one even by direct API call, nothing secret is ever returned',async()=>{
+ const f=await conversationFixture({});
+ const got=await f.call(OWNER,{action:'get'});
+ assert.equal(got.data.mcp.allowed,false);assert.equal(got.data.mcp.message,'Not available yet. Connecting your own MCP servers is coming soon.');
+ for(const action of ['add_mcp_server','save_mcp_server'])
+  {const r=await f.call(OWNER,{action,server:{label:'CRM',url:'https://mcp.example.com',authorization:'Bearer synthetic-secret-1'}});assert.equal(r.status,403,action);assert.equal(r.data.mcpGate,false);}
+ const viaSave=await f.call(OWNER,{action:'save',settings:{mcp_servers:[{url:'https://169.254.169.254/'}]}});assert.equal(viaSave.status,403,'not through save either');
+ const ownerGate=await f.call(OWNER,{action:'set_mcp_gate',allowed:true});assert.equal(ownerGate.status,403,'only staff switch the gate');
+ assert.equal(f.tables.Workspace[0].mcp_servers_allowed,undefined);assert.equal(f.audits.length,0);
+ const on=await f.call(STAFF,{action:'set_mcp_gate',allowed:true,reason:'Pilot'});
+ assert.equal(on.status,200);assert.equal(on.data.mcp.allowed,true);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,true);
+ assert.deepEqual(f.audits.map(a=>[a.action,a.actor,a.before.allowed,a.after.allowed]),[['voice.mcp_servers_allowed','staff@detent.invalid',false,true]]);
+ // Gate on: still Coming soon. Nothing is stored and no MCP address or secret reaches a voice session.
+ const add=await f.call(OWNER,{action:'add_mcp_server',server:{label:'CRM',url:'https://mcp.example.com',authorization:'Bearer synthetic-secret-1'}});
+ assert.equal(add.status,409);assert.equal(add.data.comingSoon,true);
+ const all=JSON.stringify(f.tables)+add.text+(await f.call(OWNER,{action:'get'})).text;
+ assert.doesNotMatch(all,/synthetic-secret-1|mcp\.example\.com/);
+ assert.ok(!liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'',conversation:readVoiceConversation(f.tables.Workspace[0])}).tools.some((t:any)=>t.type!=='function'),'no MCP tool in a session');
+});
+
+test('v0.16.1 audit: the MCP switch never changes without its audit record; switched-off functions are named in the instructions; idle timeout is off by default',async()=>{
+ const f=await conversationFixture({});
+ f.failAudit(true);
+ const r=await f.call(STAFF,{action:'set_mcp_gate',allowed:true});
+ assert.equal(r.status,503);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,undefined,'the switch stays off when the audit cannot be written');
+ f.failAudit(false);
+ assert.equal((await f.call(STAFF,{action:'set_mcp_gate',allowed:true})).status,200);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,true);assert.equal(f.audits.length,1);
+ assert.equal(functionsOffInstructions({}),'','nothing added to the instructions by default');
+ const note=functionsOffInstructions({functions_off:['booking_options','conversation_guidance']});
+ assert.match(note,/overrides every instruction to call booking_options/);assert.match(note,/booking is not available in this voice call/);assert.match(note,/Do not call it/);
+ const got=await f.call(OWNER,{action:'get'});
+ assert.ok(got.data.functions.find((x:any)=>x.key==='booking_options').warning&&got.data.functions.find((x:any)=>x.key==='conversation_guidance').warning,'both switches carry a warning');
+ // Idle timeout is off by default, so the pacing and holding lines (tuned without it) are unchanged for every device.
+ for(const device of ['speakerphone','desktop','mobile','','wired_headset'])assert.equal('idle_timeout_ms' in (liveTurnDetection(device,readVoiceConversation({id:'w'})) as any),false,device);
+});
+
+// Build 6.1 sequencing (16/12/2026): an instant reply played from clips is still being heard after Live's own (cancelled)
+// audio is cleared, so the call stays 'speaking' until the browser says it has ended. Anything that waits for the call to
+// be free (a next-step message, a notice) then follows the instant reply instead of starting over it.
+test('6.1 sequencing: the call stays speaking while an instant reply plays from clips, until the browser reports it ended',async()=>{
+ const c=localBrain();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ assert.equal(c.states.at(-1),'speaking');
+ // Live's own reply is cancelled and cleared: the provider reports its buffer cleared and stopped.
+ await c.brain.handle({type:'output_audio_buffer.cleared'});await c.brain.handle({type:'output_audio_buffer.stopped'});
+ assert.equal(c.states.at(-1),'speaking','Still speaking: the instant reply is still playing in the browser');
+ c.brain.localInstantDone();
+ assert.equal(c.states.at(-1),'listening','Free once the instant reply has ended');
+ await c.brain.handle({type:'output_audio_buffer.cleared'});assert.equal(c.states.at(-1),'listening');
+ // The visitor talking over it ends it at once; a cut reply does too.
+ const spoke=localBrain();
+ await spoke.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await spoke.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ await spoke.brain.handle({type:'input_audio_buffer.speech_started'});await spoke.brain.handle({type:'output_audio_buffer.cleared'});
+ assert.equal(spoke.states.at(-1),'listening');
+ const cut=localBrain();
+ await cut.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await cut.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ cut.brain.localInstantCut();await cut.brain.handle({type:'output_audio_buffer.cleared'});
+ assert.equal(cut.states.at(-1),'listening');
+ // No holding line is cued once the instant reply has started.
+ assert.deepEqual(c.cues.filter(cue=>cue!=='stop'),[]);
+});
+
+// Build 6.1 sequencing (product owner's timing rules, 16/12/2026): a holding line only when the answer has not begun by
+// the 2 s mark from the visitor's end of speech, then the next line of the rotation in turn (no repeats, never two at
+// once) until the answer starts, when they stop. With the default timings: the end-of-speech event comes 650 ms after
+// the visitor stops, and the cue goes 250 ms before the mark so the clip is heard by 2 s.
+test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a clean stop when the answer starts',async()=>{
+ const {voiceHoldAfterMs,HOLD_START_MS}=await import('../../server/shared/holding-lines.mjs');
+ const {HOLDING_AFTER_MS,LOCAL_HOLDING_AFTER_MS,LIVE_SPEAKER_SILENCE_MS}=await import('../../server/runtime/live-brain-voice.ts');
+ assert.equal(HOLD_START_MS,2000);assert.equal(HOLDING_AFTER_MS,voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS));assert.equal(LOCAL_HOLDING_AFTER_MS,HOLDING_AFTER_MS);
+ assert.equal(LIVE_SPEAKER_SILENCE_MS+HOLDING_AFTER_MS+250,2000,'Cued so the line is heard at the 2 s mark from the end of speech');
+ const lines=['One moment while I check.','Just checking that now.','Bear with me a moment.'];let next=0;
+ const cues:{line:string,at:number}[]=[];const t0={at:0};
+ const localHolding={ready:()=>true,play:(line:string)=>{cues.push({line,at:Date.now()-t0.at});return true;},stop:()=>{cues.push({line:'stop',at:Date.now()-t0.at});}};
+ const brain:any=createLiveVoiceBrain({send:()=>{},tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},holdingLine:()=>lines[next++%lines.length],localHolding});
+ t0.at=Date.now();await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ // A lookup starting early does not bring the line forward any more.
+ await brain.handle({type:'response.output_item.added',response_id:'r1',item:{type:'function_call',name:'search_knowledge'}});
+ await pause(HOLDING_AFTER_MS-150);assert.deepEqual(cues,[],'Nothing before the 2 s mark');
+ await pause(250);assert.equal(cues.length,1,'The first line at the 2 s mark');
+ assert.ok(cues[0].at>=HOLDING_AFTER_MS-5&&cues[0].at<HOLDING_AFTER_MS+150,'Cued at '+cues[0].at+' ms after the end-of-speech event');
+ await pause(3100);assert.equal(cues.length,2,'The next line of the rotation follows');
+ assert.notEqual(cues[1].line,cues[0].line,'Never the same line twice');
+ // Live's answer starts: the rotation stops at once and no further line is cued.
+ await brain.handle({type:'response.output_audio_transcript.delta',response_id:'r2',delta:'Yes'});
+ await pause(3200);assert.deepEqual(cues.slice(2).filter(c=>c.line!=='stop'),[],'No hold statement once the answer has started');
+});

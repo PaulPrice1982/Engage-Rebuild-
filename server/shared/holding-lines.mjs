@@ -86,3 +86,19 @@ export function nextHoldingLine(used = [], { lines = ALL_HOLDING_LINES, random =
   const pool = open.flatMap(([, group]) => group);
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
 }
+
+// Build 6.1 sequencing (product owner, 16/12/2026): the answer is due within 2 s. Only when it will take longer do the
+// holding lines start, at the 2 s mark, then rotate (no repeats, never two at once) until the answer starts, when they
+// stop at once. Nothing ever talks or types over anything else.
+// HOLD_START_MS: when the first holding line is seen or heard, from the visitor sending (text) or finishing speaking
+// (voice). TEXT_HOLD_AFTER_MS: the chat draws its line this long after sending, so it is on screen by the 2 s mark.
+// VOICE_HOLD_LEAD_MS: a spoken line is cued this much before the mark, for the cue to reach the browser and start.
+// HOLD_ROTATE_MS: the next line in typed chat (start to start). HOLD_GAP_MS: the pause after a spoken line ends before
+// the next one, while the answer is still not ready.
+export const HOLD_START_MS = 2000;
+export const TEXT_HOLD_AFTER_MS = 1900;
+export const VOICE_HOLD_LEAD_MS = 250;
+export const HOLD_ROTATE_MS = 3000;
+export const HOLD_GAP_MS = 1200;
+// The wait from the voice model's end-of-speech event (which comes `silenceMs` after the visitor stops) to the cue.
+export const voiceHoldAfterMs = (silenceMs = 650) => Math.max(0, HOLD_START_MS - Math.max(0, Number(silenceMs) || 0) - VOICE_HOLD_LEAD_MS);

@@ -10,7 +10,7 @@ import {tenantCapability,providerReady} from './capabilities.ts';
 import {elevenLabsEnabled,elevenSpeech,recordElevenUsage} from './elevenlabs.ts';
 import {openAIRequest} from './voice.ts';
 import {recordSpeechUsage} from './usage.ts';
-import {approvedSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
+import {approvedSpeech,liveCallSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
 import {realtimeRenderer,checkedRender,audioTranscriber,nativeRenderable,NATIVE_CLAIMS_CAPABILITY} from './native-claims.ts';
 import {liveEngineEnabled} from './live-switch.ts';
 import {defaultAnswerStore,evidenceFingerprint,invalidateAnswerCache,listAnswers,recentQuestionCounts,spokenAnswers} from './answer-cache.ts';
@@ -56,6 +56,9 @@ export function prewarmVoices(service:any,workspace:any,{env=process.env}:{env?:
  // voice name (local-voice-clips.ts), so that voice is recorded too whenever ChatGPT Live voice is on.
  const live=apiKey&&liveEngineEnabled(env)?speechVoice(workspace,{realtime:true}):null;
  if(live&&!voices.some(v=>v.provider===live.provider&&v.model===live.model&&v.voice===live.voice))voices.push(openai(live));
+ // 2026.12.16 voice speed: the voice a Live call plays its recordings in is listed first, so prewarmSpeech records its
+ // holding lines and instant replies before anything else after the voice changes.
+ if(live){const index=voices.findIndex(v=>v.provider===live.provider&&v.model===live.model&&v.voice===live.voice);if(index>0)voices.unshift(...voices.splice(index,1));}
  return voices;
 }
 
@@ -83,8 +86,9 @@ export async function approvedSpeechInputs(service:any,workspace:any,{callback=c
 
 export async function prewarmWorkspaceSpeech(service:any,workspace:any,{store=defaultSpeechStore(),voices=prewarmVoices(service,workspace),load=(()=>approvedSpeechInputs(service,workspace)) as ()=>Promise<any>,cap=SPEECH_CACHE_CAP}:{store?:SpeechStore,voices?:any[],load?:()=>Promise<any>,cap?:number}={}){
  // Without a usable voice nothing can be recorded; any earlier recordings are no longer used.
- const texts=voices.length?approvedSpeech(workspace,await load()):[];
- return prewarmSpeech({store,workspace,texts,voices,cap});
+ const inputs=voices.length?await load():null;
+ const texts=inputs?approvedSpeech(workspace,inputs):[];
+ return prewarmSpeech({store,workspace,texts,voices,cap,priority:inputs?liveCallSpeech(workspace,inputs):[]});
 }
 
 // Fire and forget after a publish. Outside the request's transaction; the read waits for the request's workspace

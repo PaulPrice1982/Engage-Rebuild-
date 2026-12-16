@@ -3,6 +3,33 @@ import {Volume2} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 
+// 2026.12.16 voice speed: the sample for a voice is fetched as soon as the voice is chosen (this component is mounted
+// again for every choice) and kept for the page's lifetime, so Test voice plays at once and a voice chosen again is
+// never fetched twice. A failed fetch is forgotten, so pressing Test voice tries again and shows the error.
+// v0.12.2 (QA): the fetch on choice is a prefetch: the server returns only a sample it already holds and never asks a
+// provider or counts usage, so browsing voices costs nothing. Only pressing Test voice records a new sample.
+const samples=new Map();
+const MAX_SAMPLES=24;
+export function fetchVoiceSample(workspaceId,settings,{prefetch=false}={},invoke=base44.functions.invoke){
+ const key=workspaceId+'\n'+JSON.stringify(settings);
+ const entry=samples.get(key);
+ if(entry){
+  samples.delete(key);samples.set(key,entry);
+  // A press while a prefetch is out uses its sample, or records one if the server held none.
+  if(entry.prefetch&&!prefetch)return entry.request.catch(()=>{if(samples.get(key)===entry)samples.delete(key);return fetchVoiceSample(workspaceId,settings,{},invoke);});
+  return entry.request;
+ }
+ const request=invoke('configureTenantPreferences',{workspaceId,action:'preview',settings,...(prefetch?{prefetch:true}:{})}).then(({data})=>{
+  if(!['audio/mpeg','audio/wav'].includes(data?.mimeType)||!data.audio)throw Error('No playable audio returned.');
+  return data;
+ });
+ const item={request,prefetch};
+ request.then(()=>{item.prefetch=false;},()=>{if(samples.get(key)===item)samples.delete(key);});
+ samples.set(key,item);
+ while(samples.size>MAX_SAMPLES)samples.delete(samples.keys().next().value);
+ return request;
+}
+
 export default function VoicePreview({workspaceId,settings,disabled=false}){
  const audio=useRef(null),active=useRef(false),pending=useRef(false);
  const [state,setState]=useState('idle'),[error,setError]=useState(''),[sample,setSample]=useState('');
@@ -14,6 +41,8 @@ export default function VoicePreview({workspaceId,settings,disabled=false}){
    if(clip){clip.onended=null;clip.onerror=null;clip.pause();}
   };
  },[]);
+ // Fetch the chosen voice's sample in the background; errors are shown only when Test voice is pressed.
+ useEffect(()=>{if(!disabled&&workspaceId)fetchVoiceSample(workspaceId,settings,{prefetch:true}).catch(()=>{});},[]);
 
  async function play(){
   if(pending.current)return;
@@ -28,9 +57,8 @@ export default function VoicePreview({workspaceId,settings,disabled=false}){
   setError('');
   try{
    if(!audio.current){
-    const {data}=await base44.functions.invoke('configureTenantPreferences',{workspaceId,action:'preview',settings});
+    const data=await fetchVoiceSample(workspaceId,settings);
     if(!active.current)return;
-    if(!['audio/mpeg','audio/wav'].includes(data?.mimeType)||!data.audio)throw Error('No playable audio returned.');
     const clip=new Audio('data:'+data.mimeType+';base64,'+data.audio);
     clip.onended=()=>{if(active.current)setState('idle');};
     clip.onerror=()=>{if(active.current){audio.current=null;setState('idle');setError('The sample couldn’t be played. Try again.');}};

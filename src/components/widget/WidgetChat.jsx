@@ -1,6 +1,6 @@
 import {emailDisplay,emailCaption} from '@/lib/contactDisplay';
 import NextStepText from './NextStepText';
-import {ALL_HOLDING_LINES,nextHoldingLine} from '../../../server/shared/holding-lines.mjs';
+import {ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS} from '../../../server/shared/holding-lines.mjs';
 // The line ends with an ellipsis on screen while the reply is being checked.
 const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
 import ConversationForm from './ConversationForm';
@@ -52,6 +52,13 @@ const createVisitorId = () => randomId();
 // an error or nothing; typing carries on. lib/deviceSupport.js uses the same words.
 const VOICE_NEEDS_HTTPS = 'Voice needs a secure (https) page. You can keep typing here.';
 const insecurePage = () => { try { return window.isSecureContext === false; } catch { return false; } };
+// Build 6.1: the microphone prompt (same words as ./micPrompt.js, checked by tests/customer-ui.mjs). When the browser has
+// not been given the microphone yet, pressing Start voice also shows this line in the chat, so the browser's question
+// makes sense; when the browser refuses, the voice hooks return the same line with the steps to allow it, and it is
+// shown in the chat too (text mode and phone full screen alike). The check never delays the microphone request.
+const MIC_PROMPT = 'To get started, enable microphone access.';
+const MIC_ASK = MIC_PROMPT + ' When your browser asks, choose Allow.';
+const micPermission = async () => { try { const status = await (typeof navigator === 'undefined' ? null : navigator)?.permissions?.query?.({ name: 'microphone' }); return status?.state || ''; } catch { return ''; } };
 
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
@@ -86,6 +93,14 @@ const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{ret
 const withoutSources=message=>{if(!message||typeof message!=='object'||!('sources' in message))return message;const copy={...message};delete copy.sources;return copy;};
 // Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
 const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
+// Build 6.1 sequencing (16/12/2026): resolves once what was just added has been drawn (two frames), or after 50 ms at
+// most (a hidden tab draws no frames). The checked reply replaces an instant reply only after the instant reply is on
+// screen, so the two are never drawn over each other, and the checked reply is held back by one frame at most.
+export const afterPaint=()=>new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve(undefined);}};
+ try{const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);frame(()=>frame(finish));setTimeout(finish,50);}catch{finish();}});
+// Build 6.1 sequencing: the rotating holding line shows only while nothing of the reply is on screen yet. Once an instant
+// or early reply is showing, no hold statement is drawn under or over it.
+export const showsHoldingLine=({busy,restoring=false,slowReply,messages=[]})=>!!busy&&(!!restoring||(!!slowReply&&!messages.some(m=>m?.early)));
 function reportDisplayed(sentAt,body,shownMs=null){
  try{
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
@@ -177,7 +192,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // page and scrolls the launcher's panel, so the chat showed shifted up and left inside its panel, the first message cut
   // off and an empty band at the bottom, until the next message scrolled it back.
   const showLatest = (behavior = 'auto') => {const box=historyRef.current;if(!box)return;atLatestRef.current=true;const top=Math.max(0,box.scrollHeight-box.clientHeight);if(typeof box.scrollTo==='function')box.scrollTo({top,behavior});else box.scrollTop=top;};
-  // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
+  // Holding line: shown only when the reply is still not on screen at the 2 s mark (Build 6.1), so instant replies never flash it.
   const [slowReply, setSlowReply] = useState(false);
   // v0.14: a varied holding line, never the same twice running (Live's own line replaces it when it arrives).
   // RC2.1: the shared set of 50 (server/shared/holding-lines.mjs), none repeated in a conversation until all are used,
@@ -197,7 +212,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     sayLine(SWITCHED_OFF_LINE);
     if (framed) notifyOff();
   };
-  const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
+  const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else if (String(message || '').startsWith(MIC_PROMPT)) voiceBusy(message); else setError(message); };
   // Build five (widget branding): the business's colour and logo as last reported. They start from the configuration
   // the chat opened with and follow a newly saved colour or logo without a page reload (see the refresh below).
   // Build six: plus the banner, banner text, background and text colours (savedColours: only the ones set).
@@ -309,8 +324,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, []);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
-    const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));
-    const timer=setTimeout(()=>setSlowReply(true),500);
+    // Build 6.1 sequencing (product owner, 16/12/2026): replaces the line at half a second. The answer is due within 2 s;
+    // only when it is not on screen by then does the holding line appear, at the 2 s mark (TEXT_HOLD_AFTER_MS, drawn by
+    // 2 s), then change to the next line of the rotation every HOLD_ROTATE_MS (one line at a time, in place, never a
+    // repeat) until the answer starts, when it goes at once (showsHoldingLine).
+    const pick=()=>{const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));};
+    let timer=setTimeout(function hold(){if(!busyRef.current)return;pick();setSlowReply(true);timer=setTimeout(hold,HOLD_ROTATE_MS);},TEXT_HOLD_AFTER_MS);
     return ()=>clearTimeout(timer);
   }, [busy]);
 
@@ -353,16 +372,19 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         conversationRef.current = data.conversationId;
         tokenRef.current = data.sessionToken || tokenRef.current;
         try { sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
-        setMessages(prev=>[...prev,{role:'agent',content:data.answer,early:true}]);
+        // Build 6.1 sequencing: a holding line from the server is not shown as a second hold statement: the chat's own
+        // rotating line covers the wait from the 2 s mark. A real early reply is shown as a message.
+        if(!data.holding)setMessages(prev=>[...prev,{role:'agent',content:data.answer,early:true}]);
         earlyMs=Math.round(now()-sentAt);
-        const early=data;
+        const early=data,painted=afterPaint();
         const pushed=response?.rest?await response.rest:null;
         const pushedOutcome=pushed?collectedOutcome(pushed.status,pushed.data):undefined;
         const full=pushedOutcome!==undefined?pushedOutcome:await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
         // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
-        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
+        if(!full){setMessages(prev=>early.holding?[...prev,{role:'agent',content:SLOW_REPLY}]:prev.map(m=>m.early?{...m,early:false}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
         data=full;
+        await painted;
         setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
       }
       if (data?.error) throw new Error(data.error);
@@ -639,12 +661,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const voiceNoticeSeen=()=>{try{return sessionStorage.getItem(VOICE_NOTICE_KEY)==='1';}catch{return false;}};
   // Build six speed: the press is marked for the start-up timing (liveVoice.js VOICE_START_MARK), and switching a typed
   // conversation to voice runs alongside the microphone and connection setup instead of before it.
-  const startVoice=async()=>{try{performance.clearMarks?.(VOICE_START_MARK);performance.mark?.(VOICE_START_MARK);}catch{}unlockAudio({recording:true});cancelAppointmentClose();setError('');
+  const startVoice=async()=>{try{performance.clearMarks?.(VOICE_START_MARK);performance.mark?.(VOICE_START_MARK);}catch{}unlockAudio({recording:true});cancelAppointmentClose();setError('');askForMic();
     const switching=naturalVoice&&conversationRef.current?base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{}):null;
     if(naturalVoice)liveVoice.start(switching);else voice.start();};
   // The microphone button: on an insecure page nothing can start; the first time in this session the voice privacy
   // notice opens instead (the microphone is not requested); after that it starts voice straight away.
   const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
+  // Build 6.1: not awaited, so the microphone is still requested inside the tap (iPad and iPhone).
+  const askForMic=()=>{void micPermission().then(state=>{if(state==='prompt')voiceNotice({id:'mic-prompt',text:MIC_ASK});});};
   // After Continue and start voice the notice closes: focus goes to the microphone button at once (not to the page
   // body), then to End voice as soon as the call is on. Never scrolls (preventScroll).
   // Build six: with voice ready there are two voice buttons, the labelled one above the conversation's actions and,
@@ -750,7 +774,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         ))}
 
         {/* L8: no live region of its own: the conversation log around it already announces it once, as it appears. */}
-        {busy && (restoring || slowReply) && (
+        {showsHoldingLine({busy,restoring,slowReply,messages}) && (
           <div data-holding="" className="flex items-start gap-2">
             <img src={logo} alt="" aria-hidden="true" data-message-logo="" onError={logoFailed} className="mt-0.5 h-7 w-7 shrink-0 rounded-full border border-border bg-white object-contain"/>
             <div className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
@@ -820,7 +844,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           </div>}
           <button type="button" ref={endVoiceRef} data-voice-end="" className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-4 w-4" aria-hidden="true"/>End voice</button>
         </div>
-        {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
+        {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" data-voice-caption="" className="kb-voice-caption mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
         </section>}
         {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
         <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[color:var(--kb-focus,#0E1B2A)]">

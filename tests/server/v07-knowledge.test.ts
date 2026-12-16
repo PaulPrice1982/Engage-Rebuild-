@@ -227,9 +227,15 @@ test('Find suggestions: uploaded transcripts and spreadsheets feed the shared an
  const gaps=await proposals.listProposals(service,ws,{type:'quick_reply',status:'needs_answer'});
  assert.ok(gaps.items.some((p:any)=>/shoes/i.test(p.canonical_intent)),'the Knowledge page lists it under Find suggestions');
  assert.ok(!list.items.some((p:any)=>/car park/i.test(p.canonical_intent)),'an expired upload is not read');
- // Live conversations still need two separate visitors before a question is suggested (unchanged).
- const state=analysis.clusterBatch(analysis.newClusterState(),[{id:'x',created:'',outcome:false,messages:[{role:'visitor',content:'Do you open late on Thursdays?'},{role:'agent',content:'Let me check.'}]}]);
+ // Live conversations still need two separate visitors before a properly answered question is suggested.
+ // Changed 2026.12.16 (gaps, build 6.1): this check used an unanswered reply ("Let me check.", not grounded). The
+ // required behaviour is now that a question nothing answered is a gap worth suggesting even when one visitor asked
+ // it, so the two-visitor rule is checked with a grounded reply, and the unanswered one is checked to be suggested.
+ const state=analysis.clusterBatch(analysis.newClusterState(),[{id:'x',created:'',outcome:false,messages:[{role:'visitor',content:'Do you open late on Thursdays?'},{role:'agent',content:'Yes, until 8pm on Thursdays.',grounded:true}]}]);
  assert.equal(analysis.buildProposals(state,{covered:{replies:[],phrases:[]},knowledge:[],run:'r'}).quick.length,0);
+ const unanswered=analysis.clusterBatch(analysis.newClusterState(),[{id:'y',created:'',outcome:false,messages:[{role:'visitor',content:'Do you open late on Thursdays?'},{role:'agent',content:'Let me check.'}]}]);
+ const gap=analysis.buildProposals(unanswered,{covered:{replies:[],phrases:[]},knowledge:[],run:'r'}).quick;
+ assert.equal(gap.length,1);assert.equal(gap[0].gap_kind,'fallback');assert.equal(gap[0].recommended_fix,'knowledge');
 });
 
 // ---------- the visitor reply path ----------
