@@ -777,3 +777,23 @@ test('6.1.1 page links, voice, cards off: the approved page link appears on scre
  assert.ok(!/https?:/.test(spoken.turn.reply.answer),'No spoken address reaches the screen: '+spoken.turn.reply.answer);
  await c.stop();
 });
+
+// 6.1.1 (release audit, MAJOR 1): Live says the can't-help line but does not call booking_options with reason cant_help.
+// The server opens the callback form itself and the offer is said, so the visitor still has a way forward.
+test('6.1.1 can\'t help, voice: the line said with no tool call still opens the callback form and the spoken offer',async()=>{
+ const {CANT_HELP_LINE,CANT_HELP_OFFER_VOICE}=await import('../../server/shared/live-brain.ts');
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const before=c.sent().length;
+ c.speak('Do you do car hire?');c.respond([say(CANT_HELP_LINE)]);
+ const turn=await c.turn();
+ assert.equal(turn.reply.bd?.detailsRequired,true,'The callback form is on screen');assert.equal(turn.reply.bd?.requestType,'callback');
+ assert.equal(turn.reply.answer,CANT_HELP_LINE+' '+CANT_HELP_OFFER_VOICE,'The offer follows the line in the conversation');
+ assert.ok(c.sent().slice(before).some((e:any)=>e.type==='response.create'&&String(e.response?.instructions||'').includes(CANT_HELP_OFFER_VOICE.replace(/"/g,"'"))),'The offer is said');
+ // A greeting is not a can't-help case: no form.
+ c.speak('Hello there');c.respond([say('Hello! How can I help you today?')]);
+ const hello=await c.turn();
+ assert.ok(!String(hello.reply.answer||'').includes(CANT_HELP_OFFER_VOICE),'No offer is added after a greeting');
+ await c.stop();
+});

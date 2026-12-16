@@ -54,7 +54,7 @@ export const CHANGE_WORDS=/\b(?:change|update|correct|amend|edit|wrong|mistake|d
 export const ALREADY_SENT_LINE='Your details have already gone to the team, and they will be in touch soon.';
 export const CALLBACK_WORDS=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me)\b/i;
 // 6.1.1: the can't-help line as Live may type it (straight or curly apostrophe, "cannot").
-const saidCantHelp=(text:any)=>/\bunfortunately,? i (?:can(?:'|’)t|cannot) help you with that question\b/i.test(String(text||''));
+export const saidCantHelp=(text:any)=>/\bunfortunately,? i (?:can(?:'|’)t|cannot) help you with that question\b/i.test(String(text||''));
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.

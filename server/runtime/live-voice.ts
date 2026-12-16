@@ -47,7 +47,7 @@ import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE,m
 import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
-import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine} from '../shared/live-chat.ts';
+import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine,saidCantHelp} from '../shared/live-chat.ts';
 import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onFormChange} from '../shared/live-form.ts';
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
@@ -63,7 +63,7 @@ import {liveReplySource,replySource,webStepRecord} from '../shared/message-sourc
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
-import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL} from '../shared/live-brain.ts';
+import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
@@ -409,7 +409,7 @@ export function voiceReplyRecord({live,text,interrupted,formCut,figureCut,lookup
 }
 // A reply cut off before any words after its lookup ran (live-brain-voice.ts onDiscard): its sources and evidence are
 // dropped, so the next turn does not cite them.
-export function discardVoiceTurn(live:any){live.turnSources=[];live.evidence?.clear?.();live.links=[];live.linkLookups=[];}
+export function discardVoiceTurn(live:any){live.turnSources=[];live.evidence?.clear?.();live.links=[];live.linkLookups=[];live.cantHelp=false;}
 // The 15 second heartbeat of a Live voice call: the call ends when the assistant is switched off or the session is no
 // longer valid; otherwise the approved answers are refreshed, so a reply edited or withdrawn during the call applies.
 export const VOICE_HEARTBEAT_MS=15000;
@@ -711,6 +711,16 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(figureCut){text=[String(text||'').trim(),FIGURE_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
+    // 6.1.1 (release audit): Live said the can't-help line without calling booking_options with reason cant_help. The
+    // server opens the callback form itself and says the offer, so the visitor is never left without a way forward.
+    // Not when booking is switched off for voice or the platform guardrail is off; a minor or an answer-only visitor
+    // gets no form (booking_options refuses), and then nothing is added.
+    let cantHelpOffered=false;
+    if(!interrupted&&saidCantHelp(text)&&!live.cantHelp&&guardrails?.offerHandoffForMissingDetail!==false&&voiceToolAllowed('booking_options',voiceConversation)){
+     const offered:any=await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
+     if(offered?.method==='callback_request'&&live.formShown){sendProvider(sayExactly(CANT_HELP_OFFER_VOICE));text=String(text||'').trim()+' '+CANT_HELP_OFFER_VOICE;lastAgentText=text;cantHelpOffered=true;}
+    }
+    live.cantHelp=false;
     // Cards from this turn's tools: checked again, stored on the message and shown on screen while the reply is spoken.
     const cardTurn=finishCardTurn(live,workspace);
     // 6.1.1 page links with cards off: approved addresses from show_links are shown under the spoken reply (never said).
@@ -738,7 +748,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
     // Build six: a next-step message that matches is saved after the reply and said once the reply has been heard.
     const step=!interrupted&&String(text||'').trim()&&!formAsks.length?await nextStep(String(lastVisitor.text||'')).catch(()=>null):null;
-    return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved||pageLinks.length||spoken!==text?{answer:content}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
+    return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved||cantHelpOffered||pageLinks.length||spoken!==text?{answer:content}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
