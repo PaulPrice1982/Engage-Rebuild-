@@ -24,8 +24,11 @@ import {meaningEligible,meaningGuard,topicWords,onWarmCandidatesCleared} from '.
 
 export const MEANING_MODEL='text-embedding-3-small';
 const number=(value:any,fallback:number,low:number,high:number)=>{const n=Number(value);return value!==undefined&&value!==''&&Number.isFinite(n)&&n>=low&&n<=high?n:fallback;};
-// Cautious defaults (precision first). See scripts/measure-instant-hits.ts --meaning for the labelled set they were set on.
-export const MEANING_DEFAULTS={threshold:0.65,margin:0.05,timeoutMs:400};
+// Untuned at go-live (6.1.1): strict defaults, threshold 0.82 and margin 0.08, chosen for precision until they are
+// tuned against real embeddings. To tune, on a machine with the key:
+//   OPENAI_API_KEY=... node --import tsx scripts/measure-instant-hits.ts --meaning
+// then set ENGAGE_MEANING_THRESHOLD and ENGAGE_MEANING_MARGIN on the server (no code change needed).
+export const MEANING_DEFAULTS={threshold:0.82,margin:0.08,timeoutMs:400};
 export function meaningSettings(env:any=process.env){
  return {threshold:number(env.ENGAGE_MEANING_THRESHOLD,MEANING_DEFAULTS.threshold,0.3,0.99),margin:number(env.ENGAGE_MEANING_MARGIN,MEANING_DEFAULTS.margin,0,0.5),
   timeoutMs:number(env.ENGAGE_MEANING_TIMEOUT_MS,MEANING_DEFAULTS.timeoutMs,50,5000)};

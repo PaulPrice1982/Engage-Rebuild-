@@ -1196,9 +1196,13 @@ test('6.1.1 choice: threshold, a clear margin over a different answer, and the i
 });
 
 test('6.1.1 labelled set (TDR bridal replies and journeys): the meaning tier adds hits and no wrong answers',()=>{
- // The word double is not real embeddings; this proves the guards and the plumbing on the set, not the threshold.
+ // The word double is not real embeddings, so its scores say nothing about the threshold. At the strict go-live
+ // defaults it must add no wrong answer; at a deliberately loose setting it shows the guards alone keep every
+ // meaning hit right while adding hits.
  const vectors=new Map(meaningTexts().map(t=>[t,wordDouble(t)]));
- const result=measureMeaning({vectors,threshold:MEANING_DEFAULTS.threshold,margin:MEANING_DEFAULTS.margin});
+ const strict=measureMeaning({vectors,threshold:MEANING_DEFAULTS.threshold,margin:MEANING_DEFAULTS.margin});
+ assert.equal(strict.after.wrong,strict.before.wrong,'the defaults add no wrong answer');
+ const result=measureMeaning({vectors,threshold:0.6,margin:0.04});
  assert.ok(result.after.right>result.before.right,'more questions reach instant replies and the web');
  assert.equal(result.after.wrong,result.before.wrong,'no wrong answer is added by the meaning tier');
  for(const row of result.rows.filter(r=>r.how==='meaning'))assert.ok(row.accept.includes(row.after),row.text+' -> '+row.after);
