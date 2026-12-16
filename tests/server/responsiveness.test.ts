@@ -183,8 +183,10 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
  // early reply: the widget's own holding line is on screen, so no typed turn has nothing visible by 2 s.
  for(const path of ['typed_browser','typed_browser_buffered'])for(const r of result.rows.filter((x:any)=>x.path===path))
   assert.equal(r.nothing_by_2s,0,path+' '+r.cls+': nothing visible by 2 s in '+r.nothing_by_2s+' turns');
- // Live voice: on a slow first Live round the server cues a holding line from the rotation 850 ms after the end-of-speech
- // event (a recorded clip; 550 ms when the model says it), to be heard by the 2 s mark (live-brain-voice.ts), so turns with nothing heard by 2 s are reported here and bounded below.
+ // Live voice: on a slow first Live round the server cues a holding line from the rotation after the end-of-speech
+ // event, timed per call to be heard by the 2 s mark (live-brain-voice.ts callHoldTiming; with Engage's default 650 ms
+ // loudspeaker silence a recorded clip at 850 ms, 550 ms when the model says it), so turns with nothing heard by 2 s are
+ // reported here and bounded below.
  const silent=result.rows.filter((r:any)=>r.nothing_by_2s>0).map((r:any)=>r.path+' '+r.cls+': '+r.nothing_by_2s+' of '+r.samples+' turns with nothing heard by 2 s');
  if(silent.length)t.diagnostic(silent.join('\n'));
  // THE THRESHOLDS. Reported unless LATENCY_GATE (or GATE_DEFAULT) switches them on.
@@ -244,7 +246,9 @@ test('user voice targets (09/12/2026): instant 1 s on Engage time, validated 2 s
 });
 
 // User targets set on 09/12/2026: on a slow Live voice turn a line from the existing holding rotation is said in Live's
-// own voice 700 ms after the speech stops, unless Live has begun its reply, the visitor speaks again or a reply is forced.
+// own voice once the call's cue has passed (build 6.1: at the 2 s mark; build 6.2: timed per call by callHoldTiming,
+// 550 ms after the end-of-speech event at the default 650 ms silence), unless Live has begun its reply, the visitor
+// speaks again or a reply is forced.
 test('Live voice holding line: the rotation is said on a slow turn only, never repeated, and never over a forced reply',async()=>{
  const {createLiveVoiceBrain,HOLDING_AFTER_MS,liveVoiceHoldingMs}=await import('../../server/runtime/live-brain-voice.ts');
  const {nextHoldingLine,VOICE_HOLDING_LINES}=await import('../../server/shared/holding-lines.mjs');
@@ -253,6 +257,8 @@ test('Live voice holding line: the rotation is said on a slow turn only, never r
  // end-of-speech silence and the 250 ms for the line to start.
  // v0.8.1 (product owner: the 2 s is "heard by"; 1100 missed it on about a quarter of slow turns): the model-spoken line
  // is cued 550 ms after the end-of-speech event, for the model's ~500 ms to first audio; a recorded clip at 850 ms.
+ // Build 6.2: those are the values at the default 650 ms silence, and HOLDING_AFTER_MS is now only the fallback default;
+ // a live call passes its own cue from callHoldTiming (tested in live-voice-engine.test.ts).
  assert.equal(HOLDING_AFTER_MS,550);
  const env=process.env.LIVE_VOICE_HOLDING_MS;
  try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),550);}

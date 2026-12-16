@@ -564,7 +564,8 @@ test('6.1 sequencing: the call stays speaking while an instant reply plays from 
 // the 2 s mark from the visitor's end of speech, then the next line of the rotation in turn (no repeats, never two at
 // once) until the answer starts, when they stop. With the default timings: the end-of-speech event comes 650 ms after
 // the visitor stops, and the cue goes 500 ms before the mark so the clip is heard by 2 s (v0.8.1: was 250 ms, which
-// missed the mark on about a quarter of slow turns).
+// missed the mark on about a quarter of slow turns). Build 6.2: these are the fallback defaults; a live call uses the
+// cue for its own turn detection (callHoldTiming, tested below), which is the same at the default 650 ms silence.
 test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a clean stop when the answer starts',async()=>{
  const {voiceHoldAfterMs,voiceModelHoldAfterMs,HOLD_START_MS}=await import('../../server/shared/holding-lines.mjs');
  const {HOLDING_AFTER_MS,LOCAL_HOLDING_AFTER_MS,LIVE_SPEAKER_SILENCE_MS}=await import('../../server/runtime/live-brain-voice.ts');

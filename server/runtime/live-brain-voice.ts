@@ -129,10 +129,11 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
 export const FORCED_METADATA={engage:'forced'};
 // Holding line on slow turns (user targets set on 09/12/2026: instant replies under 1 s, replies that need validation
 // under 2 s, replies that need larger checks under 2.5 s, with something heard well before that). When Live has not
-// begun its own reply HOLDING_AFTER_MS after the visitor's speech stopped (no audio, no transcript, no tool call
-// arguments yet), and the turn has not been forced (instant or guarded reply), one short line from the existing
-// holding rotation (holdingLine: holding-lines.mjs nextHoldingLine over VOICE_HOLDING_LINES, the same lines Live is told
-// to use) is said in Live's own voice as an out-of-band response (conversation 'none': it is not added to the
+// begun its own reply holdingMs after the end-of-speech event (no audio, no transcript, no tool call arguments yet;
+// holdingMs is the call's model-spoken cue from callHoldTiming below, HOLDING_AFTER_MS only when none is passed), and the
+// turn has not been forced (instant or guarded reply), one short line from the existing holding rotation (holdingLine:
+// holding-lines.mjs nextHoldingLine over VOICE_HOLDING_LINES, the same lines Live is told to use) is said in Live's own
+// voice as an out-of-band response (conversation 'none': it is not added to the
 // conversation, carries no business claim and runs no tool). Live's own reply then follows as before: nothing it says,
 // looks up or saves is changed, and every guard, form rule and check still applies to it. A forced instant or guarded
 // reply clears the holding audio as it clears Live's own. LIVE_VOICE_HOLDING_MS sets the wait; 0 or off turns it off.
@@ -156,16 +157,18 @@ export const liveVoiceHoldingMs=(fallback:number=HOLDING_AFTER_MS)=>{const raw=S
 // Build six speed (2026.12.15): a holding line played in the visitor's browser from a pre-recorded clip (localHolding),
 // so it needs no model round. The server still chooses the line from the same rotation and still decides when one is
 // needed; the browser is told which clip to play through the call's status channel. Used only while the browser has the
-// clips (localHolding.ready()); otherwise the model-spoken holding line above is used, after HOLDING_AFTER_MS as before.
-// With clips the wait is LOCAL_HOLDING_AFTER_MS from the speech stopping (LIVE_VOICE_LOCAL_HOLDING_MS, 0 to 2000), so
-// the line is heard within 1 s of the visitor's end of speech: the turn-detection silence, this wait and the delivery.
+// clips (localHolding.ready()); otherwise the model-spoken holding line above is used, after holdingMs as before.
+// With clips the wait is localHolding.ms from the end-of-speech event (the call's clip cue from callHoldTiming below, or
+// LIVE_VOICE_LOCAL_HOLDING_MS, 0 to 2000, when set; LOCAL_HOLDING_AFTER_MS only when none is passed), so the line is
+// heard by the 2 s mark after the visitor's last word where the call's turn detection allows it: the end of turn, this
+// wait and the cue to sound.
 // A local holding line is never cancelled through the model: the browser stops it at once when Live's own audio starts,
 // when a reply clip arrives and when the visitor speaks; the server also tells it to stop when the visitor speaks or a
 // reply is forced (localHolding.stop()).
-// 50 ms: long enough for a reply that is already decided (a transcript that has arrived with an instant reply or a
-// guard) to stop the cue, short enough that the line is heard within 1 s at p95 with a 500 ms end-of-speech silence.
-// Build 6.1 sequencing: replaces 50 ms (the 2 s mark). v0.8.1: cued so the clip (cue to sound about 350 to 400 ms end to
-// end) is heard at about 1.75 s, by the 2 s mark.
+// Build six used a fixed 50 ms: long enough for a reply that is already decided (a transcript that has arrived with an
+// instant reply or a guard) to stop the cue. Build 6.1 sequencing replaced it with the 2 s mark; build 6.2 keeps 50 ms
+// as the floor of the per-call cue (holding-lines.mjs HOLD_CUE_FLOOR_MS). v0.8.1: cued so the clip (cue to sound about
+// 350 to 400 ms end to end) is heard at about 1.75 s, by the 2 s mark.
 // Build 6.2: LOCAL_HOLDING_AFTER_MS is only the fallback default, the cue for Engage's default 650 ms loudspeaker
 // silence: 2000 - 650 - 500 = 850 ms. A call uses its own cue (callHoldTiming, below); LIVE_VOICE_LOCAL_HOLDING_MS, when
 // set (0 to 2000), wins over it.

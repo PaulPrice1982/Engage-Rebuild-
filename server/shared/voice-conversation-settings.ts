@@ -7,6 +7,10 @@
 // are stored. With nothing stored the session is built exactly as before this change (live-brain-voice.ts
 // liveTurnDetection): loudspeakers use server VAD at threshold 0.6, 300 ms prefix padding and the tuned silence
 // (650 ms, or LIVE_VOICE_SILENCE_MS on Dev); headsets use semantic VAD at eagerness high. Reset clears the stored value.
+// Build 6.2: the effective turn detection also times each call's holding line (live-brain-voice.ts callHoldTiming,
+// holding-lines.mjs voiceHoldTiming): Silence duration, LIVE_VOICE_SILENCE_MS or the semantic eagerness move the cue so
+// it is heard by 2 s where it can be. At 650 ms that is 850 ms (recorded clip) and 550 ms (model-spoken) after the
+// end-of-speech event; the 2 s mark cannot be met from 1450 ms silence (clip), 1150 ms (model) or Low eagerness.
 //
 // MCP servers: not offered yet (MCP_STATUS below says why). Nothing here stores or returns a secret.
 export const VOICE_CONVERSATION_FIELD='live_voice_conversation';
