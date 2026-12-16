@@ -252,7 +252,7 @@ export async function runTool(name:string,args:any,deps:{search:(query:string,li
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
   const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>({source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900)}));
-  return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this. Do not guess or answer from general knowledge: follow CAN\'T HELP.'};
+  return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this: do not guess, and do not answer from general knowledge; follow CAN\'T HELP.'};
  }
  if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer helpfully and ask one useful question.'};
  if(name==='record_details'){
