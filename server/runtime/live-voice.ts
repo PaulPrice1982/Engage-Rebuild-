@@ -62,7 +62,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
-import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored,keepsBookingQuestion} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
@@ -611,8 +611,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   live.pace=(said:any)=>{const text=String(said?.text||lastVisitor.text||'');const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text});
    if(!gate.helpful)return null;
    const followUp=followUpAllowed({text,history:paceHistory,interest:gate.intent===true,conversation});
-   // 2026.12.16v0.79 (release audit, MAJOR): intent goes with it, so the flow's next required question is still asked.
-   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{}),...(gate.intent===true?{intent:true}:{})};};
+   // 2026.12.16v0.79 (release audit, MAJOR): intent goes with it, so the flow's next required question is still asked;
+   // v0.140: not on a specific request unless the visitor asked to book or be called (pace.ts keepsBookingQuestion).
+   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{}),...(keepsBookingQuestion({intent:gate.intent,text,asksToBook:bookingAsked(text)})?{intent:true}:{})};};
   const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
    const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText),reply:String(reply||''),ignored:questionIgnored({text:String(visitorText||''),history:paceHistory})});
    paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();

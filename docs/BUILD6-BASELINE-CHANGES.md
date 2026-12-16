@@ -160,6 +160,18 @@ question of the visitor's own, or a short no, ignores the assistant's question" 
 decline "When is the wedding?". Those three are now checked against an offer ("Would you like to book a fitting?");
 "not yet", "Maybe later" and "later." are still checked against the factual question.
 
+### Build 6.1.1 (2026.12.16v0.140): a specific request still asks nothing after interest
+
+Product owner, on review of v0.79: the price move above is not accepted. On a turn where the visitor makes a specific
+request (a price, links, "have you got", cost) the reply answers and asks no question, whatever the intent; the booking
+steps resume the next turn if there is interest and no decline. Only an explicit ask to book or be called may be
+followed by the next required booking question in the same turn (pace.ts keepsBookingQuestion, used by the turn plan,
+the typed strip, Live voice and the chatWithAgent instant path). evaluation/model-input-baseline-helpful-first.json is
+restored to its state before v0.79: bridal-checked-price and garden-checked-price request 2 say "Do not ask a question
+this turn" again. All three baselines are now as they were before v0.79. One test changed because the rule made it
+wrong: tests/server/e2e-voice.test.ts "6.1.1 audit, voice" (added in v0.79) expected the flow's question on a price
+question; it now expects none there and the flow's question on the next turn.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by

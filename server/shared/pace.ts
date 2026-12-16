@@ -24,7 +24,8 @@
 // when it asks none: after a specific request, never twice in a row, once a question is ignored or declined, and after
 // MAX_FOLLOW_UPS questions until the visitor shows interest. On such a turn a trailing question is removed from a typed
 // reply (live-chat.ts). 2026.12.16v0.79: after interest only "twice in a row" and a specific request still hold, and the
-// flow's own next question is never dropped (live-turn-plan.ts).
+// flow's own next question is not dropped (live-turn-plan.ts), except on a specific request (v0.140,
+// keepsBookingQuestion).
 import {questionLike} from './instant-match.ts';
 import {schedulingIntent} from './request-type.mjs';
 import {nonAnswer} from './conversation-state.ts';
@@ -86,6 +87,11 @@ export const followUpHeld=(follow:any,gate:any)=>!!follow&&!!gate?.helpful&&(fol
 const SPECIFIC=/\b(?:send|show|share|give|email)\s+(?:me|us)\b|\blinks?\b|\b(?:photos?|pictures?|pics|images?)\b|\bwhere can i (?:see|find|buy|view)\b|\bcan i see\b|\bhow much\b|\bprices?\b|\bcosts?\b|\bexpensive\b|\bfees?\b|\bquotes?\b|\bhave you got\b|\bdo you (?:have|sell|stock)\b|\bjust (?:the|send|show|give|tell)\b/i;
 const DECLINE=/\b(?:no,? thanks|no,? thank you|not now|rather not|prefer not|stop asking|too many questions|just answer|just tell me)\b/i;
 export const specificRequest=(text:any)=>SPECIFIC.test(String(text||'').replace(/[’]/g,"'"));
+// 2026.12.16v0.140 (product owner): whether this turn may still ask the flow's next required question when the stop rules
+// hold the assistant's own question. After interest, yes, except on a specific request (a price, links, "have you got"):
+// that reply answers and asks nothing, and the booking steps resume next turn. An explicit ask to book or be called
+// (asksToBook: live-turn-plan.ts bookingAsked) may always be followed by the next required booking question.
+export const keepsBookingQuestion=({intent,text,asksToBook=false}:{intent:any,text:any,asksToBook?:boolean})=>asksToBook||(intent===true&&!specificRequest(text));
 // 2026.12.16v0.74 (release audit): a short whole-message "not yet", "maybe later" or "later" declines.
 // 2026.12.16v0.79 (release audit, MAJOR): a short "no", "nah" or "nope" declines only when the assistant's last question
 // was an offer or invitation (book, appointment, call, see, would you like, shall I). To a factual question ("Is this

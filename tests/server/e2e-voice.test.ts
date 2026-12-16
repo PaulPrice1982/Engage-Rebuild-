@@ -806,7 +806,7 @@ test('6.1.1 can\'t help, voice: the line said with no tool call still opens the 
 
 // 2026.12.16v0.79 (release audit of v0.74, MAJOR): one ignored question and then interest no longer drops the flow's
 // next required question on a voice call.
-test('6.1.1 audit, voice: an ignored question earlier, then interest: the flow\'s next question is still given to Live',async()=>{
+test('6.1.1 audit, voice: an ignored question earlier, then interest: no question on the price turn, the flow\'s next question the turn after',async()=>{
  const workspace=await plainWorkspace({capabilities:['conversation_web_v1'],assistant_behaviour:{goal:'qualify_and_book',pace:'helpful_first',opening:'Hello, welcome to Harbour Gowns.'}});
  await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request',published_at:new Date().toISOString(),
   conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions from approved prices, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
@@ -815,7 +815,11 @@ test('6.1.1 audit, voice: an ignored question earlier, then interest: the flow\'
  c.speak('Hello');c.respond([say('Hello! Is this your first dress fitting?')]);await c.turn();
  c.speak('No');c.respond([say('Lovely, welcome.')]);await c.turn();
  c.speak('Do you do alterations?');c.respond([say('Yes, we do alterations in house.')]);await c.turn();
- const guided=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200. When is the wedding?');
- assert.ok(Array.isArray(guided.outputs[0].ask_next)&&guided.outputs[0].ask_next.length>0,'The flow\'s next question is still asked: '+JSON.stringify(guided.outputs[0]));
+ // 2026.12.16v0.140 (product owner): this test was wrong for the new rule, so it changes. A price question asks nothing,
+ // whatever the intent; the flow's next question comes the turn after.
+ const price=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200.');
+ assert.ok(!(price.outputs[0].ask_next||[]).length,'A specific request: no question this turn: '+JSON.stringify(price.outputs[0]));
+ const guided=await exchange(c,'That sounds lovely',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'Lovely. When is the wedding?');
+ assert.ok(Array.isArray(guided.outputs[0].ask_next)&&guided.outputs[0].ask_next.length>0,'The flow\'s next question is asked the turn after: '+JSON.stringify(guided.outputs[0]));
  await c.stop();
 });

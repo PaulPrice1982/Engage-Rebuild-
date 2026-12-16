@@ -37,7 +37,7 @@ import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY
 import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 // Build six: Helpful first pacing and next-step messages (pace.ts, next-step-turn.ts). Pure work on records already
 // loaded: no database read and no model call is added before the reply.
-import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace,followUpAllowed,questionIgnored} from './pace.ts';
+import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace,followUpAllowed,questionIgnored,keepsBookingQuestion} from './pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from './next-step-turn.ts';
 import {questionConcept,UNMAPPED_QUESTION,PREFERRED_LINE,HELPFUL_NO_STEP,HELPFUL_NO_STEP_NONE} from './live-turn-plan.ts';
 
@@ -407,7 +407,9 @@ export async function liveChatTurn(ctx:any){
  // false: THIS TURN says to do what was asked and ask nothing, and a trailing question is removed below.
  const paceHistory=(history||[]).map((m:any)=>({role:String(m.role||''),content:String(m.content||'')}));
  const followUp=gate.helpful?followUpAllowed({text:visitorText,history:paceHistory,interest:gate.intent===true,conversation}):undefined;
- const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires,...(followUp===false?{followUp}:{}),...(gate.intent===true?{intent:true}:{})}:null;
+ // 2026.12.16v0.140: intent here means "the flow's next required question may still be asked this turn".
+ const keepBooking=keepsBookingQuestion({intent:gate.intent,text:visitorText,asksToBook:bookingAsked(visitorText)});
+ const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires,...(followUp===false?{followUp}:{}),...(keepBooking?{intent:true}:{})}:null;
  // 2026.12.16v0.7: when the visitor's words enter a Conversation Web route, approved knowledge is read (cached per
  // knowledge revision) so the step's preferred response can be checked and given to Live before knowledge.
  if(graph&&!ctx.webPreferred?.answer&&selectRoute(graph,{message:visitorText,intent:classifyIntent(visitorText),intents:classifyIntents(visitorText),state:live.state}))
@@ -529,7 +531,7 @@ export async function liveChatTurn(ctx:any){
   // 6.1.1: on a turn where no question of its own is allowed (followUp false) any trailing question is removed too.
   // 2026.12.16v0.79 (release audit, MAJOR): after interest, a turn whose plan still asks the flow's next required question
   // keeps it.
-  const keepAsked=gate.intent===true&&(plan.askNext||[]).length>0;
+  const keepAsked=keepBooking&&(plan.askNext||[]).length>0;
   const qualifying=(sentence:string)=>(nextStepDue&&!!questionConcept(sentence,questions))||(followUp===false&&!keepAsked);
   const held=withoutPacedQuestion(answer,{isQualifying:qualifying});
   if(held.removed){answer=held.text;pacedRemoved=true;}

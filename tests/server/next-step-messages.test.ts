@@ -7,7 +7,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {blockedConversation,normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
-import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics,followUpAllowed,questionIgnored,specificRequest,MAX_FOLLOW_UPS,endsOnQuestion} from '../../server/shared/pace.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics,followUpAllowed,questionIgnored,specificRequest,MAX_FOLLOW_UPS,endsOnQuestion,keepsBookingQuestion} from '../../server/shared/pace.ts';
 import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
 import {liveTurnPlan,HELPFUL_FOLLOW_UP_LINE,HELPFUL_NO_QUESTION_LINE,HELPFUL_NO_STEP,HELPFUL_NO_STEP_NONE} from '../../server/shared/live-turn-plan.ts';
 import {buildInstructions,HELPFUL_FIRST_RULE,APPROVED_ANSWER_RETURN_HELPFUL,APPROVED_ANSWER_RETURN,cantHelpRule,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE,TOOLS} from '../../server/shared/live-brain.ts';
@@ -1052,4 +1052,41 @@ test('6.1.1 can\'t help, regional voice through chatWithAgent: the turn never re
  assert.ok(!String(body.answer||'').includes(CANT_HELP_OFFER)&&!String(body.answer||'').includes(CANT_HELP_OFFER_VOICE),'No can\'t-help offer from Live');
  const typed=await (await ctx.post(ctx.chat,{message:'Do you do car hire?',inputMode:'text'})).json();
  assert.equal(liveCalls,1,'The typed turn does reach Live');assert.equal(typed.answer,CANT_HELP_LINE+' '+CANT_HELP_OFFER);
+}));
+
+// 2026.12.16v0.140 (product owner, after the v0.79 baseline review): a specific request (price, links, "have you got",
+// cost) gets an answer and no question, whatever the intent; the booking steps resume the next turn. Only an explicit ask
+// to book or be called may be followed by the next required booking question in the same turn.
+test('6.1.1 v0.140: a specific request asks nothing even after interest; an explicit ask to book may ask the next booking question',()=>{
+ assert.equal(keepsBookingQuestion({intent:true,text:'How much does a gown cost?'}),false,'A price question');
+ assert.equal(keepsBookingQuestion({intent:true,text:'Can you send me links to your A-line dresses?'}),false,'Links');
+ assert.equal(keepsBookingQuestion({intent:true,text:'have you got any lace gowns'}),false,'Have you got');
+ assert.equal(keepsBookingQuestion({intent:true,text:'We would love to come in and try some dresses'}),true,'Interest, not a specific request');
+ assert.equal(keepsBookingQuestion({intent:false,text:'next June'}),false,'No interest');
+ assert.equal(keepsBookingQuestion({intent:true,text:'I want to book an appointment',asksToBook:true}),true,'An explicit ask to book');
+ assert.equal(keepsBookingQuestion({intent:true,text:'How much is it? I would like to book a fitting.',asksToBook:true}),true,'A price question with an explicit ask to book');
+});
+
+test('6.1.1 v0.140, Live typed: a price question after interest gets no question; the next turn gets the booking step\'s question; "I want to book" gets it at once',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;
+ try{
+  process.env.OPENAI_API_KEY='test-key';
+  const seen:string[]=[];let reply='';
+  useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+  const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});
+  const session:any={};
+  const turn=async(message:string,text:string,into=session)=>{reply=text;const body=await (await ctx.post(ctx.chat,{message,inputMode:'text',...into})).json();
+   if(body.conversationId){into.conversationId=body.conversationId;into.sessionToken=body.sessionToken||into.sessionToken;}return body;};
+  const thisTurn=()=>String(seen.at(-1)||'').split('THIS TURN (decided by the server')[1]||'';
+  await turn('We are hoping to come in and try some dresses','Wonderful, we would love to see you.');
+  const price=await turn('How much does a gown cost?','Our gowns vary by designer. When is the wedding?');
+  assert.match(thisTurn(),/Do not ask a question this turn/,'A price question after interest: no question');
+  assert.doesNotMatch(thisTurn(),/ask about only this/);
+  assert.equal(price.answer,'Our gowns vary by designer.','The trailing question is removed');
+  await turn('That sounds lovely','Lovely. When is the wedding?');
+  assert.match(thisTurn(),/If you ask a question this turn, ask about only this: /,'The next turn gets the booking step\'s question');
+  const other:any={};
+  await turn('I want to book an appointment','Of course. When is the wedding?',other);
+  assert.match(thisTurn(),/If you ask a question this turn, ask about only this: /,'An explicit ask to book gets the first required question at once');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 }));
