@@ -74,6 +74,36 @@ and Book actively baselines are unchanged (both PASS, 25 cases, 136 model reques
 The bridal preset (server/content/bridal-preset.json) is unchanged in this build. Removing its starter replies' booking
 questions would also change existing workspaces.
 
+### Build 6.1.1 (2026.12.16v0.68): do what was asked first; stop rules; the can't-help fallback
+
+Reported on the TDR pilot after 6.1: the assistant asked too many questions and held back what the visitor asked for
+(links to a product). The product owner also set the fallback for a question nothing answers. All three model-input
+baselines were rewritten (25 cases, 136 model requests each). The differences were checked one by one:
+
+- Every pace (plain, Book actively and Helpful first), every request: the FACTS line now ends "If neither covers it,
+  never answer from your own general knowledge and never guess: follow CAN'T HELP below." in place of "say you will
+  check with the team and offer to arrange that", and the new CAN'T HELP rule follows it: answer from an approved
+  answer, the business's preferred response, the core knowledge, then search_knowledge; when none answers, say exactly
+  "Unfortunately, I can't help you with that question." and call booking_options with reason "cant_help", which puts
+  the callback form on screen with the offer of a call from the team and no other question; not for greetings, thanks,
+  small talk, clarifying or questions about the conversation. booking_options gains the optional `reason` parameter
+  (enum cant_help) in every tool list. A search_knowledge call that finds nothing now tells the model to follow CAN'T
+  HELP (it said to check with the team); no case in the corpus hits it. No reply and no request count changed in the plain and Book actively
+  baselines; nothing else in them differs.
+- Helpful first only:
+  - HELPFUL FIRST now says to do what the visitor asks first (links, pages, photos, products, prices or booking given
+    in that reply, never held back for a question), to ask at most one short question and only when it helps the next
+    step, and never after a specific request, an ignored or declined question, or when wrapping up. The sector topics
+    line is kept.
+  - Item 1 is back to "Ask at most one question at a time, and only when it helps the visitor with what they asked."
+  - Item 5 becomes "give the answer in full, then ask a question only if THIS TURN allows one."
+  - Item 7: the follow-up line becomes "Do what the visitor asked first. You may then ask one short question about
+    their situation, only if it helps their next step (not a booking offer, not contact details)." When the stop rules
+    hold this turn's question (pace.ts followUpAllowed) the line is "Do exactly what the visitor asked in this reply
+    (links, products, prices or booking options) and answer it in full. Do not ask a question this turn."
+  - bridal-reply-to-own-question: the second reply is now "Thank you." (was "Thank you. What style are you thinking
+    of?"), because the reply before it already ended on a question (never two in a row). Same request count.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by
@@ -153,5 +183,17 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
   head with `list()`. No existing assertion changed.
 - tests/workspace-navigation.mjs and tests/customer-ui.mjs (v0.41): BookingMoveSwitch is added to the stubbed child
   components, like every other child.
+
+- 2026.12.16v0.68 (6.1.1), each because the product owner's decision made the old expectation wrong:
+  - tests/server/next-step-messages.test.ts, "6.1 Helpful first: the instructions require one relevant follow-up
+    question" (was lines 417-437): it asserted the replaced 6.1 wording ("end most replies with one short, relevant
+    question of your own"). Rewritten as "6.1.1 Helpful first: do what was asked first, at most one question and only
+    when it helps"; the sector topics checks are kept.
+  - tests/server/next-step-messages.test.ts, "6.1 Book actively and workspaces with no pace": the two frozen
+    instruction hashes are re-frozen, because the can't-help rule applies on every pace. It now also checks the rule is
+    there and "check with the team" is gone. The two turn plan hashes are unchanged.
+  - tests/server/next-step-console.test.ts: the pace option detail and the help checks matched the 6.1 copy ("answers
+    first, then asks one short, relevant follow-up question", "still asks that follow-up question"), which is
+    reworded. They now match the 6.1.1 copy, and check the 6.1 wording is gone.
 
 No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.

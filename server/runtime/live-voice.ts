@@ -61,7 +61,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
-import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
@@ -441,7 +441,10 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
    if(hit?.answer||(hit?.skipped&&hit.skipped!=='evidence_changed'))return hit;
    const book=typeof web==='function'?web():null;
    const webHit=book?voiceWebReply({web:book.web,checked:book.checked,workspace:workspace(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly,bookingAsked:bookingAsked(text),state:live.state}):null;
-   return webHit?.answer?webHit:hit;
+   // 6.1.1: under Helpful first an instant or Conversation Web reply is not followed by the unanswered question again: the
+   // visitor moved on, which counts as ignoring it (pace.ts followUpAllowed). Book actively keeps the re-ask.
+   const chosen=webHit?.answer?webHit:hit;
+   return chosen?.answer&&typeof live.pace==='function'&&live.pace({text})?{...chosen,said:chosen.answer}:chosen;
   },
   saveInstant:async({instant,text,message,timings}:any)=>{if(!message)return null;const said=String(instant.said||instant.answer);setLastReply(said);
    const current=workspace();
@@ -596,12 +599,18 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    voiceState:()=>entry.voiceState,visitorAt:()=>Number(lastVisitor.at)});
   // Build six: Helpful first on a Live voice call. The guidance tool is told whether a qualifying question or a booking
   // offer is allowed this turn (live-turn-plan.ts pace); what was asked is recorded after each reply.
-  const paceTexts:string[]=[];let paceTurn=0;
-  live.pace=(said:any)=>{const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text:String(said?.text||lastVisitor.text||'')});
-   return gate.helpful?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false}:null;};
+  // 6.1.1: paceHistory keeps this call's visitor and assistant turns so the guidance tool can apply the Helpful first
+  // stop rules (pace.ts followUpAllowed): no question after a specific request, twice in a row, once ignored or declined,
+  // or after three before the visitor shows interest.
+  const paceTexts:string[]=[];const paceHistory:{role:string,content:string}[]=[];let paceTurn=0;
+  live.pace=(said:any)=>{const text=String(said?.text||lastVisitor.text||'');const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text});
+   if(!gate.helpful)return null;
+   const followUp=followUpAllowed({text,history:paceHistory,interest:gate.intent===true,conversation});
+   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{})};};
   const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
-   const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText)});
-   paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();Object.assign(conversation,fields);return fields;};
+   const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText),reply:String(reply||''),ignored:questionIgnored({text:String(visitorText||''),history:paceHistory})});
+   paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();
+   paceHistory.push({role:'visitor',content:String(visitorText||'')},{role:'agent',content:String(reply||'')});if(paceHistory.length>80)paceHistory.splice(0,2);Object.assign(conversation,fields);return fields;};
   const holdingUsed:string[]=[];
   // Build six speed: while the browser holds the recorded holding clips, the rotation runs over those lines (none
   // repeated until all have been used) and the chosen line is cued to play in the browser (localHolding). Otherwise the

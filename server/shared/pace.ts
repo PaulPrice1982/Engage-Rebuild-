@@ -2,7 +2,8 @@
 //
 // helpful_first (the default for workspaces created from build six on, which carry assistant_pace 'helpful_first'
 // from customer-onboarding.ts, and for any workspace whose customer chooses it): the assistant helps first and earns the
-// right to push. It answers first, then asks one short, relevant follow-up question of its own (build 6.1). Enforced
+// right to push. It does what the visitor asked first and asks at most one short question of its own, only when it helps
+// (6.1.1, followUpAllowed below). Enforced
 // here, in code, on every channel:
 //  1. the business's own qualifying push (the question bank's next question as an instruction, a repeated unanswered
 //     question) waits until the visitor shows buying intent (asks about booking, appointments, availability, prices or
@@ -17,12 +18,15 @@
 // instruction wording changes.
 // Pace applies to the goals qualify_and_book and qualify_only; answer_only is unchanged.
 // Build 6.1: rules 1 and 2 hold the business's own qualifying push (the question bank's next question as an
-// instruction, a repeated outstanding question) and rule 3 the booking offer. They never stop the conversation itself:
-// under Helpful first the assistant still ends a reply with one short, relevant question of its own about the
-// visitor's situation, chosen for what they have said, how they feel and the business's sector (live-brain.ts
-// HELPFUL_FIRST_RULE, followUpTopics below). Only a booking or callback offer is removed from a reply (live-chat.ts).
+// instruction, a repeated outstanding question) and rule 3 the booking offer.
+// 6.1.1 (product owner, 16/12/2026): the assistant does what the visitor asked first and asks at most one question of its
+// own in a reply, only when it helps the next step (live-brain.ts HELPFUL_FIRST_RULE). followUpAllowed below decides
+// when it asks none: after a specific request, never twice in a row, once a question is ignored or declined, and after
+// MAX_FOLLOW_UPS questions until the visitor shows interest. On such a turn a trailing question is removed from a typed
+// reply (live-chat.ts).
 import {questionLike} from './instant-match.ts';
 import {schedulingIntent} from './request-type.mjs';
+import {nonAnswer} from './conversation-state.ts';
 
 export const PACES=['helpful_first','book_actively'] as const;
 export type Pace=typeof PACES[number];
@@ -67,6 +71,41 @@ export function paceGate({behaviour,conversation,turn,visitorTexts=[],text,asksT
 // shown interest. Book actively (gate.helpful false) is unchanged: nothing is held here.
 export const followUpHeld=(follow:any,gate:any)=>!!follow&&!!gate?.helpful&&(follow.key==='handoff_interest'||OFFER.test(String(follow.wording||''))?!gate.offerAllowed:(follow.repeat===true&&!gate.questionAllowed));
 
+// 6.1.1 (2026.12.16, product owner): when the assistant may ask a question of its own this turn under Helpful first. It
+// does what the visitor asked first, and asks nothing this turn when:
+//  - the visitor asked for something specific (links, pages, photos, products, prices: specificRequest);
+//  - its last reply already ended on a question (never two in a row);
+//  - the visitor has ignored or declined one of its questions in this conversation (answered it with a specific
+//    request, a non-answer or a refusal such as "no thanks" or "just the links please");
+//  - MAX_FOLLOW_UPS questions have been asked and the visitor has not yet shown interest (interest: paceGate's intent).
+//    After interest the booking steps may ask what they need, but every other rule above still applies.
+// history: this conversation's earlier messages, oldest first, this visitor message excluded. Only the assistant's replies
+// count: anything said before the visitor's first message (the opening greeting) is ignored. Pure: no read, no model call.
+const SPECIFIC=/\b(?:send|show|share|give|email)\s+(?:me|us)\b|\blinks?\b|\b(?:photos?|pictures?|pics|images?)\b|\bwhere can i (?:see|find|buy|view)\b|\bcan i see\b|\bhow much\b|\bprices?\b|\bjust (?:the|send|show|give|tell)\b/i;
+const DECLINE=/\b(?:no,? thanks|no,? thank you|not now|rather not|prefer not|stop asking|too many questions|just answer|just tell me)\b/i;
+export const specificRequest=(text:any)=>SPECIFIC.test(String(text||'').replace(/[’]/g,"'"));
+const declines=(text:any)=>DECLINE.test(String(text||'').replace(/[’]/g,"'"))||!!nonAnswer(String(text||''));
+export const MAX_FOLLOW_UPS=3;
+export const endsOnQuestion=(t:any)=>/\?\s*["'”’)]?\s*$/.test(String(t||'').trim());
+// conversation (optional): the stored record. pace_ignored and pace_followups (pacePatch) keep the ignored rule and the
+// count beyond the few messages of history a turn reads.
+export function followUpAllowed({text,history=[],interest=false,conversation=null}:{text:string,history?:{role:string,content:string}[],interest?:boolean,conversation?:any}){
+ if(specificRequest(text)||declines(text)||conversation?.pace_ignored===true)return false;
+ const said=history.filter(m=>m&&(m.role==='agent'||m.role==='visitor'));
+ const first=said.findIndex(m=>m.role==='visitor');
+ const replies=first<0?[]:said.slice(first);
+ const agent=replies.filter(m=>m.role==='agent');
+ if(agent.length&&endsOnQuestion(agent.at(-1)!.content))return false;
+ for(let i=0;i<replies.length-1;i++)if(replies[i].role==='agent'&&endsOnQuestion(replies[i].content)&&replies[i+1].role==='visitor'&&(specificRequest(replies[i+1].content)||declines(replies[i+1].content)))return false;
+ if(!interest&&Math.max(agent.filter(m=>endsOnQuestion(m.content)).length,Number(conversation?.pace_followups)||0)>=MAX_FOLLOW_UPS)return false;
+ return true;
+}
+// This visitor message ignores or declines the question the assistant's last reply ended on (recorded as pace_ignored).
+export function questionIgnored({text,history=[]}:{text:string,history?:{role:string,content:string}[]}){
+ const last=[...history].reverse().find(m=>m&&m.role==='agent');
+ return !!last&&endsOnQuestion(last.content)&&history.some(m=>m?.role==='visitor')&&(specificRequest(text)||declines(text));
+}
+
 // Build 6.1: what a good follow-up question is about in each sector (persona.ts SECTORS keys), for Helpful first.
 const FOLLOW_UP_TOPICS:Record<string,string>={
  bridal:'the wedding date or season, the dress styles they love, how the dress search is going and who is helping them choose',
@@ -84,11 +123,15 @@ export const followUpTopics=(sector:any)=>FOLLOW_UP_TOPICS[String(sector||'')]||
 // follow-up asked while the pace holds the business's own push (paced: false) is not counted, so it never delays the
 // booking offer once the visitor shows interest. A caller that cannot tell (Live voice) counts a question only after
 // buying intent and outside the current window.
-export function pacePatch({behaviour,conversation,turn,asked,offer,intent,paced}:{behaviour:any,conversation:any,turn:number,asked:boolean,offer:boolean,intent?:boolean,paced?:boolean}){
+// 2026.12.16v0.68 (6.1.1): reply is the reply sent this turn, counted in pace_followups when it ends on a question before
+// the visitor has shown interest; ignored records that the visitor ignored or declined a question (pace_ignored).
+export function pacePatch({behaviour,conversation,turn,asked,offer,intent,paced,reply,ignored}:{behaviour:any,conversation:any,turn:number,asked:boolean,offer:boolean,intent?:boolean,paced?:boolean,reply?:string,ignored?:boolean}){
  if(!helpfulFirst(behaviour))return {};
  const last=Number(conversation?.pace_question_turn);
  const counted=asked&&(paced!==undefined?paced:(intent===true||conversation?.pace_intent===true)&&(!Number.isFinite(last)||last<=0||turn-last>=PACE_GAP));
- return {...(counted?{pace_question_turn:turn}:{}),...(offer?{pace_offers:(Number(conversation?.pace_offers)||0)+1}:{}),...(intent&&conversation?.pace_intent!==true?{pace_intent:true}:{})};
+ const interested=intent===true||conversation?.pace_intent===true;
+ const followUps=reply!==undefined&&endsOnQuestion(reply)&&!interested?{pace_followups:(Number(conversation?.pace_followups)||0)+1}:{};
+ return {...followUps,...(ignored&&conversation?.pace_ignored!==true?{pace_ignored:true}:{}),...(counted?{pace_question_turn:turn}:{}),...(offer?{pace_offers:(Number(conversation?.pace_offers)||0)+1}:{}),...(intent&&conversation?.pace_intent!==true?{pace_intent:true}:{})};
 }
 
 // A trailing qualifying question or booking offer in a reply, removed when the pace does not allow one this turn. The

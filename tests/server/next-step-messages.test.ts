@@ -7,10 +7,10 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {blockedConversation,normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
-import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics} from '../../server/shared/pace.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics,followUpAllowed,questionIgnored,specificRequest,MAX_FOLLOW_UPS} from '../../server/shared/pace.ts';
 import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
-import {liveTurnPlan,HELPFUL_FOLLOW_UP_LINE} from '../../server/shared/live-turn-plan.ts';
-import {buildInstructions,HELPFUL_FIRST_RULE,APPROVED_ANSWER_RETURN_HELPFUL,APPROVED_ANSWER_RETURN} from '../../server/shared/live-brain.ts';
+import {liveTurnPlan,HELPFUL_FOLLOW_UP_LINE,HELPFUL_NO_QUESTION_LINE,HELPFUL_NO_STEP,HELPFUL_NO_STEP_NONE} from '../../server/shared/live-turn-plan.ts';
+import {buildInstructions,HELPFUL_FIRST_RULE,APPROVED_ANSWER_RETURN_HELPFUL,APPROVED_ANSWER_RETURN,cantHelpRule,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE,TOOLS} from '../../server/shared/live-brain.ts';
 import {normaliseAssistantBehaviour,assistantBehaviour,readAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
 import {newCustomer} from '../../server/shared/customer-onboarding.ts';
 import {TDR_NEXT_STEP_MESSAGES,seededNextSteps,configureDemoNextSteps} from '../../server/shared/configure-demo-next-steps.ts';
@@ -20,7 +20,7 @@ import {memoryService} from './helpers/memory-service.ts';
 import {loadSource} from './helpers/load-source.ts';
 import {fixture,withNonGuidedOrigin,PASSAGE} from './helpers/chat-fixture.ts';
 import {emptyThreads,settleThreads,voiceThreadsTurn,threadsInstructions,readThreads} from '../../server/shared/conversation-threads.ts';
-import {useLiveTurn} from '../../server/shared/live-chat.ts';
+import {useLiveTurn,liveTools} from '../../server/shared/live-chat.ts';
 import {earlyAnswerPayload} from '../../server/shared/early-answer.ts';
 import {hasAddress,withoutAddresses,spokenFor} from '../../server/shared/spoken-address.mjs';
 import {messageSourceLabel} from '../../server/shared/message-source.mjs';
@@ -414,24 +414,27 @@ test('a turn that sends a next-step message asks no question and makes no offer;
 // follow-up chosen for the situation, the visitor's feelings and the business's sector, and still offer a booking when
 // the moment is right. Book actively must not change.
 
-test('6.1 Helpful first: the instructions require one relevant follow-up question, by sentiment and sector, in text and voice',()=>{
- assert.match(HELPFUL_FIRST_RULE,/end most replies with one short, relevant question of your own/);
- assert.match(HELPFUL_FIRST_RULE,/how they feel \(anxious, excited, worried about budget or short of time/);
- assert.match(HELPFUL_FIRST_RULE,/this business's sector, worded naturally and never the same way twice/,'Varied, never templated');
- assert.match(HELPFUL_FIRST_RULE,/Never ask what they have already told you, never two questions at once, no interrogation, and none when they are wrapping up/);
+// 2026.12.16v0.68 (6.1.1): this test asserted the 6.1 wording ("end most replies with one short, relevant question of your
+// own"), which the product owner replaced after TDR testing: the assistant asked too many questions and held back what
+// the visitor asked for. The test was wrong after that decision, so it now asserts the 6.1.1 rule: do what was asked
+// first, at most one question and only when it helps, with the stop rules; sector topics are kept.
+test('6.1.1 Helpful first: do what was asked first, at most one question and only when it helps, in text and voice',()=>{
+ assert.match(HELPFUL_FIRST_RULE,/do what the visitor asks first\. When they ask for links, pages, photos, products, prices or booking, call the lookup, card or booking tool and give it in this reply; never hold it back for a question/);
+ assert.match(HELPFUL_FIRST_RULE,/Ask at most one short question in a reply, only when it helps their next step/);
+ assert.match(HELPFUL_FIRST_RULE,/never when they asked for something specific, ignored or declined your last question, or are wrapping up, and never ask what they have already told you/);
  assert.match(HELPFUL_FIRST_RULE,/When they ask to book, call booking_options straight away/,'Booking is still served at once');
- assert.doesNotMatch(HELPFUL_FIRST_RULE,/let them lead|Do not ask qualifying questions/,'No longer told to stay silent');
- assert.ok(!/—/.test(HELPFUL_FIRST_RULE+HELPFUL_FOLLOW_UP_LINE+followUpTopics('bridal')),'No em dashes');
+ assert.doesNotMatch(HELPFUL_FIRST_RULE,/end most replies|keep it a conversation/,'No longer told to end every reply on a question');
+ assert.ok(!/—/.test(HELPFUL_FIRST_RULE+HELPFUL_FOLLOW_UP_LINE+HELPFUL_NO_QUESTION_LINE+followUpTopics('bridal')),'No em dashes');
  assert.ok(HELPFUL_FIRST_RULE.length<800,'Short: no noticeable latency ('+HELPFUL_FIRST_RULE.length+' chars)');
  const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
  for(const channel of ['text','voice'] as const){
   const bridal=buildInstructions({workspace:{business_name:'Synthetic Bridal',sector:'bridal'},behaviour,channel,approved:[{question:'Q?',answer:'A.'}]});
   assert.ok(bridal.includes(HELPFUL_FIRST_RULE),channel);
   assert.match(bridal,/Good topics here: the wedding date or season, the dress styles they love, how the dress search is going/,channel);
-  assert.ok(bridal.includes(APPROVED_ANSWER_RETURN_HELPFUL)&&/then ask one relevant follow-up question/.test(APPROVED_ANSWER_RETURN_HELPFUL),channel);
+  assert.ok(bridal.includes(APPROVED_ANSWER_RETURN_HELPFUL)&&/then ask a question only if THIS TURN allows one/.test(APPROVED_ANSWER_RETURN_HELPFUL),channel);
+  assert.match(bridal,/Ask at most one question at a time, and only when it helps the visitor with what they asked\./,channel);
   const hotel=buildInstructions({workspace:{business_name:'Synthetic Hotel',sector:'hospitality'},behaviour,channel});
   assert.match(hotel,/Good topics here: the occasion, the date, how many people/,channel);assert.doesNotMatch(hotel,/wedding date or season/,channel);
-  assert.match(buildInstructions({workspace:{business_name:'Synthetic Co'},behaviour,channel}),/Good topics here: what they hope to achieve/,channel);
  }
  assert.match(followUpTopics('healthcare'),/never a clinical question/);
 });
@@ -440,11 +443,15 @@ test('6.1 Book actively and workspaces with no pace: Live instructions and turn 
  const hash=(text:string)=>createHash('sha256').update(text).digest('hex').slice(0,16);
  const workspace={business_name:'Synthetic Bridal',sector:'bridal'};
  // Frozen from the released build six (beaefd6) before this change.
- const frozen:Record<string,string>={text:'91e23c60afe7ee71',voice:'dc2357270182dd03'};
+ // 2026.12.16v0.68: re-frozen because the product owner's can't-help fallback (CAN'T HELP, booking_options reason
+ // cant_help) applies on every pace: the FACTS line now points to it and the rule is added. Nothing else differs; the
+ // turn plan hashes below are unchanged.
+ const frozen:Record<string,string>={text:'5845b86dcb7d0c4c',voice:'5a25b084bcedcf39'};
  for(const behaviour of [{pace:'book_actively',goal:'qualify_and_book'},{goal:'qualify_and_book'}])for(const channel of ['text','voice'] as const){
   const text=buildInstructions({workspace,behaviour,channel,approved:[{question:'Q?',answer:'A.'}]});
   assert.equal(hash(text),frozen[channel],JSON.stringify(behaviour)+' '+channel);
   assert.ok(text.includes(APPROVED_ANSWER_RETURN)&&!text.includes('HELPFUL FIRST')&&!text.includes('Good topics here'));
+  assert.ok(text.includes(cantHelpRule())&&!text.includes('say you will check with the team'),'The can\'t-help fallback replaces "check with the team"');
  }
  const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'Do you do alterations?'};
  assert.equal(hash(liveTurnPlan(base as any).instructions),'c10c494fb0f6f1e5');
@@ -749,3 +756,149 @@ test('QA: a matching next-step message fires on the checked path (typed and spok
   for(const status of ['repeat_question','handoff','person_in_control','policy_refused'])assert.equal(nextStepAfter(status),false,status);
  }finally{if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 }));
+
+// --- 6.1.1: Helpful first stop rules (2026.12.16v0.68) ----------------------------------------------------------------
+// Defect (TDR, 16/12/2026): under 6.1 the assistant ended most replies on a question and held back what the visitor asked
+// for. It must do what was asked first, ask at most one question and only when it helps, and ask none after a specific
+// request, twice in a row, once a question is ignored or declined, or after three before the visitor shows interest.
+
+const said=(...turns:string[])=>turns.map((content,i)=>({role:i%2?'agent':'visitor',content}));
+
+test('6.1.1 a specific request (links, photos, prices) gets no question that turn',()=>{
+ for(const text of ['Can you send me links to your A-line dresses?','Just the links please','Have you got photos of the lace gowns?','How much are they?','Show me your sale dresses'])
+  {assert.equal(specificRequest(text),true,text);assert.equal(followUpAllowed({text}),false,text);}
+ for(const text of ['Do you have lace dresses?','I am getting married next June','Hello'])assert.equal(followUpAllowed({text}),true,text);
+});
+
+test('6.1.1 never two questions in a row: a reply that ended on a question is followed by one that does not',()=>{
+ assert.equal(followUpAllowed({text:'Next June',history:said('Do you have lace dresses?','Yes, several. When is the wedding?')}),false);
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:said('Do you have lace dresses?','Yes, we have several lace styles.')}),true);
+ // The opening greeting ("How can I help?") is not one of the assistant's questions.
+ assert.equal(followUpAllowed({text:'Do you have lace dresses?',history:[{role:'agent',content:'Hello, how can I help?'}]}),true);
+});
+
+test('6.1.1 once a question is ignored or declined, the assistant asks no more questions in that conversation',()=>{
+ const asked=said('Do you have lace dresses?','Yes, several. When is the wedding?');
+ for(const text of ['Just the links please','No thanks','I would rather not say','Can you send me the links?'])assert.equal(questionIgnored({text,history:asked}),true,text);
+ assert.equal(questionIgnored({text:'Next June',history:asked}),false,'An answer is not ignoring it');
+ const later=[...asked,{role:'visitor',content:'Just the links please'},{role:'agent',content:'Here they are.'}];
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:later}),false,'Still none two turns later');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:[],conversation:{pace_ignored:true}}),false,'Kept on the conversation beyond the history read');
+ const patch=pacePatch({behaviour:{pace:'helpful_first',goal:'qualify_and_book'},conversation:{},turn:2,asked:false,offer:false,reply:'Here they are.',ignored:true});
+ assert.equal((patch as any).pace_ignored,true);
+});
+
+test('6.1.1 at most three questions before the visitor shows interest; after interest no cap, the other rules still apply',()=>{
+ assert.equal(MAX_FOLLOW_UPS,3);
+ const three=said('Hi','Hello! What brings you in?','A dress','Lovely. Any styles in mind?','Lace maybe','Lace is beautiful. When is the wedding?','June','Lovely.');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:three}),false,'Three asked, no interest: none');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:three,interest:true}),true,'After interest the booking steps may ask');
+ assert.equal(followUpAllowed({text:'How much are they?',history:three,interest:true}),false,'Still none after a specific request');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:said('Hi','When is the wedding?'),interest:true}),false,'Still never twice in a row');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:[],conversation:{pace_followups:3}}),false,'The count is kept on the conversation');
+ assert.equal(followUpAllowed({text:'Do you do veils?',history:[],conversation:{pace_followups:3},interest:true}),true);
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ assert.equal((pacePatch({behaviour,conversation:{pace_followups:1},turn:3,asked:true,offer:false,reply:'Lovely. When is the wedding?'}) as any).pace_followups,2);
+ assert.equal((pacePatch({behaviour,conversation:{pace_followups:1,pace_intent:true},turn:3,asked:true,offer:false,reply:'Lovely. When is the wedding?'}) as any).pace_followups,undefined,'Not counted after interest');
+ assert.deepEqual(pacePatch({behaviour:{pace:'book_actively'},conversation:{},turn:3,asked:true,offer:false,reply:'When?',ignored:true}),{},'Book actively unchanged');
+});
+
+test('6.1.1 turn plan: no question this turn says so; a question allowed is only one that helps; voice guidance with no flow says the same',()=>{
+ const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'Can you send me links to your A-line dresses?'};
+ const none=liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:false,followUp:false}} as any);
+ assert.ok(none.instructions.includes(HELPFUL_NO_QUESTION_LINE));assert.ok(!none.instructions.includes(HELPFUL_FOLLOW_UP_LINE));
+ assert.equal(none.paced,true);assert.deepEqual(none.askNext,[]);
+ assert.match(HELPFUL_NO_QUESTION_LINE,/Do exactly what the visitor asked in this reply \(links, products, prices or booking options\) and answer it in full\. Do not ask a question this turn\./);
+ assert.match(HELPFUL_FOLLOW_UP_LINE,/Do what the visitor asked first\. You may then ask one short question about their situation, only if it helps their next step/);
+ assert.match(HELPFUL_NO_STEP_NONE,/Do not ask a question this turn/);assert.match(HELPFUL_NO_STEP,/only if it helps their next step/);
+});
+
+test('6.1.1 Live typed: links request, ignored question and price question end on no question; an early question is kept',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;
+ try{
+  process.env.OPENAI_API_KEY='test-key';
+  const seen:string[]=[];let reply='';
+  useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+  const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});
+  const session:any={};
+  const turn=async(message:string,text:string)=>{reply=text;const body=await (await ctx.post(ctx.chat,{message,inputMode:'text',...session})).json();
+   if(body.conversationId){session.conversationId=body.conversationId;session.sessionToken=body.sessionToken||session.sessionToken;}return body;};
+  let body=await turn('Can you send me links to your A-line dresses?','Here are our A-line dresses. When is the big day?');
+  assert.equal(body.answer,'Here are our A-line dresses.','A specific request: the trailing question is removed');
+  assert.ok(seen.at(-1)!.includes(HELPFUL_NO_QUESTION_LINE));
+  body=await turn('Do you have lace dresses?','Yes, we have several lace styles. Who is helping you choose?');
+  assert.equal(body.answer,'Yes, we have several lace styles. Who is helping you choose?','A question that helps is kept');
+  body=await turn('Just the links please','Of course, they are on your screen. What style do you love?');
+  assert.equal(body.answer,'Of course, they are on your screen.','Ignored: no question');
+  body=await turn('Do you do veils?','Yes, we have veils. Would you like to see some?');
+  assert.equal(body.answer,'Yes, we have veils.','Still none after the question was ignored');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+// --- 6.1.1: the can't-help fallback (product owner, 16/12/2026) -----------------------------------------------------
+// Instant replies first, then the Conversation Web, then knowledge; when none answers: exactly "Unfortunately, I can't
+// help you with that question.", the offer of a call from the team and the callback form in the conversation, with no
+// other question. Never an answer from general knowledge. Not for greetings, small talk or the conversation itself.
+
+test('6.1.1 can\'t help: the rule is given on every pace and channel, and booking_options takes reason cant_help',()=>{
+ assert.equal(CANT_HELP_LINE,'Unfortunately, I can\'t help you with that question.');
+ for(const behaviour of [{pace:'helpful_first',goal:'qualify_and_book'},{pace:'book_actively',goal:'qualify_and_book'},{goal:'qualify_and_book'}])for(const channel of ['text','voice'] as const){
+  const text=buildInstructions({workspace:{business_name:'Synthetic Bridal',sector:'bridal'},behaviour,channel});
+  assert.ok(text.includes(cantHelpRule()),channel);
+  assert.match(text,/never answer from your own general knowledge/,channel);
+ }
+ assert.match(cantHelpRule(),/an approved answer, the business's preferred response \(THIS TURN\), the core knowledge, then search_knowledge/);
+ assert.match(cantHelpRule(),/not for greetings, thanks, small talk, asking what the visitor means, or questions about this conversation/);
+ assert.match(cantHelpRule(),/ask no other question in that reply/);
+ assert.match(cantHelpRule({offerHandoffForMissingDetail:false}),/Say nothing else and ask nothing else/);
+ assert.doesNotMatch(cantHelpRule({offerHandoffForMissingDetail:false}),/booking_options/);
+ const booking=TOOLS.find((t:any)=>t.name==='booking_options') as any;
+ assert.deepEqual(booking.parameters.properties.reason.enum,['cant_help']);
+ assert.ok(!/—/.test(cantHelpRule()+CANT_HELP_OFFER+CANT_HELP_OFFER_VOICE));
+});
+
+const cantHelpCase=async({message,reply,calls=[] as any[],workspaceExtra={}}:{message:string,reply:string,calls?:any[],workspaceExtra?:any})=>{
+ useLiveTurn(async()=>({reply,calls,lookups:[],timings:{first_text_ms:100,total_ms:200}}));
+ const ctx=await fixture({workspaceExtra:{sector:'bridal',...workspaceExtra}});
+ return await (await ctx.post(ctx.chat,{message,inputMode:'text'})).json();
+};
+const withKey=async(work:()=>Promise<void>)=>withNonGuidedOrigin(async()=>{const saved=process.env.OPENAI_API_KEY;
+ try{process.env.OPENAI_API_KEY='test-key';await work();}finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}});
+
+test('6.1.1 can\'t help, typed: an unanswerable question gets the exact line, the offer of a call and the callback form',()=>withKey(async()=>{
+ for(const pace of ['helpful_first','book_actively']){
+  const body=await cantHelpCase({message:'Do you do car hire?',reply:'Unfortunately, I can’t help you with that question. Is there anything else? When is your wedding?',workspaceExtra:{assistant_pace:pace}});
+  assert.equal(body.answer,CANT_HELP_LINE+' '+CANT_HELP_OFFER,pace);
+  assert.equal(body.bd?.state,'details_required',pace+': the form is in the conversation');
+  assert.equal(body.bd?.requestType,'callback',pace+': the callback form');
+  assert.doesNotMatch(body.answer.replace(CANT_HELP_LINE,''),/\?/,'No other question');
+ }
+}));
+
+test('6.1.1 can\'t help, typed: a greeting and a question knowledge answers get no fallback and no form',()=>withKey(async()=>{
+ const hello=await cantHelpCase({message:'Hello',reply:'Hello! How can I help today?',workspaceExtra:{assistant_pace:'helpful_first'}});
+ assert.equal(hello.answer,'Hello! How can I help today?');assert.notEqual(hello.bd?.state,'details_required');
+ const known=await cantHelpCase({message:'Do you have lace dresses?',reply:'Yes, we have several lace styles.',calls:[{name:'search_knowledge',arguments:{query:'lace dresses'}}],workspaceExtra:{assistant_pace:'helpful_first'}});
+ assert.equal(known.answer,'Yes, we have several lace styles.');assert.notEqual(known.bd?.state,'details_required');
+}));
+
+test('6.1.1 can\'t help with no form allowed: a visitor who only wants answers gets the line on its own',()=>withKey(async()=>{
+ const body=await cantHelpCase({message:'I am just browsing, do you do car hire?',reply:CANT_HELP_LINE,workspaceExtra:{assistant_pace:'helpful_first'}});
+ assert.equal(body.answer,CANT_HELP_LINE);assert.notEqual(body.bd?.state,'details_required');
+}));
+
+test('6.1.1 can\'t help, voice: booking_options with reason cant_help puts the callback form on screen and gives the spoken offer',async()=>{
+ const {service}=memoryService({Conversation:[{id:'c1',workspace_id:'w1'}]});
+ const make=(over:any={})=>liveTools({service,workspace:{id:'w1',business_name:'Synthetic Bridal'},conversation:{id:'c1',workspace_id:'w1',callback_config:{},...over},engagement:null,calendarLive:false,
+  search:async()=>[],channel:'voice',visitor:()=>({id:'v1',text:'Do you do car hire?',at:0})}) as any;
+ const live=make();
+ const result=await live.run('booking_options',{reason:'cant_help'});
+ assert.equal(result.method,'callback_request');assert.ok(result.tell_visitor.includes(CANT_HELP_OFFER_VOICE));
+ assert.equal(live.bd.state,'details_required');assert.equal(live.bd.requestType,'callback');assert.equal(live.formShown,true);
+ // A visitor who said they are under 18 is never given the form: the line is said on its own.
+ const minor=make({safeguarding:{category:'minor'}});
+ const blocked=await minor.run('booking_options',{reason:'cant_help'});
+ assert.equal(blocked.method,'not_available');assert.notEqual(minor.bd?.state,'details_required');
+ const {functionsOffInstructions}=await import('../../server/shared/voice-conversation-settings.ts');
+ assert.match(functionsOffInstructions({functions_off:['booking_options']} as any),/When you cannot help with a question \(CAN'T HELP\), say only "Unfortunately, I can't help you with that question\." and do not offer a call or a form\./);
+});
