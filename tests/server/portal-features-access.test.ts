@@ -157,6 +157,9 @@ test('the provider stub never reaches a provider, and a voice sample prefetch ma
   process.env.ENGAGE_PROVIDER_STUB='on';
   const stubbed=await f.call({action:'preview',settings:{voice:'marin'}});
   assert.equal(stubbed.status,503);assert.deepEqual(speech,[],'The provider stub never asks a provider for a sample');
+  // v0.12.3 (QA): opening Voice & region under the stub prefetches the sample; that must not be an error response.
+  const stubPrefetch=await f.call({action:'preview',prefetch:true,settings:{voice:'marin'}});
+  assert.equal(stubPrefetch.status,200,'A prefetch under the stub is not an error');assert.equal(stubPrefetch.data.held,false);assert.deepEqual(speech,[]);
   delete process.env.ENGAGE_PROVIDER_STUB;
   const browse=await f.call({action:'preview',prefetch:true,settings:{voice:'echo'}});
   assert.equal(browse.status,200);assert.equal(browse.data.held,false);assert.equal(browse.data.audio,undefined);
