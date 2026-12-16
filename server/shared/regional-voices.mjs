@@ -30,7 +30,8 @@ export const regionalVoices = [
   ["noeul", "Noeul", "Korean", "", "Feminine", "Natural"]
 ].map(([value, name, language, region, presentation, source]) => ({
   value, name, language, region, presentation, source,
-  label: [name, [language, region].filter(Boolean).join(' · '), presentation, source].join(' · ')
+  // 6.1.1 audit: "Regional" in every label, so the regional Vesper and Willow cannot be mistaken for the old engine's.
+  label: [name + ' (Regional)', [language, region].filter(Boolean).join(' · '), presentation, source].join(' · ')
 }));
 
 export const REGIONAL_LIVE_MODEL = 'gpt-live-1.1';

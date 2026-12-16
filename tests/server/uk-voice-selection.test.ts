@@ -159,8 +159,8 @@ test('all 28 regional speakers can be previewed and selected without changing an
   assert.deepEqual(initial.catalog.voiceChoices.filter(x=>x.language),regionalVoices);
   // 6.1.1: Ash, Ballad and Verse are offered too; the old engine's Vesper and Willow are offered only as regional voices.
   for(const voice of ['ash','ballad','verse'])assert.ok(initial.catalog.voiceChoices.some(x=>x.value===voice&&x.label===voice[0].toUpperCase()+voice.slice(1)),voice);
-  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='vesper').label,/^Vesper · English · British · Masculine/);
-  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='willow').label,/^Willow · English · Irish · Feminine/);
+  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='vesper').label,/^Vesper \(Regional\) · English · British · Masculine/);
+  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='willow').label,/^Willow \(Regional\) · English · Irish · Feminine/);
   for(const voice of regionalVoices){
    assert.equal((await f.call({action:'preview',settings:{voice:voice.value}})).status,200);
    const saved=await f.call({action:'save',settings:{voice:voice.value}});
