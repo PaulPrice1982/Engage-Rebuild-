@@ -5,7 +5,7 @@
 //  - the business's primary admin and its admins (and Detent staff) can change the settings and reset them;
 //  - the business's other users (agent users) can read them only;
 //  - only Detent staff can switch "MCP servers allowed" for a workspace (off for every workspace by default). The change
-//    is written to the staff audit log with the staff user and time. Until it is on, owners see "Available on request"
+//    is written to the staff audit log with the staff user and time, before the switch changes. Owners see "Not available yet"
 //    and the API refuses any MCP change. MCP servers themselves are not offered yet (MCP_STATUS): even with the gate on,
 //    registering one is refused, so no MCP address or secret is ever stored.
 // A save writes the Workspace row, which clears the configuration cache, so the next voice call uses it.
@@ -21,7 +21,8 @@ import {VOICE_CONVERSATION_FIELD,VOICE_FUNCTIONS,LIMITS,RECOMMENDED,TURN_MODES,E
 
 const json=(body:any,status=200)=>Response.json(body,{status});
 export const MCP_GATE_FIELD='mcp_servers_allowed';
-export const AVAILABLE_ON_REQUEST='Available on request. Contact your Detent account manager if you would like to connect your own MCP servers.';
+// v0.16.1 (audit): says plainly that the feature has not shipped, whatever the staff switch says.
+export const AVAILABLE_ON_REQUEST='Not available yet. Connecting your own MCP servers is coming soon.';
 
 export default async function(req:Request){
  try{
@@ -48,7 +49,7 @@ export default async function(req:Request){
     customised:Object.keys(readVoiceConversation(ws)).length>0,
     recommended:{...RECOMMENDED,silence_duration_ms:silenceDefault,functions_off:[]},
     limits:LIMITS,modes:TURN_MODES,eagerness:EAGERNESS,
-    functions:VOICE_FUNCTIONS.map((f:any)=>({key:f.key,label:f.label,help:f.help,locked:!!f.locked,on:!off.has(f.key),...(f.booking?{booking:true}:{})})),
+    functions:VOICE_FUNCTIONS.map((f:any)=>({key:f.key,label:f.label,help:f.help,locked:!!f.locked,on:!off.has(f.key),...(f.warning?{warning:f.warning}:{}),...(f.booking?{booking:true}:{})})),
     // The voice assistant never moves a booking; the team's switch is shown so the owner sees both in one place.
     moveBookings:moveSwitchOn(ws),
     // MCP: the staff gate, then the feature itself. Never any address, header or secret.
@@ -63,8 +64,10 @@ export default async function(req:Request){
    if(typeof body.allowed!=='boolean')return json({error:'Choose on or off.'},400);
    const before=gateOn(workspace);
    if(before===body.allowed)return json(payload(workspace));
+   // v0.16.1 (audit): the audit record is written first; if it cannot be written the switch is not changed.
+   try{await recordStaffAudit(service,{workspaceId:workspace.id,actor:String(user.email||user.id||''),action:'voice.mcp_servers_allowed',before:{allowed:before},after:{allowed:body.allowed},by:'detent_staff',reason:String(body.reason||'').slice(0,500)});}
+   catch{return json({error:'The change could not be recorded in the audit log, so it was not made. Please retry.'},503);}
    const updated=await service.entities.Workspace.update(workspace.id,{[MCP_GATE_FIELD]:body.allowed});
-   await recordStaffAudit(service,{workspaceId:workspace.id,actor:String(user.email||user.id||''),action:'voice.mcp_servers_allowed',before:{allowed:before},after:{allowed:body.allowed},by:'detent_staff',reason:String(body.reason||'').slice(0,500)});
    return json(payload({...workspace,...updated,[MCP_GATE_FIELD]:body.allowed}));
   }
 

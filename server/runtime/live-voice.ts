@@ -60,7 +60,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT} from '../shared/voice-conversation-settings.ts';
+import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
@@ -513,11 +513,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // booking button or times on screen (offersAllowed, shared with typed chat).
  const voiceOffers=()=>!guardNote&&!minorVisitor(conversation)&&offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
- const instructions=voiceInstructions();
- const deviceClassName=deviceClass(body.device);
  // Build 6.1: this workspace's Conversation behaviour, read from the workspace row the call already has (no extra read).
  const voiceConversation=readVoiceConversation(workspace);
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote()+functionsOffInstructions(voiceConversation);
+ const instructions=voiceInstructions();
+ const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions,conversation:voiceConversation}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits

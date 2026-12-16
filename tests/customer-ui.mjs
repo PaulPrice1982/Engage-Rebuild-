@@ -2185,8 +2185,8 @@ console.log('9 small talk staff rule checks passed.');
  const base={settings:{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},customised:false,
   recommended:{},limits:{threshold:{min:0.3,max:0.9,step:0.05},prefix_padding_ms:{min:100,max:1000,step:50},silence_duration_ms:{min:300,max:1500,step:50},idle_timeout_ms:{min:5000,max:30000,step:1000}},
   modes:['recommended','server_vad','semantic_vad'],eagerness:['low','medium','high','auto'],moveBookings:true,
-  functions:[{key:'search_knowledge',label:'Look up your approved knowledge',help:'Always on.',locked:true,on:true},{key:'booking_options',label:'Booking and callback options',help:'Shows options.',locked:false,on:true,booking:true}],
-  mcp:{allowed:false,available:false,message:'Available on request. Contact your Detent account manager if you would like to connect your own MCP servers.',servers:[]}};
+  functions:[{key:'search_knowledge',label:'Look up your approved knowledge',help:'Always on.',locked:true,on:true},{key:'booking_options',label:'Booking and callback options',help:'Shows options.',locked:false,on:true,booking:true,warning:'If you switch this off, a visitor who asks to book in a voice call is told booking is not available by voice.'}],
+  mcp:{allowed:false,available:false,message:'Not available yet. Connecting your own MCP servers is coming soon.',servers:[]}};
  const mountAs=(payload,sent)=>{const view=uiMount.mount('src/components/VoiceConversationSettings.jsx','VoiceConversationSettings',{Button:'Button',Switch:'Switch',
   base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='get'?payload:{...payload,...(body.action==='reset'?{customised:false}:{customised:true})}};}}}});
   return view;};
@@ -2196,7 +2196,7 @@ console.log('9 small talk staff rule checks passed.');
   rCheck(uiMount.words(t).includes('Only the account owner or an admin can change these settings.'),'other users are told the settings are read-only');
   rCheck(uiMount.nodes(t).filter(n=>n.type==='input'||n.type==='select').every(n=>n.props.disabled===true),'other users cannot edit any field');
   rCheck(!uiMount.byText(t,'Save conversation behaviour')&&!uiMount.byText(t,'Reset to recommended'),'other users have no Save or Reset');
-  rCheck(uiMount.words(t).includes('Available on request')&&!uiMount.nodes(t).some(n=>n.props?.['data-mcp-gate']!==undefined),'MCP shows Available on request and no staff switch for customers');}
+  rCheck(uiMount.words(t).includes('Not available yet. Connecting your own MCP servers is coming soon.')&&!uiMount.nodes(t).some(n=>n.props?.['data-mcp-gate']!==undefined),'MCP says Not available yet and there is no staff switch for customers');}
  // The owner: plain labels with ranges, the knowledge lookup locked on, save sends the form, Reset to recommended.
  {const sent=[];const view=mountAs({...base,canEdit:true,staff:false,customised:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();let t=view.render({workspace:{id:'W1'}});
   const w=uiMount.words(t);
@@ -2206,6 +2206,8 @@ console.log('9 small talk staff rule checks passed.');
   const sw=uiMount.nodes(t).filter(n=>n.type==='Switch');
   rCheck(sw.find(n=>n.props['aria-label']==='Look up your approved knowledge')?.props.disabled===true&&sw.find(n=>n.props['aria-label']==='Booking and callback options')?.props.disabled===false,'knowledge lookup is locked on; other functions can be switched');
   rCheck(w.includes('Let your team move bookings is on'),'the booking function shows the move-booking switch');
+  rCheck(uiMount.nodes(t).some(n=>n.props?.['data-function-warning']==='booking_options'&&uiMount.words(n).startsWith('Warning: If you switch this off'))&&!uiMount.nodes(t).some(n=>n.props?.['data-function-warning']==='search_knowledge'),'v0.16.1: a function with a side effect shows its warning beside the switch');
+  rCheck(w.includes('Off by default.')&&w.includes('pacing and holding lines are tuned without it'),'v0.16.1: idle timeout says it is off by default and why');
   uiMount.nodes(t).find(n=>n.type==='input'&&n.props.name==='silence_duration_ms').props.onChange({target:{value:'900'}});t=view.render({workspace:{id:'W1'}});
   sw.find(n=>n.props['aria-label']==='Booking and callback options').props.onCheckedChange(false);t=view.render({workspace:{id:'W1'}});
   await uiMount.nodes(t).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();

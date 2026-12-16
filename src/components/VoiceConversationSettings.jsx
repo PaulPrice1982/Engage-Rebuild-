@@ -61,7 +61,7 @@ export default function VoiceConversationSettings({workspace}){
    {number('threshold','Threshold','How loud speech must be to count. Raise it in a noisy room.',limits.threshold,{disabled:!serverVad})}
    {number('prefix_padding_ms','Prefix padding (ms)','Audio kept from just before the visitor starts speaking, so the first word is not lost.',limits.prefix_padding_ms,{unit:' ms',disabled:!serverVad})}
    {number('silence_duration_ms','Silence duration (ms)','How long a pause ends the visitor\'s turn. Shorter answers sooner but can cut people off.',limits.silence_duration_ms,{unit:' ms',disabled:!serverVad})}
-   {number('idle_seconds','Idle timeout (seconds)','If the visitor says nothing for this long after a reply, the assistant gently checks they are still there. Leave empty for off. Works with pause based detection only.',limits.idle_timeout_ms,{scale:1000,unit:' seconds',disabled:!serverVad})}
+   {number('idle_seconds','Idle timeout (seconds)','Off by default. If the visitor says nothing for this long after a reply, the assistant speaks again to check they are still there, without waiting for them; it is off by default because the recommended pacing and holding lines are tuned without it. Leave empty for off. Works with pause based detection only.',limits.idle_timeout_ms,{scale:1000,unit:' seconds',disabled:!serverVad})}
    <label className="block space-y-1 text-sm">
     <span className="font-medium">Eagerness</span>
     <select name="eagerness" value={form.eagerness} disabled={readOnly||!semanticVad} onChange={e=>set('eagerness',e.target.value)} className="h-11 w-full rounded-md border bg-background px-3" aria-describedby="vc-eager-help">
@@ -75,7 +75,7 @@ export default function VoiceConversationSettings({workspace}){
    <p id="vc-functions-help" className="text-xs text-muted-foreground">What the voice assistant can do during a call. A function only runs when it is also set up for your business.</p>
    {data.functions.map(item=>{const on=!form.functions_off.includes(item.key);return <label key={item.key} className="flex min-h-11 items-start gap-3 text-sm" data-voice-function={item.key}>
     <Switch checked={on} disabled={readOnly||item.locked} aria-label={item.label} onCheckedChange={next=>toggle(item.key,next===true)}/>
-    <span><strong>{item.label}</strong><br/><span className="text-muted-foreground">{item.help}{item.booking?(data.moveBookings?' Moving a confirmed booking stays with your team (Let your team move bookings is on, on Calendar).':' Moving bookings is switched off on Calendar.'):''}</span></span>
+    <span><strong>{item.label}</strong><br/><span className="text-muted-foreground">{item.help}{item.booking?(data.moveBookings?' Moving a confirmed booking stays with your team (Let your team move bookings is on, on Calendar).':' Moving bookings is switched off on Calendar.'):''}</span>{item.warning&&<span className="mt-1 block text-xs font-medium text-amber-800 dark:text-amber-300" data-function-warning={item.key}>Warning: {item.warning}</span>}</span>
    </label>;})}
   </fieldset>
   <section className="space-y-1 rounded-md border p-3" aria-label="MCP servers" data-mcp-servers={data.mcp.allowed?'allowed':'gated'}>

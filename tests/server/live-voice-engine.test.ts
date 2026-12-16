@@ -418,7 +418,7 @@ test('S1: a clip that fails before it started is never counted; Live says the li
 
 // Build 6.1 (2026.12.16v0.16): Conversation behaviour per workspace (shared/voice-conversation-settings.ts,
 // functions/manageVoiceConversation). Synthetic workspaces only.
-import {readVoiceConversation,validateVoiceConversation,voiceToolAllowed,SettingsError,VOICE_CONVERSATION_FIELD} from '../../server/shared/voice-conversation-settings.ts';
+import {readVoiceConversation,validateVoiceConversation,voiceToolAllowed,functionsOffInstructions,SettingsError,VOICE_CONVERSATION_FIELD} from '../../server/shared/voice-conversation-settings.ts';
 import fsSync from 'node:fs';
 import pathMod from 'node:path';
 import {pathToFileURL as toUrl} from 'node:url';
@@ -460,17 +460,17 @@ test('conversation behaviour validation: ranges, unknown keys, MCP refused, only
 
 async function conversationFixture(workspace:any){
  const f=memoryService({Workspace:[{id:'W1',owner_email:'owner@example.invalid',admin_emails:['admin@example.invalid'],member_emails:['agent@example.invalid'],...workspace}]});
- const file='server/functions/manageVoiceConversation/entry.ts',deps:any={},audits:any[]=[];let user:any=null;
+ const file='server/functions/manageVoiceConversation/entry.ts',deps:any={},audits:any[]=[];let user:any=null,auditFails=false;
  for(const match of fsSync.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
   const ref=match[2];
   if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
   else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user};
-  else if(ref.endsWith('/shared/staff-audit.ts'))deps[ref]={recordStaffAudit:async(_s:any,input:any)=>{audits.push(input);}};
+  else if(ref.endsWith('/shared/staff-audit.ts'))deps[ref]={recordStaffAudit:async(_s:any,input:any)=>{if(auditFails)throw Error('audit store down');audits.push(input);}};
   else deps[ref]=await import(toUrl(pathMod.resolve(pathMod.dirname(file),ref)).href);
  }
  const handler=(await loadSource(file,deps)).default;
  const call=async(as:any,body:any)=>{user=as;const r=await handler(new Request('https://engage.example/api/test',{method:'POST',body:JSON.stringify({workspaceId:'W1',...body})}));const text=await r.text();return {status:r.status,data:JSON.parse(text),text};};
- return {...f,call,audits};
+ return {...f,call,audits,failAudit:(v:boolean)=>{auditFails=v;}};
 }
 const OWNER={role:'user',email:'owner@example.invalid'},ADMIN={role:'user',email:'ADMIN@example.invalid'},AGENT={role:'user',email:'agent@example.invalid'},STAFF={role:'admin',email:'staff@detent.invalid'};
 
@@ -498,7 +498,7 @@ test('conversation behaviour API: owner and admins change it, other users read o
 test('MCP servers: off until Detent staff allow them (audited), owners cannot add one even by direct API call, nothing secret is ever returned',async()=>{
  const f=await conversationFixture({});
  const got=await f.call(OWNER,{action:'get'});
- assert.equal(got.data.mcp.allowed,false);assert.match(got.data.mcp.message,/^Available on request/);
+ assert.equal(got.data.mcp.allowed,false);assert.equal(got.data.mcp.message,'Not available yet. Connecting your own MCP servers is coming soon.');
  for(const action of ['add_mcp_server','save_mcp_server'])
   {const r=await f.call(OWNER,{action,server:{label:'CRM',url:'https://mcp.example.com',authorization:'Bearer synthetic-secret-1'}});assert.equal(r.status,403,action);assert.equal(r.data.mcpGate,false);}
  const viaSave=await f.call(OWNER,{action:'save',settings:{mcp_servers:[{url:'https://169.254.169.254/'}]}});assert.equal(viaSave.status,403,'not through save either');
@@ -513,4 +513,20 @@ test('MCP servers: off until Detent staff allow them (audited), owners cannot ad
  const all=JSON.stringify(f.tables)+add.text+(await f.call(OWNER,{action:'get'})).text;
  assert.doesNotMatch(all,/synthetic-secret-1|mcp\.example\.com/);
  assert.ok(!liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:'',conversation:readVoiceConversation(f.tables.Workspace[0])}).tools.some((t:any)=>t.type!=='function'),'no MCP tool in a session');
+});
+
+test('v0.16.1 audit: the MCP switch never changes without its audit record; switched-off functions are named in the instructions; idle timeout is off by default',async()=>{
+ const f=await conversationFixture({});
+ f.failAudit(true);
+ const r=await f.call(STAFF,{action:'set_mcp_gate',allowed:true});
+ assert.equal(r.status,503);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,undefined,'the switch stays off when the audit cannot be written');
+ f.failAudit(false);
+ assert.equal((await f.call(STAFF,{action:'set_mcp_gate',allowed:true})).status,200);assert.equal(f.tables.Workspace[0].mcp_servers_allowed,true);assert.equal(f.audits.length,1);
+ assert.equal(functionsOffInstructions({}),'','nothing added to the instructions by default');
+ const note=functionsOffInstructions({functions_off:['booking_options','conversation_guidance']});
+ assert.match(note,/overrides every instruction to call booking_options/);assert.match(note,/booking is not available in this voice call/);assert.match(note,/Do not call it/);
+ const got=await f.call(OWNER,{action:'get'});
+ assert.ok(got.data.functions.find((x:any)=>x.key==='booking_options').warning&&got.data.functions.find((x:any)=>x.key==='conversation_guidance').warning,'both switches carry a warning');
+ // Idle timeout is off by default, so the pacing and holding lines (tuned without it) are unchanged for every device.
+ for(const device of ['speakerphone','desktop','mobile','','wired_headset'])assert.equal('idle_timeout_ms' in (liveTurnDetection(device,readVoiceConversation({id:'w'})) as any),false,device);
 });
