@@ -752,3 +752,58 @@ test('6.1 sequencing: an instant reply played from recordings keeps the call spe
  assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'listening','Free once every clip has played');
  await c.stop();
 });
+
+// Build 6.1.1: a phone on its own loudspeaker, end to end through the real API, beside a tablet on the same workspace.
+test('6.1.1 phone vs tablet: the tablet call is as 6.1; on the phone a tap is dropped, words get a reply, voice over the answer stops it, no clips',async()=>{
+ const {localHoldingLines}=await import('../../server/shared/local-voice-clips.ts');
+ const workspace=await plainWorkspace({instant_replies:[{question:'Do appointments cost anything?',answer:'Appointments are free.',status:'confirmed'}]});
+ await recordFor(workspace,[...localHoldingLines(),'Appointments are free.']);
+ const TABLET={form:'mobile',output:'speaker',class:'speakerphone',formFactor:'tablet'},PHONE={form:'mobile',output:'speaker',class:'mobile',formFactor:'phone'};
+ // The tablet: the 6.1 session, clips offered, no confirm flag, nothing extra in the start reply.
+ const t=await startCall(visitor(workspace.embed_key),{device:TABLET});assert.equal(t.started.status,200);
+ assert.deepEqual(t.provider.session.audio.input.turn_detection,{type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,create_response:true,interrupt_response:true});
+ assert.equal(t.started.data.confirmSpeech,undefined);assert.equal(t.started.data.voiceProfile,undefined);
+ await until(async()=>(await t.status({holdingLoaded:false})).data.holdingClips?.length,4000,'the tablet\'s holding clips');
+ await t.stop();
+ // The phone, with the readout on.
+ const c=await startCall(visitor(workspace.embed_key),{device:PHONE,voiceDebug:true});assert.equal(c.started.status,200);
+ assert.deepEqual(c.provider.session.audio.input.turn_detection,{type:'server_vad',threshold:0.8,prefix_padding_ms:400,silence_duration_ms:650,create_response:false,interrupt_response:false});
+ assert.equal(c.provider.session.audio.input.noise_reduction.type,'far_field');
+ assert.equal(c.started.data.confirmSpeech,true);
+ assert.deepEqual({...c.started.data.voiceProfile,turnDetection:undefined},{profile:'phone',formFactor:'phone',deviceClass:'mobile',turnDetection:undefined,noiseReduction:'far_field',confirmSpeech:true,localClips:false});
+ assert.doesNotMatch(JSON.stringify(c.started.data.voiceProfile),/sk-|Bearer|key/i,'nothing sensitive in the readout');
+ await sleep(300);assert.equal((await c.status({holdingLoaded:false})).data.holdingClips,undefined,'no recorded clips on a phone');
+ const messages=async()=>(await messagesOf(c.started.data.conversationId)).filter((m:any)=>m.role==='visitor');
+ // A tap: speech events and an empty transcript. Nothing is asked of Live and nothing is saved.
+ c.event({type:'input_audio_buffer.speech_started',item_id:'tap1',audio_start_ms:1000});c.event({type:'input_audio_buffer.speech_stopped',item_id:'tap1',audio_end_ms:2100});
+ c.event({type:'input_audio_buffer.committed',item_id:'tap1'});c.event({type:'conversation.item.input_audio_transcription.completed',item_id:'tap1',transcript:''});
+ await until(()=>c.sent().some((e:any)=>e.type==='conversation.item.delete'&&e.item_id==='tap1'),2000,'the tap removed');
+ await sleep(1500);
+ assert.equal(c.sent().filter((e:any)=>['response.create','response.cancel','output_audio_buffer.clear'].includes(e.type)&&!e.response?.instructions?.startsWith('Greet')).length,0,'no reply, no interruption, no holding line');
+ assert.equal((await messages()).length,0,'nothing saved for a tap');
+ // A real question: a reply is asked for and the turn is saved as usual.
+ c.event({type:'input_audio_buffer.speech_started',item_id:'q1',audio_start_ms:5000});c.event({type:'input_audio_buffer.speech_stopped',item_id:'q1',audio_end_ms:7600});
+ c.event({type:'input_audio_buffer.committed',item_id:'q1'});c.event({type:'conversation.item.input_audio_transcription.completed',item_id:'q1',transcript:'How much are your veils?'});
+ await until(()=>c.sent().some((e:any)=>e.type==='response.create'&&!e.response),2000,'a reply asked for');
+ c.event({type:'response.created',response:{id:'resp_1'}});c.event({type:'output_audio_buffer.started',response_id:'resp_1'});
+ // The visitor talks over the answer; the phone confirms voice: the answer is stopped before any transcript.
+ const sentBefore=c.sent().length;
+ c.event({type:'input_audio_buffer.speech_started',item_id:'q2',audio_start_ms:9000});
+ await c.status({voiceConfirmed:true});
+ const stopped=c.sent().slice(sentBefore).map((e:any)=>e.type);assert.deepEqual(stopped,['response.cancel','output_audio_buffer.clear']);
+ c.event({type:'output_audio_buffer.cleared',response_id:'resp_1'});
+ c.event({type:'response.done',response:{id:'resp_1',status:'cancelled',output:[say('Veils start at')]}});
+ c.event({type:'input_audio_buffer.speech_stopped',item_id:'q2',audio_end_ms:11000});c.event({type:'input_audio_buffer.committed',item_id:'q2'});
+ c.event({type:'conversation.item.input_audio_transcription.completed',item_id:'q2',transcript:'Sorry, I meant the long ones.'});
+ await until(()=>c.sent().slice(sentBefore).filter((e:any)=>e.type==='response.create').length===1,2000,'the reply to the interruption');
+ await until(async()=>(await messages()).length===2,3000,'both questions saved');
+ // An approved instant reply on a phone is said by Live (no clip).
+ c.event({type:'input_audio_buffer.speech_started',item_id:'q3',audio_start_ms:20000});c.event({type:'input_audio_buffer.speech_stopped',item_id:'q3',audio_end_ms:22000});
+ c.event({type:'input_audio_buffer.committed',item_id:'q3'});c.event({type:'conversation.item.input_audio_transcription.completed',item_id:'q3',transcript:'Do appointments cost anything?'});
+ await until(()=>c.sent().find((e:any)=>e.response?.metadata?.kind==='instant'),2000,'Live saying the approved words');
+ assert.equal(((await c.status({audioAfter:0})).data.audioClips||[]).length,0,'no clip sent to the phone');
+ const debug=(await c.status({voiceDebug:true})).data.voiceDecisions;
+ assert.deepEqual(debug.map((d:any)=>[d.outcome,d.reason]),[['dropped','no_words'],['reply','words'],['barge_in','voice_on_phone'],['barge_in','words'],['reply','words']]);
+ assert.doesNotMatch(JSON.stringify(debug),/veil|appointment|sorry/i,'no words in the readout');
+ await c.stop();
+});

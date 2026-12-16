@@ -27,17 +27,22 @@ export const liveSpeakerSilenceMs=()=>{const n=Number(String(process.env.LIVE_VO
 // Build 6.1: conversation is the workspace's Conversation behaviour (shared/voice-conversation-settings.ts). Unset, the
 // result is exactly the tuned default above; set, the owner's turn detection, threshold, padding, silence and idle
 // timeout apply from the next call.
-export function liveTurnDetection(deviceClassName:string,conversation:VoiceConversation={}){
+// Build 6.1.1: phone is a phone on its own loudspeaker (shared/phone-voice.ts isPhoneDevice); tablets and computers are
+// unchanged. Without it the result is exactly 6.1's.
+export function liveTurnDetection(deviceClassName:string,conversation:VoiceConversation={},{phone=false}:{phone?:boolean}={}){
  const loud=['speakerphone','mobile','desktop','default',''].includes(String(deviceClassName||''));
- return conversationTurnDetection(loud,conversation,{silenceDefault:liveSpeakerSilenceMs()});
+ return conversationTurnDetection(loud,conversation,{silenceDefault:liveSpeakerSilenceMs(),...(phone?{phone:true}:{})});
 }
+// Whether this call confirms speech before stopping the answer or replying (the phone profile under the recommended
+// turn detection): then create_response and interrupt_response are off and the speech confirm gate runs.
+export const liveConfirmsSpeech=(turnDetection:any)=>turnDetection?.type==='server_vad'&&turnDetection.create_response===false&&turnDetection.interrupt_response===false;
 export const liveNoiseReduction=(deviceClassName:string)=>['wired_headset','bluetooth_headset'].includes(String(deviceClassName||''))?'near_field':'far_field';
 
 // toolDefinitions: extra tools registered for this workspace (v0.7 Detent Actions), offered after the four lookups.
 // conversation (Build 6.1): the workspace's Conversation behaviour; functions the owner switched off are not offered.
-export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinitions=[],conversation={}}:{instructions:string,voice:string,deviceClassName:string,toolDefinitions?:any[],conversation?:VoiceConversation}){
+export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinitions=[],conversation={},phone=false}:{instructions:string,voice:string,deviceClassName:string,toolDefinitions?:any[],conversation?:VoiceConversation,phone?:boolean}){
  return {type:'realtime',model:liveModel(),instructions,tools:voiceToolsAllowed([...TOOLS,...toolDefinitions],conversation),tool_choice:'auto',output_modalities:['audio'],
-  audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName,conversation)},
+  audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName,conversation,{phone})},
    output:{voice:voice||'marin'}}};
 }
 
@@ -232,7 +237,9 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   if(clear&&(holdingPlaying||!holdingDone))send({type:'output_audio_buffer.clear',event_id:holdingEvent+'_clear'});holdingPlaying=false;};
  const arm=()=>{disarm();holdingSent=false;holdingHeard=false;holdingId='';holdingWanted=false;holdingCancelled=false;holdingDone=false;holdingPlaying=false;holdingEvent='';holdingLocal=false;holdingFromClip=false;heardKept=null;cuedMs=null;heardMs=null;
   if(!holdingLine||!(holdingMs>0))return;const turn=speechStopped,wait=localReady()?Math.max(0,Number(localHolding?.ms??LOCAL_HOLDING_AFTER_MS)):holdingMs;
-  holdingTimer=setTimeout(()=>sayHolding(turn),wait);holdingTimer.unref?.();};
+  // Build 6.1.1: on a phone the end of speech reaches the brain once the words are confirmed, so the wait runs from when
+  // the speech really stopped (engage_stopped_at); elsewhere that is now and the wait is unchanged.
+  holdingTimer=setTimeout(()=>sayHolding(turn),Math.max(0,wait-Math.max(0,now()-turn)));holdingTimer.unref?.();};
  const sayHolding=(turn:number)=>{disarm();if(closed||turn!==speechStopped||turnSpoke||turnForced||firstAudio||holdingSent||!holdingLine||!(holdingMs>0))return;
   let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(!line)return;
   // Build six speed: the clip in the browser when it has one for this line. The cue is recorded as cued; the line is
@@ -304,7 +311,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
    if((holdingTimer||(holdingSent&&!holdingCancelled))&&LIVE_STARTED.test(String(event.type))){const id=String(event.response_id||'');if(id?(id!==holdingId&&!forcedIds.has(id)&&thisTurn(id)):!holdingSent)cancelHolding(false);}
    switch(event.type){
     case 'input_audio_buffer.speech_started':endLocalPlaying();cancelHolding(true);onState('listening');break;
-    case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;localTurn=false;
+    case 'input_audio_buffer.speech_stopped':speechStopped=Number(event.engage_stopped_at)>0?Number(event.engage_stopped_at):now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;localTurn=false;
      for(const id of turnLive)older.add(id);while(older.size>32)older.delete(older.values().next().value as string);turnLive=[];arm();onState('thinking');break;
     case 'response.created':{const id=String(event.response?.id||'');if(!id)break;
      if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='holding'){const from=String(event.response.metadata?.holding_event||'');

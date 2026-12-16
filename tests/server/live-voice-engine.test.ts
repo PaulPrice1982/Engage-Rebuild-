@@ -587,3 +587,141 @@ test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a 
  await brain.handle({type:'response.output_audio_transcript.delta',response_id:'r2',delta:'Yes'});
  await pause(3200);assert.deepEqual(cues.slice(2).filter(c=>c.line!=='stop'),[],'No hold statement once the answer has started');
 });
+
+// Build 6.1.1: phones. Paul (16/12/2026): on a phone a tap, a scroll or background noise stopped the answer and could
+// start a reply; tablets and computers work as expected and must not change.
+import {isPhoneDevice,createSpeechConfirmGate,confirmedSpeech,realWords as phoneRealWords,speechDuration,PHONE_TURN} from '../../server/shared/phone-voice.ts';
+import {liveConfirmsSpeech} from '../../server/runtime/live-brain-voice.ts';
+// The 6.1 sessions, key for key (from 7e4e74b): computers, tablets, the built-in phone class without a form factor and
+// headsets keep exactly these.
+const SESSION_61_LOUD={type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,create_response:true,interrupt_response:true};
+const SESSION_61_HEADSET={type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true};
+
+test('6.1.1 phone profile: only a phone on its own speaker is chosen; tablets, computers, headsets and older widgets are not',()=>{
+ assert.equal(isPhoneDevice({form:'mobile',output:'speaker',class:'mobile',formFactor:'phone'}),true,'iPhone or Android phone on its speaker');
+ assert.equal(isPhoneDevice({form:'mobile',output:'speaker',class:'speakerphone',formFactor:'tablet'}),false,'iPad on its speaker');
+ assert.equal(isPhoneDevice({form:'mobile',output:'speaker',class:'mobile',formFactor:'tablet'}),false,'Android tablet');
+ assert.equal(isPhoneDevice({form:'desktop',output:'unknown',class:'desktop',formFactor:'desktop'}),false,'computer');
+ assert.equal(isPhoneDevice({form:'mobile',output:'headset',class:'bluetooth_headset',formFactor:'phone'}),false,'phone with AirPods');
+ assert.equal(isPhoneDevice({form:'mobile',output:'headset',class:'wired_headset',formFactor:'phone'}),false,'phone with wired earphones');
+ assert.equal(isPhoneDevice({form:'mobile',output:'speaker',class:'mobile'}),false,'an older widget without a form factor is unchanged');
+ assert.equal(isPhoneDevice(null),false);assert.equal(isPhoneDevice('phone'),false);
+});
+
+test('6.1.1 session config per device: computer, tablet and headset byte for byte as 6.1; a phone gets the phone profile',()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const session=(deviceClassName:string,phone=false)=>liveVoiceSession({instructions:'i',voice:'marin',deviceClassName,...(phone?{phone:true}:{})});
+ for(const device of ['desktop','default','','speakerphone','mobile']){
+  assert.deepEqual(session(device).audio.input.turn_detection,SESSION_61_LOUD,'unchanged for '+(device||'unknown'));
+  assert.equal(JSON.stringify(session(device)),JSON.stringify(liveVoiceSession({instructions:'i',voice:'marin',deviceClassName:device})),'no phone option: identical');
+  assert.equal(session(device).audio.input.noise_reduction.type,'far_field');}
+ for(const device of ['wired_headset','bluetooth_headset']){assert.deepEqual(session(device).audio.input.turn_detection,SESSION_61_HEADSET);assert.equal(session(device).audio.input.noise_reduction.type,'near_field');}
+ const phone:any=session('mobile',true);
+ assert.deepEqual(phone.audio.input.turn_detection,{type:'server_vad',threshold:0.8,prefix_padding_ms:400,silence_duration_ms:650,create_response:false,interrupt_response:false});
+ assert.equal(phone.audio.input.noise_reduction.type,'far_field');assert.equal(liveConfirmsSpeech(phone.audio.input.turn_detection),true);
+ assert.equal(liveConfirmsSpeech(session('desktop').audio.input.turn_detection),false);assert.equal(liveConfirmsSpeech(SESSION_61_HEADSET),false);
+ // Everything else in the phone session is the same as the 6.1 one.
+ const rest=(s:any)=>JSON.stringify({...s,audio:{...s.audio,input:{...s.audio.input,turn_detection:null}}});
+ assert.equal(rest(phone),rest(session('mobile')));
+ assert.deepEqual(PHONE_TURN,{threshold:0.8,prefix_padding_ms:400});
+});
+
+test('6.1.1 owner settings still win on a phone: values the owner set apply; a mode the owner chose applies as on every device',()=>{
+ delete process.env.LIVE_VOICE_SILENCE_MS;
+ const set={[VOICE_CONVERSATION_FIELD]:{threshold:0.7,silence_duration_ms:900,idle_timeout_ms:12000}};
+ assert.deepEqual(liveTurnDetection('mobile',readVoiceConversation(set),{phone:true}),{type:'server_vad',threshold:0.7,prefix_padding_ms:400,silence_duration_ms:900,create_response:false,interrupt_response:false,idle_timeout_ms:12000});
+ const chosen={[VOICE_CONVERSATION_FIELD]:{mode:'server_vad',threshold:0.65}};
+ assert.deepEqual(liveTurnDetection('mobile',readVoiceConversation(chosen),{phone:true}),liveTurnDetection('mobile',readVoiceConversation(chosen)),'server VAD chosen by the owner: as before');
+ assert.equal(liveConfirmsSpeech(liveTurnDetection('mobile',readVoiceConversation(chosen),{phone:true})),false,'no confirm gate under an owner-chosen mode');
+ const semantic={[VOICE_CONVERSATION_FIELD]:{mode:'semantic_vad'}};
+ assert.deepEqual(liveTurnDetection('mobile',readVoiceConversation(semantic),{phone:true}),{type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true});
+});
+
+test('6.1.1 what counts as speech: real words and at least 300 ms, or one short answer word',()=>{
+ for(const noise of ['','.','...','[tapping]','(coughs)','*click*','Mm.','Hmm','mm-hm','Uh','Ah!','um, uh'])assert.equal(phoneRealWords(noise),false,JSON.stringify(noise));
+ for(const words of ['Do you have the Aurora in a 14?','yes','No.','Thank you.'])assert.equal(phoneRealWords(words),true,words);
+ assert.equal(confirmedSpeech('Do you have it in ivory?',900),true);
+ assert.equal(confirmedSpeech('Thank you.',120),false,'a hallucinated "thank you" on a tap is too short');
+ assert.equal(confirmedSpeech('Yes.',200),true,'a short answer word');assert.equal(confirmedSpeech('Stop',150),true);
+ assert.equal(confirmedSpeech('Hmm.',800),false,'a filler is never a turn');
+ assert.equal(confirmedSpeech('Sure thing',299),false);assert.equal(confirmedSpeech('Sure thing',300),true);
+ assert.equal(speechDuration({audioStart:1000,audioEnd:2350},{prefixMs:400,silenceMs:650}),300,'padding and silence taken off');
+ assert.equal(speechDuration({startedAt:0,stoppedAt:700},{prefixMs:400,silenceMs:650}),50);
+ assert.equal(speechDuration({},{prefixMs:400,silenceMs:650}),null);
+});
+
+function phoneGate(){
+ const delivered:any[]=[],sent:any[]=[],decisions:any[]=[];
+ const gate=createSpeechConfirmGate({deliver:e=>delivered.push(e),send:e=>sent.push(e),prefixMs:400,silenceMs:650,now:()=>5000,onDecision:d=>decisions.push(d)});
+ const segment=(item:string,start:number,end:number)=>{gate.handle({type:'input_audio_buffer.speech_started',item_id:item,audio_start_ms:start});gate.handle({type:'input_audio_buffer.speech_stopped',item_id:item,audio_end_ms:end});gate.handle({type:'input_audio_buffer.committed',item_id:item});};
+ return {gate,delivered,sent,decisions,segment,types:()=>delivered.map(e=>e.type)};
+}
+test('6.1.1 confirm gate: a tap, a scroll or a cough is dropped with no reply and no interruption, even mid-answer',()=>{
+ const g=phoneGate();
+ g.gate.handle({type:'response.created',response:{id:'r1'}});g.gate.handle({type:'output_audio_buffer.started',response_id:'r1'});
+ g.segment('tap',10000,11100);// 50 ms of "speech"
+ assert.deepEqual(g.types(),['response.created','output_audio_buffer.started'],'nothing about the tap reaches the brain yet');
+ g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'tap',transcript:''});
+ g.segment('cough',20000,21300);g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'cough',transcript:'(coughs)'});
+ g.segment('short',30000,31150);g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'short',transcript:'Thank you.'});
+ g.segment('lost',40000,41300);g.gate.handle({type:'conversation.item.input_audio_transcription.failed',item_id:'lost'});
+ assert.deepEqual(g.types(),['response.created','output_audio_buffer.started'],'the brain never hears of them: no holding line, no new turn');
+ assert.deepEqual(g.sent,[{type:'conversation.item.delete',item_id:'tap'},{type:'conversation.item.delete',item_id:'cough'},{type:'conversation.item.delete',item_id:'short'},{type:'conversation.item.delete',item_id:'lost'}],'no cancel, no clear, no reply; the noise is removed from the conversation');
+ assert.deepEqual(g.decisions.map(d=>[d.outcome,d.reason]),[['dropped','no_words'],['dropped','no_words'],['dropped','too_short'],['dropped','transcription_failed']]);
+ assert.equal(g.gate.pending,0);
+});
+test('6.1.1 confirm gate: real words get a reply; talking over the answer stops it first; the end of speech keeps its real time',()=>{
+ const g=phoneGate();
+ g.segment('q1',1000,3400);
+ g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'q1',transcript:'Do you have the Aurora in a 14?'});
+ assert.deepEqual(g.sent,[{type:'response.create'}],'not speaking: a reply is asked for, nothing is stopped');
+ assert.deepEqual(g.types(),['input_audio_buffer.speech_started','input_audio_buffer.speech_stopped','input_audio_buffer.committed','conversation.item.input_audio_transcription.completed']);
+ assert.equal(g.delivered[1].engage_stopped_at,5000,'the time the speech really stopped');
+ g.gate.handle({type:'response.created',response:{id:'r2'}});g.gate.handle({type:'output_audio_buffer.started',response_id:'r2'});
+ g.segment('q2',9000,10600);g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'q2',transcript:'Sorry, what about a 16?'});
+ assert.deepEqual(g.sent.slice(1),[{type:'response.cancel'},{type:'output_audio_buffer.clear'},{type:'response.create'}],'barge-in: the answer is stopped, then the reply asked for');
+ assert.deepEqual(g.decisions.map(d=>d.outcome),['reply','barge_in']);
+ // A holding line (out of band) is not a reply in progress: the brain stops it itself.
+ const h=phoneGate();h.gate.handle({type:'response.created',response:{id:'h',metadata:{engage:'forced',kind:'holding'}}});
+ h.segment('q',1000,2500);h.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'q',transcript:'Hello there'});
+ assert.deepEqual(h.sent,[{type:'response.create'}]);
+});
+test('6.1.1 confirm gate: voice confirmed by the phone stops the answer before the transcript; a reply follows',()=>{
+ const g=phoneGate();
+ g.gate.handle({type:'response.created',response:{id:'r1'}});g.gate.handle({type:'output_audio_buffer.started',response_id:'r1'});
+ g.gate.handle({type:'input_audio_buffer.speech_started',item_id:'q',audio_start_ms:1000});
+ assert.equal(g.gate.confirmVoice(),true);assert.equal(g.gate.confirmVoice(),false,'once');
+ assert.deepEqual(g.sent,[{type:'response.cancel'},{type:'output_audio_buffer.clear'}],'stopped at once');
+ assert.equal(g.types().at(-1),'input_audio_buffer.speech_started','the brain now knows the visitor is speaking');
+ g.gate.handle({type:'output_audio_buffer.cleared'});
+ g.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'q',audio_end_ms:3000});
+ assert.equal(g.types().at(-1),'input_audio_buffer.speech_stopped','confirmed speech passes straight on');
+ g.gate.handle({type:'input_audio_buffer.committed',item_id:'q'});
+ g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'q',transcript:''});
+ assert.deepEqual(g.sent.slice(2),[{type:'response.create'}],'the answer was stopped, so the call does not fall silent even when no words came');
+ // Without a stopped answer, voice that turns out to have no words is dropped.
+ const n=phoneGate();n.gate.handle({type:'input_audio_buffer.speech_started',item_id:'x',audio_start_ms:0});n.gate.confirmVoice();
+ n.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'x',audio_end_ms:1200});
+ n.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'x',transcript:'Mm.'});
+ assert.deepEqual(n.sent,[{type:'conversation.item.delete',item_id:'x'}]);assert.deepEqual(n.types(),['input_audio_buffer.speech_started']);
+});
+test('6.1.1 the brain behind the gate: a forced instant reply still replaces Live\'s own; the holding wait runs from the real end of speech',async()=>{
+ let clock=10000;const sent:any[]=[];
+ const brain=createLiveVoiceBrain({send:e=>sent.push(e),now:()=>clock,tools:async()=>({}),saveVisitor:async()=>({id:'m'}),saveAgent:async()=>({}),onTurn:()=>{},
+  instant:(text:string)=>/opening hours/i.test(text)?{answer:'We open at nine.',said:'We open at nine.'}:null,holdingLine:()=>'One moment.',holdingMs:1000});
+ const gate=createSpeechConfirmGate({deliver:e=>{void brain.handle(e);},send:e=>sent.push(e),prefixMs:400,silenceMs:650,now:()=>clock});
+ gate.handle({type:'input_audio_buffer.speech_started',item_id:'a',audio_start_ms:0});
+ gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'a',audio_end_ms:2000});gate.handle({type:'input_audio_buffer.committed',item_id:'a'});
+ clock=10600;// the transcript arrives 600 ms after the end of speech
+ gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'a',transcript:'What are your opening hours?'});
+ await new Promise(r=>setTimeout(r,20));
+ const order=sent.map(e=>e.type+(e.response?.metadata?.kind?':'+e.response.metadata.kind:''));
+ assert.deepEqual(order,['response.create','response.cancel','output_audio_buffer.clear','response.create:instant'],'Live\'s reply is asked for, then replaced by the approved words, as with the voice service\'s own reply');
+ // A plain question: the holding line is cued 1000 ms after the real end of speech, not after the transcript.
+ sent.length=0;clock=20000;
+ gate.handle({type:'input_audio_buffer.speech_started',item_id:'b',audio_start_ms:0});gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'b',audio_end_ms:2000});
+ clock=20700;gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'b',transcript:'Tell me about the Aurora gown please'});
+ await new Promise(r=>setTimeout(r,200));assert.equal(sent.some(e=>e.response?.metadata?.kind==='holding'),false,'not yet: 300 ms of the wait are left');
+ await new Promise(r=>setTimeout(r,250));assert.equal(sent.some(e=>e.response?.metadata?.kind==='holding'),true,'cued at the 1000 ms mark from the end of speech');
+ brain.close();
+});
