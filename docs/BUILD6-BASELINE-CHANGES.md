@@ -129,6 +129,15 @@ not only the last. Only the Helpful first baseline moved, in one request:
   visitor asked and not to ask a question this turn (it allowed one short question). The reply is unchanged ("Yes, we
   stock sizes 6 to 30."). Plain and Book actively baselines are unchanged.
 
+### Build 6.1.1 (2026.12.16v0.76): the general guidance note no longer asks for a question
+
+Release audit: when conversation_guidance has no step to give, the note it returns said "answer helpfully and ask one
+useful question", which pushed a question on turns where pacing allows none. It now says "answer what the visitor asked
+first. Ask at most one short question, and only if it moves things on." Under Helpful first, a Conversation Web whose
+plan gives no step this turn now returns the Helpful first note (as with no Conversation Web). The plain and Book
+actively baselines moved in one place each: bridal-reply-to-own-question, request 5, the conversation_guidance tool
+output carries the new note. No reply changed. The Helpful first baseline is unchanged.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by

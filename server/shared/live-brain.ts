@@ -276,7 +276,8 @@ export async function runTool(name:string,args:any,deps:{search:(query:string,li
   const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>{const page=deps.page?deps.page(chunk):'';return {source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900),...(page?{page}:{})};});
   return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this: do not guess, and do not answer from general knowledge; follow CAN\'T HELP.'};
  }
- if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer helpfully and ask one useful question.'};
+ // 2026.12.16v0.76 (release audit): the general note no longer pushes a question; it matches the pacing rules.
+ if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer what the visitor asked first. Ask at most one short question, and only if it moves things on.'};
  if(name==='record_details'){
   const entries=(Array.isArray(args?.details)?args.details:[]).slice(0,10).map((item:any)=>({...conceptForDetail(item?.detail,deps.questions),value:clean(item?.value,300),detail:clean(item?.detail,80)})).filter((e:any)=>e.value);
   if(!entries.length)return {saved:[]};

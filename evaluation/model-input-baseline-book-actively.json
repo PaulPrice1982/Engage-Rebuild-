@@ -363,7 +363,7 @@
       "item": {
        "type": "function_call_output",
        "call_id": "call_2",
-       "output": "{\"note\":\"No specific step: answer helpfully and ask one useful question.\"}"
+       "output": "{\"note\":\"No specific step: answer what the visitor asked first. Ask at most one short question, and only if it moves things on.\"}"
       }
      }
     },

@@ -951,3 +951,27 @@ test('6.1.1 audit: Live opens the can\'t-help form but then answers: the answer 
  assert.equal(body.answer,answer,'Not cut to its first sentence');
  assert.notEqual(body.bd?.state,'details_required','No can\'t-help form for a question that was answered');
 }));
+
+// 2026.12.16v0.76 (release audit): with a Conversation Web whose plan gives no step this turn, conversation_guidance
+// still gives the Helpful first note, in voice and typed chat; the general note no longer asks for a question.
+test('6.1.1 audit: guidance with a Conversation Web that gives no step never says "ask one useful question"',async()=>{
+ const {runTool}=await import('../../server/shared/live-brain.ts');
+ const general=await runTool('conversation_guidance',{visitor_message:'Hello'},{search:()=>[],guidance:()=>null,record:()=>null,booking:()=>null});
+ assert.ok(!/ask one useful question/i.test(general.note)&&/at most one short question, and only if it moves things on/.test(general.note),general.note);
+ const {service}=memoryService({Conversation:[{id:'c1',workspace_id:'w1'}]});
+ const engagement={questions:[],meta:{conversation_web:{routes:[],nodes:[]}}};
+ const make=(channel:'text'|'voice')=>liveTools({service,workspace:{id:'w1',business_name:'Synthetic Bridal',capabilities:['conversation_web_v1']},conversation:{id:'c1',workspace_id:'w1'},engagement,calendarLive:false,
+  search:async()=>[],channel,visitor:()=>({id:'v1',text:'Just the links please',at:0})}) as any;
+ const savedCaps=process.env.ENGAGE_CAPABILITIES;process.env.ENGAGE_CAPABILITIES='conversation_web_v1';
+ let voice:any;try{voice=make('voice');}finally{if(savedCaps===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=savedCaps;}
+ assert.ok(voice.graph,'The Conversation Web is on');
+ voice.pace=()=>({followUp:false});
+ const spoken=JSON.stringify(await voice.run('conversation_guidance',{visitor_message:'Just the links please'}));
+ assert.ok(!/ask one useful question/i.test(spoken)&&/Do not ask a question this turn/.test(spoken),'Voice is told not to ask: '+spoken);
+ process.env.ENGAGE_CAPABILITIES='conversation_web_v1';
+ let typed:any;try{typed=make('text');}finally{if(savedCaps===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=savedCaps;}
+ assert.ok(typed.graph);typed.plan={guidance:null};typed.planPace={followUp:false};
+ assert.deepEqual(await typed.run('conversation_guidance',{visitor_message:'Just the links please'}),{note:HELPFUL_NO_STEP_NONE});
+ typed.planPace={};
+ assert.deepEqual(await typed.run('conversation_guidance',{visitor_message:'Hello'}),{note:HELPFUL_NO_STEP});
+});

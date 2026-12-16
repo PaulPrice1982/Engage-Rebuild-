@@ -165,17 +165,20 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   guidance:(message:string)=>{
    // 6.1.1: with no Conversation Web, Helpful first still tells Live this turn's question rule (followUp, pace.ts);
    // Book actively and a turn with a next-step message keep the general note (live-brain.ts runTool) as before.
-   if(!graph){const p=self.plan?self.planPace:(typeof self.pace==='function'?self.pace(visitor()):null);
-    return p&&!p.nextStep?{note:p.followUp===false?HELPFUL_NO_STEP_NONE:HELPFUL_NO_STEP}:null;}
+   // 2026.12.16v0.76 (release audit): also with a Conversation Web whose plan gives no step this turn, so the general
+   // note ("ask one useful question") never reaches Live on a Helpful first turn that allows no question.
+   const helpfulNote=(p:any)=>p&&!p.nextStep?{note:p.followUp===false?HELPFUL_NO_STEP_NONE:HELPFUL_NO_STEP}:null;
+   if(!graph)return helpfulNote(self.plan?self.planPace:(typeof self.pace==='function'?self.pace(visitor()):null));
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
-   if(self.plan)return withoutRouteTopics(self.plan.guidance);
+   if(self.plan)return withoutRouteTopics(self.plan.guidance)||helpfulNote(self.planPace);
    // v0.7 live END
    // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
    // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace:typeof self.pace==='function'?self.pace(said):null,preferred:self.preferred});
+   const pace=typeof self.pace==='function'?self.pace(said):null;
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace,preferred:self.preferred});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -187,6 +190,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
      ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
    }
    if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
+   if(!result)result=helpfulNote(pace);
    self.voicePlan={for:said.id,result};
    return result;
   },
