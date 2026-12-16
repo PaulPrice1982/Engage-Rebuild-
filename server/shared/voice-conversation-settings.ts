@@ -146,7 +146,7 @@ export const voiceToolsAllowed=(tools:any[],settings:VoiceConversation)=>tools.f
 // HELPFUL FIRST and BOOKING: "call booking_options") is overridden instead of leading to a refused call.
 export function functionsOffInstructions(settings:VoiceConversation){
  const off=new Set(settings.functions_off||[]),lines:string[]=[];
- if(off.has('booking_options'))lines.push('BOOKING IN THIS CALL: booking_options is switched off for voice by this business. This overrides every instruction to call booking_options. If the visitor asks to book, arrange an appointment or be called back, say plainly that booking is not available in this voice call and suggest they use the business\'s website or contact details. Never say anything is booked.');
+ if(off.has('booking_options'))lines.push('BOOKING IN THIS CALL: booking_options is switched off for voice by this business. This overrides every instruction to call booking_options. If the visitor asks to book, arrange an appointment or be called back, say plainly that booking is not available in this voice call and suggest they use the business\'s website or contact details. Never say anything is booked. When you cannot help with a question (CAN\'T HELP), say only "Unfortunately, I can\'t help you with that question." and do not offer a call or a form.');
  if(off.has('conversation_guidance'))lines.push('FLOW IN THIS CALL: conversation_guidance is switched off for voice by this business. Do not call it; answer from knowledge and ask only what the visitor\'s request needs.');
  const other=[...off].filter(k=>k!=='booking_options'&&k!=='conversation_guidance');
  if(other.length)lines.push('SWITCHED OFF IN THIS CALL: '+other.join(', ')+'. Do not offer what these do.');

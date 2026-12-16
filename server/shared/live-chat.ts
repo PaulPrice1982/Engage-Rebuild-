@@ -6,7 +6,7 @@
 import {approvedAnswerSaid,approvedTextFor} from './answer-first.ts';
 import {instantReplyDigest} from './usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from './message-source.mjs';
-import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode} from './live-brain.ts';
+import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from './live-brain.ts';
 import {nextHoldingLine} from './holding-lines.mjs';
 import {liveTextTurn} from './live-text.ts';
 import {recordModelUsage,realtimeTokens} from './usage.ts';
@@ -30,16 +30,16 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): registered beside Detent Actions, only when the business switched cards on.
 import {registerCardTools,cardInstructions,finishCardTurn} from './live-cards.ts';
-import {cardsEnabled,withoutOutsideLinks} from './cards.ts';
+import {cardsEnabled,withoutOutsideLinks,tenantHosts,safeLink,approvedLinkKeys,approvedPageLinks,withApprovedLinks} from './cards.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
 // v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
 import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
 import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 // Build six: Helpful first pacing and next-step messages (pace.ts, next-step-turn.ts). Pure work on records already
 // loaded: no database read and no model call is added before the reply.
-import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace} from './pace.ts';
+import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace,followUpAllowed,questionIgnored} from './pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from './next-step-turn.ts';
-import {questionConcept,UNMAPPED_QUESTION,PREFERRED_LINE} from './live-turn-plan.ts';
+import {questionConcept,UNMAPPED_QUESTION,PREFERRED_LINE,HELPFUL_NO_STEP,HELPFUL_NO_STEP_NONE} from './live-turn-plan.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -53,6 +53,8 @@ export const useRetrySleep=(fn:any)=>{retrySleep=fn||null;};
 export const CHANGE_WORDS=/\b(?:change|update|correct|amend|edit|wrong|mistake|different|instead)\b/i;
 export const ALREADY_SENT_LINE='Your details have already gone to the team, and they will be in touch soon.';
 export const CALLBACK_WORDS=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me)\b/i;
+// 6.1.1: the can't-help line as Live may type it (straight or curly apostrophe, "cannot").
+export const saidCantHelp=(text:any)=>/\bunfortunately,? i (?:can(?:'|’)t|cannot) help you with that question\b/i.test(String(text||''));
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
@@ -72,7 +74,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>(),turnSources:[] as string[]};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  // v0.7 live START: chatWithAgent's per-turn facts and the server's turn plan are applied through the same path.
- self.apply=apply;self.plan=null;
+ self.apply=apply;self.plan=null;self.planPace=null;
  // 2026.12.16v0.7: approved knowledge text, when loaded, so a Conversation Web step's preferred response can be checked
  // and given to Live as the answer to use (web-answer.ts). Without it no preferred response is given.
  self.approvedText=null;
@@ -134,24 +136,49 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   // Enquiry form only a link step previewed as the link while booking() then gave the form.
   return {method:(node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
  };
- self.run=async(name:string,args:any)=>runTool(name,args,{
+ // 6.1.1 page links with cards off: a search result from a crawled page on the business's own domains carries that
+ // page's address; voice puts approved addresses on screen with show_links. linkBase (the core knowledge, approved
+ // answers and the preferred response) and this turn's lookups are what an address must appear in.
+ self.pageLinks=!cardsEnabled(workspace);self.links=[] as string[];self.linkLookups=[] as string[];self.linkBase=(():string[]=>[]) as any;
+ const hosts=self.pageLinks?tenantHosts(workspace):[];
+ const pageOf=(chunk:any)=>{for(const url of Array.isArray(chunk?.page_urls)?chunk.page_urls:[]){const safe=safeLink(url,hosts);if(safe)return safe;}return '';};
+ self.run=async(name:string,args:any)=>{
+  if(name==='show_links'){
+   if(!self.pageLinks)return {error:'Unknown lookup.'};
+   const shown=approvedPageLinks(args?.urls,workspace,approvedLinkKeys([...(typeof self.linkBase==='function'?self.linkBase():self.linkBase),...self.linkLookups],workspace)).filter((url:string)=>!self.links.includes(url));
+   self.links=[...self.links,...shown].slice(0,3);
+   return shown.length?{shown:shown.length,tell_visitor:'The link is now in the conversation on their screen. Say so briefly; never read the address aloud. Do not ask a question after it.'}
+    :{shown:0,note:'None of those addresses is in the approved knowledge, so nothing was shown. Do not mention a link; answer from the knowledge.'};
+  }
+  const out=await runLookup(name,args);
+  if(self.pageLinks&&name==='search_knowledge'&&self.linkLookups.length<20)self.linkLookups.push(JSON.stringify(out));
+  return out;
+ };
+ const runLookup=(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
+  ...(self.pageLinks?{page:pageOf}:{}),
   // Searches run together (live-brain.ts runTurn) are recorded in the order they were asked for, not the order they
   // finish, so sources and evidence read the same however long each search took.
   search:(query:string,limit:number)=>{const found=Promise.resolve().then(()=>search(query,limit));
    const recorded=self.searchOrder=(self.searchOrder||Promise.resolve()).then(()=>found.then((chunks:any)=>{for(const chunk of chunks||[]){if(chunk?.source_title){self.sources.add(String(chunk.source_title));if(self.turnSources.length<20)self.turnSources.push(String(chunk.source_title));}if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}},()=>{}));
    return found.then(async(chunks:any)=>{await recorded;return chunks;});},
   guidance:(message:string)=>{
-   if(!graph)return null;
+   // 6.1.1: with no Conversation Web, Helpful first still tells Live this turn's question rule (followUp, pace.ts);
+   // Book actively and a turn with a next-step message keep the general note (live-brain.ts runTool) as before.
+   // 2026.12.16v0.76 (release audit): also with a Conversation Web whose plan gives no step this turn, so the general
+   // note ("ask one useful question") never reaches Live on a Helpful first turn that allows no question.
+   const helpfulNote=(p:any)=>p&&!p.nextStep?{note:p.followUp===false?HELPFUL_NO_STEP_NONE:HELPFUL_NO_STEP}:null;
+   if(!graph)return helpfulNote(self.plan?self.planPace:(typeof self.pace==='function'?self.pace(visitor()):null));
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
-   if(self.plan)return withoutRouteTopics(self.plan.guidance);
+   if(self.plan)return withoutRouteTopics(self.plan.guidance)||helpfulNote(self.planPace);
    // v0.7 live END
    // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
    // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace:typeof self.pace==='function'?self.pace(said):null,preferred:self.preferred});
+   const pace=typeof self.pace==='function'?self.pace(said):null;
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace,preferred:self.preferred});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -163,6 +190,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
      ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
    }
    if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
+   if(!result)result=helpfulNote(pace);
    self.voicePlan={for:said.id,result};
    return result;
   },
@@ -182,12 +210,20 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // v0.7 live (review F10): booking options respect answer-only mode and safeguarding. A visitor who said they are under
    // 18 is never given a form or times; one who only wants answers is given them only when they ask in their own words.
    if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
-   if(informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
-   if(engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
+   // 6.1.1: the can't-help fallback (live-brain.ts CAN'T HELP). Whatever the visitor's words or the booking method, the
+   // callback form goes on their screen with the offer of a call from the team. A visitor who only wants answers, or
+   // who has already sent the form, gets the can't-help line on its own.
+   const cantHelp=args?.reason==='cant_help';self.cantHelp=cantHelp;
+   // What was on screen before, so a can't-help form can be taken away if the reply then answers after all (v0.75).
+   if(cantHelp){const before={form:self.form,formShown:self.formShown,bd:self.bd,keptBd:self.keptBd,requestType:self.requestType,formDirty:self.formDirty};
+    self.undoCantHelp=()=>{Object.assign(self,before);self.cantHelp=false;self.undoCantHelp=null;};}
+   if(cantHelp&&(engagementMode(self.state)==='answer_only'||self.form?.status==='sent'))return {method:'not_now',tell_visitor:'Do not open a form or offer a call. Say nothing more after "'+CANT_HELP_LINE+'"'};
+   if(!cantHelp&&informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
+   if(!cantHelp&&engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
    // "Call me Jane" introduces the visitor; it is not a request to be called, so no form is opened (QA, RC2).
-   if(nameIntroOnly(visitor().text))return {method:'not_now',tell_visitor:'The visitor told you the name they like to be called. They did not ask to be called or to book. Do not open a form or offer times: use their name and carry on with what they asked.'};
+   if(!cantHelp&&nameIntroOnly(visitor().text))return {method:'not_now',tell_visitor:'The visitor told you the name they like to be called. They did not ask to be called or to book. Do not open a form or offer times: use their name and carry on with what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
-   const method=node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
+   const method=cantHelp?{method:'callback_request'}:node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
    self.keptBd=null;
    if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:channel==='voice'?'A booking button is now in the chat on their screen. Say exactly: "'+VOICE_LINK_LINE+'" Never read out, spell out or describe the web address, and do not ask for their name, email address or phone number.':'A booking button is now on their screen. Do not write out the web address.'};}
@@ -197,7 +233,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
    // change something.
    if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
-   const requestType=CALLBACK_WORDS.test(withoutNameIntro(visitor().text))?'callback':'appointment';
+   const requestType=cantHelp||CALLBACK_WORDS.test(withoutNameIntro(visitor().text))?'callback':'appointment';
    // Under "Enquiry form only" both a callback and an appointment request get the enquiry form (no times, no booking).
    // A flow step set to "Collect details for my team" collects details only, even while the diary is on (no times on that
    // step; other steps still book). Under the enquiry form every step does (QA, flow outcomes never contradict the switch).
@@ -214,6 +250,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],...(enquiryOnly?{enquiryOnly:true}:{})};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
+   if(cantHelp)return {method:'callback_request',tell_visitor:'The callback form is now on their screen. Say exactly: "'+(channel==='voice'?CANT_HELP_OFFER_VOICE:CANT_HELP_OFFER)+'" and nothing else. Do not ask for their name, email address, phone number or anything else the form asks.'};
    return channel==='voice'
     ?{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+VOICE_FORM_LINE+'" Do not ask for their name, email address, phone number or anything else the form asks. If they say one anyway, save it with record_details. '+(bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
     :{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+FORM_DETAILS_LINE+'" Do not ask for their name, email address or phone number.'};
@@ -366,14 +403,18 @@ export async function liveChatTurn(ctx:any){
  const turnNumber=Number(inputRevision)||0;
  const gate=paceGate({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,visitorTexts:(history||[]).filter((m:any)=>m.role==='visitor').map((m:any)=>String(m.content||'')),text:visitorText,asksToBook:bookingAsked(visitorText)});
  const nextStep:any=ctx.nextStepPlan!==undefined?ctx.nextStepPlan:planNextStep({workspace,conversation,text:visitorText,channel:channel==='voice'?'voice':'text',turn:turnNumber,includeDrafts:ctx.testHarness===true});
- const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires}:null;
+ // 6.1.1: under Helpful first, whether the assistant may ask a question of its own this turn (pace.ts followUpAllowed).
+ // false: THIS TURN says to do what was asked and ask nothing, and a trailing question is removed below.
+ const paceHistory=(history||[]).map((m:any)=>({role:String(m.role||''),content:String(m.content||'')}));
+ const followUp=gate.helpful?followUpAllowed({text:visitorText,history:paceHistory,interest:gate.intent===true,conversation}):undefined;
+ const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires,...(followUp===false?{followUp}:{})}:null;
  // 2026.12.16v0.7: when the visitor's words enter a Conversation Web route, approved knowledge is read (cached per
  // knowledge revision) so the step's preferred response can be checked and given to Live before knowledge.
  if(graph&&!ctx.webPreferred?.answer&&selectRoute(graph,{message:visitorText,intent:classifyIntent(visitorText),intents:classifyIntents(visitorText),state:live.state}))
   live.approvedText=await approvedTextFor(service,workspace.id).catch(()=>null);
  const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null,pace,preferred:live.preferred});
  for(const op of plan.factOps)live.apply(op);
- live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
+ live.plan=plan;live.planPace=pace;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
  // 2026.12.16v0.7: the visitor's message matched a published Conversation Web trigger (chatWithAgent, web-answer.ts).
  // Live is given that step's checked preferred response as the answer, to phrase naturally with no lookup, and the
@@ -394,7 +435,7 @@ export async function liveChatTurn(ctx:any){
  // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
  const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
  const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
- const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+cardInstructions(live)+(threadNote?'\n\n'+threadNote:'');
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,pageLinks:!cardsEnabled(workspace),guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+cardInstructions(live)+(threadNote?'\n\n'+threadNote:'');
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null,providerOutcome:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  const injection=plan.repeat?'':injectionCategory(visitorText);
@@ -442,9 +483,25 @@ export async function liveChatTurn(ctx:any){
   const asked=withoutSettledQuestions(answer,live.state,engagement?.questions||[]);answer=asked.text;suppressed=asked.removed;
  }
  // v0.7 live END
+ // 6.1.1 (product owner, 16/12/2026): the can't-help fallback. When Live says it cannot help (CAN'T HELP in
+ // live-brain.ts) the reply is exactly that line and the offer of a call from the team, with the callback form on screen
+ // and no other question. If Live said the line without opening the form, the server opens it (booking_options reason
+ // cant_help). Where no form may be opened (a visitor who only wants answers or has already sent it, a minor, or the
+ // platform rule against a team follow-up) the line is given on its own.
+ // 2026.12.16v0.75 (release audit): the reply is cut to the line only when it actually says the line (or the business's
+ // own "don't know" line, kept whole). If Live opened the form with reason cant_help but then answered, its answer
+ // stands and the form it opened is taken away again.
+ let cantHelpTurn=false;
+ const ownLine=businessCantHelpLine(ctx.behaviour,workspace);
+ const saidLine=saidCantHelp(answer)?CANT_HELP_LINE:saysLine(answer,ownLine)?ownLine:'';
+ if(answerStatus==='answered'&&!plan.repeat&&!injection&&channel!=='voice'&&saidLine){
+  cantHelpTurn=true;
+  if(!live.cantHelp&&ctx.guardrails?.offerHandoffForMissingDetail!==false)await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
+  answer=saidLine+(live.cantHelp&&live.formShown&&live.bd?.detailsRequired?' '+CANT_HELP_OFFER:'');
+ }else if(channel!=='voice'&&live.cantHelp)live.undoCantHelp?.();
  // Spec v3.2 D3: in typed chat with the callback form on screen, a reply never asks for name, email or phone, and
  // says the form line once, on the turn the form appears. String work only: it adds nothing to the reply time.
- if(answerStatus==='answered'&&channel!=='voice'&&live.formShown){
+ if(!cantHelpTurn&&answerStatus==='answered'&&channel!=='voice'&&live.formShown){
   const alreadySaid=(history||[]).some((m:any)=>m.role==='agent'&&String(m.content||'').includes(FORM_DETAILS_LINE));
   const shownNow=!!live.bd?.detailsRequired;
   answer=formReply(answer,{announce:shownNow,alreadySaid})||(volunteeredContacts?FORM_ACK:FORM_DETAILS_LINE);
@@ -461,12 +518,13 @@ export async function liveChatTurn(ctx:any){
  // allow (the instructions say so too; this is the server's own check). String work only.
  const nextStepDue=!!nextStep?.fires&&answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown;
  let pacedRemoved=false;
- if(answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown&&(nextStepDue||(gate.helpful&&(!gate.questionAllowed||!gate.offerAllowed)))){
+ if(!cantHelpTurn&&answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown&&(nextStepDue||(gate.helpful&&(!gate.questionAllowed||!gate.offerAllowed||followUp===false)))){
   const questions=engagement?.questions||[];
   // Build 6.1: under Helpful first a conversational question (wedding date, style, timescale) is kept: only a booking or
   // callback offer the pace does not allow is removed (withoutPacedQuestion's own offer check). A next-step turn still
   // ends on no qualifying question or offer, as before.
-  const qualifying=(sentence:string)=>nextStepDue&&!!questionConcept(sentence,questions);
+  // 6.1.1: on a turn where no question of its own is allowed (followUp false) any trailing question is removed too.
+  const qualifying=(sentence:string)=>(nextStepDue&&!!questionConcept(sentence,questions))||followUp===false;
   const held=withoutPacedQuestion(answer,{isQualifying:qualifying});
   if(held.removed){answer=held.text;pacedRemoved=true;}
  }
@@ -523,9 +581,16 @@ export async function liveChatTurn(ctx:any){
  // With cards on, a web address in the reply that is not on the business's own domains is removed.
  const cardTurn=finishCardTurn(live,workspace);
  if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
+ // 6.1.1 page links with cards off: an address stays only when it is on the business's own domains and appears in this
+ // turn's approved text (core knowledge, a lookup, an approved answer or the preferred response); at most three.
+ else if(answerStatus==='answered'){const cleaned=withApprovedLinks(answer,workspace,approvedLinkKeys([...(result?.lookups||[]),core,...approvedAnswers(workspace).map(a=>a.answer),...preferredApproved],workspace));
+  if(cleaned.removed||cleaned.text!==answer){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();if(cleaned.removed)(turnTrace as any).unapproved_links_removed=cleaned.removed;}
+  if(cleaned.links)(turnTrace as any).page_links=cleaned.links;}
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};
  if(pacedRemoved)(turnTrace as any).paced_question_removed=true;
+ // 6.1.1: a can't-help reply is a gap for the business (conversation-analysis.ts replyGap no_match): nothing answered it.
+ if(cantHelpTurn)Object.assign(turnTrace as any,{answer_status:'no_match',answer_source:'none',cant_help:true});
  // Build 6.1: where this reply came from, stored for the business's Conversations view only (never sent to the visitor).
  const sourceOfReply=injection?(injection==='booking_without_form'?replySource('booking','Booking options'):replySource('guard')):plan.repeat?replySource('question',plan.repeat.wording)
   :answerStatus!=='answered'?replySource('general'):liveReplySource({instantQuestion:answerSource==='instant'?saidApproved?.question:'',knowledge:answerSource==='knowledge'?[...live.sources]:[],cards:cardTurn.cards,booking:live.bd,web:answerSource==='conversation_web'&&webPreferred?.record?webPreferred.record:plan.guidance?.step?webStepRecord(graph,plan.web||live.position):''});
@@ -544,7 +609,9 @@ export async function liveChatTurn(ctx:any){
  const askedConcept=String((asked.fields as any)?.bd_pending_question?.concept||'');
  const lastSentence=String(liveAnswer||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';
  const paceFields=pacePatch({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,asked:!!askedConcept&&askedConcept!==UNMAPPED_QUESTION&&!pacedRemoved,
-  offer:/\?\s*$/.test(lastSentence)&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(lastSentence)&&!pacedRemoved,intent:buyingIntent(visitorText),paced:gate.questionAllowed});
+  offer:/\?\s*$/.test(lastSentence)&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(lastSentence)&&!pacedRemoved,intent:buyingIntent(visitorText),paced:gate.questionAllowed,
+  // 2026.12.16v0.68: the reply as sent and whether this message ignored or declined the last question (pace.ts).
+  ...(gate.helpful?{reply:answer,ignored:questionIgnored({text:visitorText,history:paceHistory})}:{})});
  // v0.7 live END
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;

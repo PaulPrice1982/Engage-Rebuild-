@@ -1460,3 +1460,58 @@ test('6.1.1 voice: a meaning match that arrives before Live speaks is THE answer
   assert.equal(creates(slow.sent).length,0,'nothing is said over Live');assert.equal(slow.saved.length,0);
  });
 });
+
+// 2026.12.16v0.86 (answer-order audit, minor): the business's own wording is recorded as owner_response in the turn
+// trace, so the Conversations view can show who wrote what the visitor was told.
+test('v0.86 the turn trace records the business\'s own wording as owner_response, and approved wording as approved_response',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await webFixture(calls);
+ await saveAndPublish(ctx,{routes:[...WEB_GRAPH.routes,...OWNER_GRAPH.routes],nodes:[...WEB_GRAPH.nodes,...OWNER_GRAPH.nodes],edges:[]});
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  await ask(ctx,OWNER_TRIGGER);assert.equal(agentTraces(ctx).at(-1).web_response.kind,'owner_response');
+ }finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+ assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE+' Alterations cost £150.')?.kind,'approved_response');
+ const hooks=await voiceHooksFor(ctx);
+ assert.equal(hooks.instant(OWNER_TRIGGER)?.web?.kind,'owner_response','voice records it too');
+}));
+
+// 2026.12.16v0.86 (answer-order audit, test gap): after a step whose next step is a booking offer answers first, the
+// offer follows through the existing booking path with the step's own method (here its booking link), not the
+// business-wide default (here a callback form), in typed Live chat and in voice.
+const BOOK_LINK='https://bookings.example.invalid/alterations';
+const LINK_GRAPH={...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'booking_link'}]};
+const linkFixture=async(calls:any)=>{clearAnswerFirstCache();
+ return fixture({workspaceExtra:{instant_replies:[],appointment_handling:{schema:2,mode:'diary',link_url:BOOK_LINK,link_label:'Book alterations',changed_at:'2026-12-16T10:00:00.000Z',changed_by:'owner@example.invalid'}},
+  seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:WEB_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});};
+test('v0.86 order then offer (text, Live): the step answers first, then the visitor\'s yes gets the step\'s booking link',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[],offers:any[]=[];
+ const ctx=await linkFixture(calls);
+ useLiveTurn(async(args:any)=>{calls.live++;seen.push(String(args.instructions||''));
+  if(/preferred response for what the visitor just said/.test(String(args.instructions||'')))return {reply:NATURAL,calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};
+  const offer=await args.tools('booking_options',{});offers.push(offer);
+  return {reply:'Lovely, here is our booking page.',calls:[{name:'booking_options'}],lookups:[],timings:{first_text_ms:5,total_ms:10}};});
+ await saveAndPublish(ctx,LINK_GRAPH);
+ const first=await ask(ctx,WEB_TRIGGER);
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web','1. the step\'s answer first');
+ assert.ok(!/Do not offer a booking/.test(seen.at(-1)!),'nothing stops the offer that follows');
+ const second=await ask(ctx,'Yes please, can I book an appointment?',{conversationId:first.data.conversationId,sessionToken:first.data.sessionToken});
+ assert.equal(second.status,200);
+ assert.equal(offers.at(-1)?.method,'booking_link','2. then the offer, with the step\'s booking link');
+ assert.equal(second.data.bd?.bookingLink?.url,BOOK_LINK);
+})));
+test('v0.86 order then offer (voice): the step is spoken first, then booking uses the step\'s booking link',()=>withWeb(async()=>{
+ const calls={search:0,live:0};const ctx=await linkFixture(calls);
+ await saveAndPublish(ctx,LINK_GRAPH);
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const book={web,checked:checkedResponses(web,await approvedTextFor(ctx.service,workspace.id))};
+ const live=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:{version:web.version,meta:{conversation_web:web.graph},questions:[]},calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ await ctx.service.entities.Conversation.create({id:'conv-voice-offer',workspace_id:workspace.id});
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>[],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-voice-offer'},web:()=>book,
+  store:(name:string)=>ctx.service.entities[name],lock:(_key:string,work:()=>Promise<any>)=>work()});
+ const instant=hooks.instant(WEB_TRIGGER);
+ assert.equal(instant?.said,WEB_RESPONSE,'1. the step\'s answer is spoken first');
+ await hooks.saveInstant({instant,text:WEB_TRIGGER,message:{id:'m-1'}});
+ assert.equal(ctx.tables.Message.at(-1).turn_trace.answer_source,'conversation_web');
+ assert.equal(live.previewBooking('Yes please, can I book?').method,'booking_link','2. then booking offers the step\'s booking link');
+}));

@@ -115,7 +115,7 @@ async function plainWorkspace(extra:any={}){
  return workspace;
 }
 
-test('1. session start: the server opens the Realtime call with the persona, approved answers, voice contact rule and four tools; the key stays on the server; the kill switch stops it',async()=>{
+test('1. session start: the server opens the Realtime call with the persona, approved answers, voice contact rule and its tools; the key stays on the server; the kill switch stops it',async()=>{
  const {workspace}=await bridal();
  const v=visitor(workspace.embed_key);
  const c=await startCall(v);
@@ -130,7 +130,9 @@ test('1. session start: the server opens the Realtime call with the persona, app
  assert.equal(c.socket.headers.Authorization,'Bearer '+SERVER_KEY,'the side connection authenticates server-side');
  const session=c.provider.session;
  assert.equal(session.model,'gpt-realtime-2');assert.deepEqual(session.output_modalities,['audio']);
- assert.deepEqual(session.tools.map((t:any)=>t.name),['search_knowledge','conversation_guidance','record_details','booking_options']);
+ // 2026.12.16v0.72 (6.1.1 page links, product owner): this workspace has cards off, so show_links is now offered too and
+ // puts approved page links on screen. The old list of four was right for 6.1 and is wrong now.
+ assert.deepEqual(session.tools.map((t:any)=>t.name),['search_knowledge','conversation_guidance','record_details','booking_options','show_links']);
  assert.equal(session.audio.input.transcription.language,'en');
  const instructions=session.instructions;
  assert.match(instructions,/assistant for Ivory Lane Bridal/,'persona: the business by name');
@@ -835,5 +837,51 @@ test('6.1.1 v0.103 phone: the resume after a noise carries the full session inst
  await sleep(300);assert.equal(cancels(),2,'no third cut');assert.equal(resumes().length,2,'no third resume');
  const debug=(await c.status({voiceDebug:true})).data.voiceDecisions.map((d:any)=>d.outcome+'/'+d.reason);
  assert.deepEqual(debug.slice(-2),['ignored/resume_limit','dropped/no_words']);
+ await c.stop();
+});
+
+// 6.1.1 page links with cards off (product owner, 16/12/2026): the visitor asks where to see something; Live calls
+// show_links with the approved page, says the link is on screen, and the address appears in the conversation under the
+// spoken words. It is never spoken. An address that is not in the approved knowledge is not shown.
+test('6.1.1 page links, voice, cards off: the approved page link appears on screen under the spoken reply, never spoken',async()=>{
+ const workspace=await plainWorkspace();
+ await store.entity('KnowledgeSource').create({workspace_id:workspace.id,title:'Veils page',approved:true,status:'ready',type:'text',content:'See all our veils at '+ORIGIN+'/veils.'});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ assert.ok(c.provider.session.tools.some((t:any)=>t.name==='show_links'),'show_links is offered with cards off');
+ assert.match(c.provider.session.instructions,/PAGE LINKS: .*call show_links/,'The voice page links rule is in the instructions');
+ const said='I\'ve put the link to our veils on your screen.';
+ const result=await exchange(c,'Where can I see your veils?',[tool('search_knowledge',{query:'veils'}),tool('show_links',{urls:[ORIGIN+'/veils','https://evil.example/veils',ORIGIN+'/veils-sale']})],said);
+ assert.equal(result.outputs[1].shown,1,'Only the approved page is shown');
+ assert.ok(!said.includes('http'),'The spoken reply has no address');
+ assert.equal(result.turn.reply.answer,said+'\n'+ORIGIN+'/veils','The link appears in the conversation under the spoken words');
+ const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').at(-1);
+ assert.ok(stored.content.endsWith(ORIGIN+'/veils')&&!/evil\.example|veils-sale/.test(stored.content),'The saved reply carries only the approved link');
+ // An address Live reads aloud anyway is never shown or saved as a link.
+ const spoken=await exchange(c,'And your gowns?',[tool('search_knowledge',{query:'gowns'})],'Our gowns are at '+ORIGIN+'/gowns and https://evil.example/gowns.');
+ assert.ok(!/https?:/.test(spoken.turn.reply.answer),'No spoken address reaches the screen: '+spoken.turn.reply.answer);
+ // 2026.12.16v0.77 (release audit): nor one spoken without https:// or www.
+ const bare=await exchange(c,'And your veils?',[tool('search_knowledge',{query:'veils'})],'Our veils are at '+ORIGIN.replace('https://','')+'/veils-sale, rated 4.5/5.');
+ assert.ok(!bare.turn.reply.answer.includes('/veils-sale')&&bare.turn.reply.answer.includes('4.5/5'),'A bare spoken address is not shown; a rating stays: '+bare.turn.reply.answer);
+ await c.stop();
+});
+
+// 6.1.1 (release audit, MAJOR 1): Live says the can't-help line but does not call booking_options with reason cant_help.
+// The server opens the callback form itself and the offer is said, so the visitor still has a way forward.
+test('6.1.1 can\'t help, voice: the line said with no tool call still opens the callback form and the spoken offer',async()=>{
+ const {CANT_HELP_LINE,CANT_HELP_OFFER_VOICE}=await import('../../server/shared/live-brain.ts');
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const before=c.sent().length;
+ c.speak('Do you do car hire?');c.respond([say(CANT_HELP_LINE)]);
+ const turn=await c.turn();
+ assert.equal(turn.reply.bd?.detailsRequired,true,'The callback form is on screen');assert.equal(turn.reply.bd?.requestType,'callback');
+ assert.equal(turn.reply.answer,CANT_HELP_LINE+' '+CANT_HELP_OFFER_VOICE,'The offer follows the line in the conversation');
+ assert.ok(c.sent().slice(before).some((e:any)=>e.type==='response.create'&&String(e.response?.instructions||'').includes(CANT_HELP_OFFER_VOICE.replace(/"/g,"'"))),'The offer is said');
+ // A greeting is not a can't-help case: no form.
+ c.speak('Hello there');c.respond([say('Hello! How can I help you today?')]);
+ const hello=await c.turn();
+ assert.ok(!String(hello.reply.answer||'').includes(CANT_HELP_OFFER_VOICE),'No offer is added after a greeting');
  await c.stop();
 });

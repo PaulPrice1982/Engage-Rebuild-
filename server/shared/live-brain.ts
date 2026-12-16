@@ -92,8 +92,8 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null,serverHolding=false}:{
- workspace:any,behaviour?:any,guardrails?:any,serverHolding?:boolean,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null,serverHolding=false,pageLinks=false}:{
+ workspace:any,behaviour?:any,guardrails?:any,serverHolding?:boolean,pageLinks?:boolean,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  // v0.7 seller: the business's tone, "don't know" line and goal from its Assistant settings shape the fixed lines too.
  const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
@@ -102,7 +102,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  // Build six: Helpful first (shared/pace.ts) words the push lines as help-first lines. Book actively
  // keeps every line below byte for byte as it was.
  const helpful=helpfulFirst({...(workspace?.assistant_behaviour||{}),...(behaviour||{}),pace:behaviour?.pace||workspacePace(workspace),goal});
- const toGoal=helpful?' Ask one question at a time, about the visitor and what they need, never to push a booking.':' Ask one question at a time, and move the conversation towards the visitor\'s goal.';
+ const toGoal=helpful?' Ask at most one question at a time, and only when it helps the visitor with what they asked.':' Ask one question at a time, and move the conversation towards the visitor\'s goal.';
  // The name the business gave its assistant (Assistant screen) is the name it answers to.
  const named=clean(workspace?.agent_name,60);
  const agentName=/^(the )?(ai )?assistant$/i.test(named)?'':named;
@@ -113,7 +113,10 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else.'+toGoal
    :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words.'+toGoal
    :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else.'+toGoal,
-  'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.'.replace(' and offer to arrange that.',helpful?'; if they would like the team to follow it up, they can ask.':' and offer to arrange that.'),
+  'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, never answer from your own general knowledge and never guess: follow CAN\'T HELP below.',
+  // 6.1.1 (product owner, 16/12/2026): instant replies, then the Conversation Web, then knowledge; when none of them
+  // answers, the exact can't-help line and the callback form (booking_options reason cant_help), on every pace.
+  cantHelpRule(guardrails),
   // Live voice with the server's holding line on (live-brain-voice.ts, 09/12/2026): the application says the holding
   // line when a reply is slow, so Live does not say its own as well. Off (LIVE_VOICE_HOLDING_MS=off) and typed chat keep
   // Live's own holding line.
@@ -137,7 +140,10 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  const platform=platformRules(guardrails,channel);
  if(platform)lines.push(platform);
  // v0.7 seller: the business's own words for a question its knowledge does not answer, and its goal for the assistant.
- if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" '+(helpful?'If they would like, the team can follow it up.':'Then offer to have the team follow it up.'));
+ // 6.1.1: the business's own line takes the place of the can't-help sentence; the callback form follows as CAN'T HELP says.
+ if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: instead of "'+CANT_HELP_LINE+'", say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" Everything else in CAN\'T HELP still applies.');
+ // 6.1.1: with cards off, the approved page link from knowledge is the answer to a link request (live-chat.ts, cards.ts).
+ if(pageLinks)lines.push(pageLinksRule(channel));
  if(goal==='answer_only')lines.push('THIS BUSINESS\'S GOAL: answer questions and respond to contact requests. Do not ask qualifying questions and do not offer a booking; if the visitor asks to be contacted or to book, call booking_options.');
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
@@ -145,7 +151,8 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(helpful?APPROVED_ANSWER_RETURN_HELPFUL:APPROVED_ANSWER_RETURN);
  // Build six: Helpful first. The server decides each turn whether a qualifying question is allowed (THIS TURN below).
- // Build 6.1: with a short line on what a good follow-up is about in this business's sector.
+ // Build 6.1: with a short line on what a good follow-up is about in this business's sector. 6.1.1: do what was asked
+ // first, at most one question and only when it helps (the stop rules are pace.ts followUpAllowed).
  if(helpful)lines.push(HELPFUL_FIRST_RULE+' Good topics here: '+followUpTopics(workspace?.sector)+'.');
  // v0.7 live END
  // Booking options (09/12/2026): in a voice call the button goes in the chat and the address is never spoken.
@@ -193,10 +200,42 @@ export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
  return parts.length?'PLATFORM RULES (set by Detent for every business; they win over the business\'s own settings, script and examples):\n'+parts.join('\n'):'';
 }
 const DEFAULT_UNSUPPORTED='I don’t have that information.';
+// 2026.12.16v0.75 (release audit): the business's own "don't know" line, when it has set one, which the assistant says in
+// place of CANT_HELP_LINE; and whether a reply says it (whole, however long), so the server keeps it whole.
+export function businessCantHelpLine(behaviour:any,workspace:any){
+ const line=clean(behaviour?.unsupported||workspace?.assistant_behaviour?.unsupported,300);
+ return line&&line!==DEFAULT_UNSUPPORTED?line:'';
+}
+const plainWords=(text:any)=>String(text||'').toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ').trim();
+export const saysLine=(answer:any,line:string)=>!!line&&plainWords(answer).includes(plainWords(line));
+// 6.1.1 (product owner, 16/12/2026): when no instant reply, Conversation Web response, core knowledge or lookup answers
+// the visitor, the assistant says exactly CANT_HELP_LINE and the callback form is put on their screen (live-chat.ts
+// booking reason cant_help), with the offer of a call from the team as the only follow-up. A Detent platform rule that
+// switches off the team follow-up (offerHandoffForMissingDetail false) leaves the line on its own.
+export const CANT_HELP_LINE='Unfortunately, I can\'t help you with that question.';
+export const CANT_HELP_OFFER='Someone from the team would be happy to give you a call: please add your details in the form below.';
+export const CANT_HELP_OFFER_VOICE='Someone from the team would be happy to give you a call. I\'ve put a short form on your screen for your details.';
+export function cantHelpRule(guardrails:any=null){
+ const offer=guardrails?.offerHandoffForMissingDetail===false?' Say nothing else and ask nothing else in that reply.'
+  :' In the same response call booking_options with reason "cant_help" and then say what it returns: the offer of a call from the team is the only thing that follows the line, it is expected here and is not an unsolicited offer, and you ask no other question in that reply.';
+ return 'CAN\'T HELP: answer from these sources in this order: an approved answer, the business\'s preferred response (THIS TURN), the core knowledge, then search_knowledge. When none of them answers what the visitor asked (including anything this business does not offer), never answer from your own general knowledge: say exactly "'+CANT_HELP_LINE+'"'+offer+' This is not for greetings, thanks, small talk, asking what the visitor means, or questions about this conversation (such as what you just said): answer those normally.';
+}
 // v0.7 live START
 export const ENQUIRY_ONLY_RULE='BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, list, suggest or promise a date, time or slot, and never say anything is booked or reserved: the visitor sends the form and the team contacts them to arrange a time. Do not ask for anything the form asks for (name, email address, phone number, preferred time or what they need); the form collects it.';
 export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
 // v0.7 live END
+// 6.1.1 page links with cards off (product owner, 16/12/2026). A business without cards still gives the page the visitor
+// asked for: typed chat writes the approved address in the reply (checked by cards.ts withApprovedLinks); voice never
+// reads it out, it calls show_links and the link appears in the conversation on screen.
+export function pageLinksRule(channel:'text'|'voice'='text'){
+ const where='the address of the relevant page exactly as it appears in the core knowledge, an approved answer or a lookup (a result\'s page is the address of the page it came from), at most three';
+ return channel==='voice'
+  ?'PAGE LINKS: when the visitor asks for a link, a page or where they can see something, call show_links with '+where+', then say you have put the link on their screen. Never read an address aloud, and never make one up or change it. If no approved address covers what they asked, answer without a link.'
+  :'PAGE LINKS: when the visitor asks for a link, a page or where they can see something, give '+where+', written out in full on its own (not as a markdown link). Never make up, shorten or change an address. If no approved address covers what they asked, answer without a link. The link is the answer: do not ask a question after it.';
+}
+export const SHOW_LINKS_TOOL={type:'function',name:'show_links',description:'Put links to the business\'s own pages in the conversation on the visitor\'s screen. Use only addresses from the core knowledge, an approved answer or a lookup.',
+ parameters:{type:'object',properties:{urls:{type:'array',items:{type:'string'},maxItems:3,description:'The page addresses, exactly as given in the knowledge.'}},required:['urls']}};
+
 export const TOOLS=[
  {type:'function',name:'search_knowledge',description:'Search the business\'s approved knowledge. Use for any fact: products, styles, sizes, colours, availability, prices, services, appointments, hours, location, policies.',
   parameters:{type:'object',properties:{query:{type:'string',description:'What to look up, in plain words, including any size, colour, style or product name the visitor mentioned.'}},required:['query']}},
@@ -204,7 +243,8 @@ export const TOOLS=[
   parameters:{type:'object',properties:{visitor_message:{type:'string'}},required:['visitor_message']}},
  {type:'function',name:'record_details',description:'Save details the visitor has given about themselves, so they are never asked again and reach the team.',
   parameters:{type:'object',properties:{details:{type:'array',items:{type:'object',properties:{detail:{type:'string',description:'For example: wedding date, budget, dress style, dress size, who is coming, name, email, phone'},value:{type:'string'}},required:['detail','value']}}},required:['details']}},
- {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{appointment_type:{type:'string',description:'The kind of appointment the visitor asked for in their own words, if they said one (for example fitting or try-on). Leave out if they did not say.'}}}},
+ {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{appointment_type:{type:'string',description:'The kind of appointment the visitor asked for in their own words, if they said one (for example fitting or try-on). Leave out if they did not say.'},
+  reason:{type:'string',enum:['cant_help'],description:'Only "cant_help": you have just said you cannot help with their question (CAN\'T HELP). Leave out otherwise.'}}}},
 ];
 
 // Maps the visitor's words for a detail to the business's question key or a stable concept.
@@ -229,14 +269,15 @@ export function conceptForDetail(detail:string,questions:any[]=[]){
 
 // Runs one lookup. deps are the real services in production and fakes in tests.
 export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
- record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[]}){
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[],page?:(chunk:any)=>string}){
  if(name==='search_knowledge'){
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
-  const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>({source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900)}));
-  return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this. Say you will check with the team; do not guess.'};
+  const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>{const page=deps.page?deps.page(chunk):'';return {source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900),...(page?{page}:{})};});
+  return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this: do not guess, and do not answer from general knowledge; follow CAN\'T HELP.'};
  }
- if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer helpfully and ask one useful question.'};
+ // 2026.12.16v0.76 (release audit): the general note no longer pushes a question; it matches the pacing rules.
+ if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer what the visitor asked first. Ask at most one short question, and only if it moves things on.'};
  if(name==='record_details'){
   const entries=(Array.isArray(args?.details)?args.details:[]).slice(0,10).map((item:any)=>({...conceptForDetail(item?.detail,deps.questions),value:clean(item?.value,300),detail:clean(item?.detail,80)})).filter((e:any)=>e.value);
   if(!entries.length)return {saved:[]};
@@ -321,6 +362,7 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
 // v0.7 live START
 export const APPROVED_ANSWER_RETURN='AFTER AN APPROVED ANSWER: if the visitor was part-way through the conversation, give the answer, then return to the step they were on in the same reply: ask the question that is still outstanding, or the next step\'s question, unless they have asked you to stop or only want answers. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
 // Build six: the same rule under Helpful first, without the push back into the flow.
-export const APPROVED_ANSWER_RETURN_HELPFUL='AFTER AN APPROVED ANSWER: give the answer in full, then ask one relevant follow-up question as HELPFUL FIRST describes. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
-export const HELPFUL_FIRST_RULE='HELPFUL FIRST: help with what they ask, then keep it a conversation: end most replies with one short, relevant question of your own, chosen for what they have told you, where they are in their decision, how they feel (anxious, excited, worried about budget or short of time: respond to that first) and this business\'s sector, worded naturally and never the same way twice. Never ask what they have already told you, never two questions at once, no interrogation, and none when they are wrapping up. Do not offer a booking, callback or appointment until they show interest (they ask about booking, availability or prices, or say they want to visit, try or buy), or THIS TURN allows an offer. Offer a booking at most once unless they ask. When they ask to book, call booking_options straight away.';
+export const APPROVED_ANSWER_RETURN_HELPFUL='AFTER AN APPROVED ANSWER: give the answer in full, then ask a question only if THIS TURN allows one. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+// 6.1.1 (product owner, 16/12/2026): replaces 6.1's "end most replies with one short, relevant question".
+export const HELPFUL_FIRST_RULE='HELPFUL FIRST: do what the visitor asks first. When they ask for links, pages, photos, products, prices or booking, call the lookup, card or booking tool and give it in this reply; never hold it back for a question. Ask at most one short question in a reply, only when it helps their next step and THIS TURN (when given) allows it; never when they asked for something specific, ignored or declined your last question, or are wrapping up, and never ask what they have already told you. Do not offer a booking, callback or appointment until they show interest (they ask about booking, availability or prices, or say they want to visit, try or buy), or THIS TURN allows an offer. Offer a booking at most once unless they ask. When they ask to book, call booking_options straight away.';
 // v0.7 live END

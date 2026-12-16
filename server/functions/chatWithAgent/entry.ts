@@ -68,7 +68,7 @@ import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 // Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
 // on records already loaded: no model call is added to any turn.
-import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld} from '../../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld,followUpAllowed,questionIgnored} from '../../shared/pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend,nextStepAfter} from '../../shared/next-step-turn.ts';
 import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -339,9 +339,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     // question follows only when the pace allows one (the history is read only then).
     const nextStep:any=planNextStep({workspace,conversation,text:visitorText,channel,turn:inputRevision,includeDrafts:testHarness});
     const stepDue=nextStep.fires&&!stepOpenedNow(conversation);
-    let paced:any=null;
+    let paced:any=null,ignoredNow=false;
     if(instantPaceCheck({follow,stepDue,behaviour})){
-     paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.role==='visitor'&&m.id!==visitorMessage.id).map(m=>String(m.content||'')):[],text:visitorText,asksToBook:bookingAsked(visitorText)});
+     const earlier=historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.id!==visitorMessage.id).reverse():[];
+     paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:earlier.filter(m=>m.role==='visitor').map(m=>String(m.content||'')),text:visitorText,asksToBook:bookingAsked(visitorText)});
+     // 2026.12.16v0.68 (6.1.1): under Helpful first the follow-up also obeys the stop rules (pace.ts followUpAllowed):
+     // none after a specific request, twice in a row, once a question is ignored or declined, or after three before interest.
+     const paceHistory=earlier.map(m=>({role:String(m.role||''),content:String(m.content||'')}));
+     if(paced?.helpful){ignoredNow=questionIgnored({text:visitorText,history:paceHistory});if(!followUpAllowed({text:visitorText,history:paceHistory,interest:paced.intent===true,conversation}))follow=null;}
      // Build 6.1: under Helpful first the flow's follow-up stays as a conversational question unless it is an offer or a
      // repeat the pace holds (pace.ts followUpHeld).
      if(stepDue||followUpHeld(follow,paced))follow=null;
@@ -359,6 +364,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.score?{match_score:instant.score}:{}),proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
+    // 6.1.1: an instant reply the business wrote itself is used as written and recorded as owner-written (answer-first.ts).
+    if(!webHit&&instant.owner_written)(turnTrace as any).owner_written=true;
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:webHit?replySource('web',webHit.record||webHit.question):replySource('instant',instant.question+(instant.how==='meaning'?' (matched on meaning, '+instant.score+')':''))});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
@@ -373,7 +380,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(sentStep?1:0),preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
-      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText),paced:paced?.questionAllowed===true}),
+      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText),paced:paced?.questionAllowed===true,...(paced?.helpful?{reply:answer,ignored:ignoredNow}:{})}),
       // v0.7 live
       ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});

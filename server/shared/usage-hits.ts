@@ -20,7 +20,7 @@
 // messages that month look like spam (the same rule the conversation analysis uses). Rehearsals and pre-answer warming
 // write no messages, so they never appear.
 import {normaliseQuestion,questionDigest} from './answer-cache.ts';
-import {instantReplies} from './instant-replies.ts';
+import {instantReplies,replyWordings} from './instant-replies.ts';
 import {spamReason} from './conversation-analysis.ts';
 
 export type UsageArea='instant'|'knowledge'|'flows';
@@ -119,7 +119,10 @@ export async function usageHits(service:any,workspace:any,month:string){
   real.add(c.id);
  }
  const replies=instantReplies(workspace).filter(r=>r.status==='confirmed'||r.status==='edited');
- const replyByDigest=new Map(replies.map(r=>[instantReplyDigest(workspaceId,r.question),r.question]));
+ // 6.1.1: a reply whose question was changed on Edit keeps the uses recorded under its earlier wordings. A reply's
+ // current question always wins over another reply's earlier wording.
+ const replyByDigest=new Map([...replies.flatMap(r=>replyWordings(r).slice(1).map(q=>[instantReplyDigest(workspaceId,q),r.question] as [string,string])),
+  ...replies.map(r=>[instantReplyDigest(workspaceId,r.question),r.question] as [string,string])]);
  const replyByProposal=new Map(replies.filter(r=>r.proposal_id).map(r=>[String(r.proposal_id),r.question]));
  const sources=(await readAll(service.entities.KnowledgeSource,{workspace_id:workspaceId})).rows.filter(s=>s?.workspace_id===workspaceId);
  const titleCount=new Map<string,number>();for(const s of sources)titleCount.set(String(s.title||''),(titleCount.get(String(s.title||''))||0)+1);

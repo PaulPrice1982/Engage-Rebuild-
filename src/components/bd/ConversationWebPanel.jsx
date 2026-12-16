@@ -105,6 +105,27 @@ export default function ConversationWebPanel({workspace,page=false}){
  const flow=page&&opened?readFlow(draft,opened):null;
  const showAdvanced=!page||!flow||advanced;
  const tabs={map:'Flowchart',imports:'Transcripts',simulate:'Test',history:'History'};
+ // 2026.12.16v0.84 (Paul: publish from the same screen): Save draft and Publish sit under the flow as well as at the top.
+ // Publish with unsaved changes saves them first, then publishes that saved draft through the same publish action and
+ // checks. If publishing is refused (for example a second person must approve), the changes stay saved as a draft and
+ // the reason is shown.
+ // Declared before the editor below, which reads it (2026.12.16v0.84).
+ const empty={routes:[],nodes:[],edges:[]};
+ const dirty=JSON.stringify(draft)!==JSON.stringify(view.graph||empty);
+ const saveDraft=async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);return out;};
+ const publishNow=()=>run(async()=>{
+  let revision=view.revision,saved=false;
+  if(dirty){const out=await call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals});revision=out.revision;saved=true;setFromProposals([]);}
+  try{return await call('publish',{expectedRevision:revision});}
+  catch(err){
+   if(saved){await load();if(err?.response?.data)err.response.data={...err.response.data,error:'Your changes are saved as a draft but not published yet. '+String(err.response.data.error||'')};}
+   throw err;
+  }
+ },'Conversation Web published');
+ const liveDiffers=JSON.stringify(view.graph||null)!==JSON.stringify(liveGraph);
+ // 2026.12.16v0.86 (release audit): Publish puts the whole draft live, so the other conversations with changes that
+ // are not live yet are named before the business presses it.
+ const otherChanged=routeRows(draft,liveGraph).filter(row=>row.entry!==opened&&row.status!=='Live').map(row=>row.label);
  const editor=<section aria-label={page?'Conversation Web editor':'Conversation Web'} className={page?'ep-cw-card ep-cw-editor space-y-6':'space-y-6 border-t border-border pt-6'}>
   {!page&&drawer}
   {page&&<div className="ep-cw-head"><h2>{routeName?'Editing: '+routeName:'Editing your draft'}</h2><button type="button" className="ep-btn" onClick={closePanel}><X aria-hidden="true"/>Close editor</button></div>}
@@ -113,14 +134,21 @@ export default function ConversationWebPanel({workspace,page=false}){
    <div>{/* On its own page the page title already says Conversation Web (one heading per title), and the list's note gives the revision. */}{!page&&<h2 className="text-xl font-semibold">Conversation Web</h2>}<p className="mt-1 text-sm text-muted-foreground">{page?'':'Routes the assistant can follow. Draft revision '+view.revision+(live?' · live version '+live.version:'')+'. '}Changes only reach visitors after you publish.</p></div>
    <div className="flex flex-wrap gap-2">
     {/* On the page Suggested flows is already the first button of the header actions row. */}{!page&&<Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>}
-    <Button type="button" variant="outline" disabled={busy} onClick={async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);}}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={saveDraft}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
     {view.separation&&<Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('approve',{expectedRevision:view.revision}),'Draft approved')}><CheckCircle2 className="mr-1.5 h-4 w-4"/>Approve</Button>}
-    <Button type="button" disabled={busy||view.blockers.length>0} onClick={()=>run(()=>call('publish',{expectedRevision:view.revision}),'Conversation Web published')}><Rocket className="mr-1.5 h-4 w-4"/>Publish</Button>
+    <Button type="button" disabled={busy||(!dirty&&view.blockers.length>0)} onClick={publishNow}><Rocket className="mr-1.5 h-4 w-4"/>{dirty?'Save and publish':'Publish'}</Button>
    </div>
   </div>
   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
+  {(view.notes||[]).length>0&&<div role="note" aria-label="Worth a check" className="rounded-md border p-3 text-sm"><p className="font-medium">Worth a check</p><ul className="mt-1 list-disc pl-5">{view.notes.map(item=><li key={item}>{item}</li>)}</ul></div>}
   {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
   {flow&&<SimpleFlowEditor flow={flow} saved={view.graph?readFlow(view.graph,opened):null} sources={view.sources} disabled={busy} onChange={next=>setDraft(writeFlow(draft,next))} onAdvanced={()=>{setMode('map');setAdvanced(true);}}/>}
+  {flow&&<div role="group" aria-label="Save and publish this flow" className="ep-cw-actions flex flex-wrap items-center gap-2 rounded-md border p-3">
+   <Button type="button" variant="outline" disabled={busy||!dirty} onClick={saveDraft}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
+   <Button type="button" disabled={busy||(!dirty&&view.blockers.length>0)} onClick={publishNow}><Rocket className="mr-1.5 h-4 w-4"/>{dirty?'Save and publish':'Publish'}</Button>
+   <span role="status" className="text-sm text-muted-foreground">{dirty?'You have changes that are not saved yet.':liveDiffers?'Saved. Visitors see it once you publish.':'Saved and live.'}</span>
+   {otherChanged.length>0&&<p role="note" aria-label="Also published" className="w-full text-sm">Publishing also puts live your changes to {otherChanged.length===1?'this conversation':'these conversations'}: {otherChanged.join(', ')}.</p>}
+  </div>}
   {flow&&<button type="button" className="ep-btn" aria-expanded={advanced} aria-controls="cw-more-options" onClick={()=>setAdvanced(open=>!open)}>{advanced?<ChevronDown aria-hidden="true"/>:<ChevronRight aria-hidden="true"/>}More options</button>}
   {showAdvanced&&<div id="cw-more-options" role="group" aria-label="More options" className="space-y-4">
   {flow&&<p className="text-xs text-muted-foreground">For branches and conditions, details to ask for, instant replies at a step, transcripts, tests and earlier versions.</p>}
@@ -137,11 +165,13 @@ export default function ConversationWebPanel({workspace,page=false}){
     <label className="block">If the visitor wants to book at this step<select aria-label="Booking at this step" className="mt-1 w-full rounded border bg-background p-2" value={node.outcome||''} onChange={e=>update({outcome:e.target.value||undefined})}>{Object.entries(OUTCOME_LABELS).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select>
      <span className="mt-1 block text-xs text-muted-foreground">Set your booking link and calendar in Enquiry setup, How visitors book.</span></label>
     <StepReplies graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
-    <div><p className="font-medium">What the assistant says (approved responses)</p><p className="text-xs text-muted-foreground">Each response must quote your approved knowledge exactly. Any price or figure must appear in the quote.</p>
+    <div><p className="font-medium">What the assistant says</p><p className="text-xs text-muted-foreground">Your own wording is used as you write it, prices included. Linking it to approved knowledge is optional.</p>
      {(node.variants||[]).map((variant,index)=><div key={index} className="mt-2 rounded border p-2">
       <textarea aria-label="Response wording" className="w-full rounded border p-2" value={variant.text} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,text:e.target.value}:v)})}/>
+      <details className="mt-1 text-xs"><summary className="cursor-pointer text-muted-foreground">Link to approved knowledge (optional)</summary>
       <select aria-label="Evidence source" className="mt-1 w-full rounded border p-1" value={variant.evidence?.[0]?.source_id||''} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,evidence:[{source_id:e.target.value,quote:v.evidence?.[0]?.quote||''}]}:v)})}><option value="">Choose approved knowledge</option>{view.sources.map(source=><option key={source.id} value={source.id}>{source.title}</option>)}</select>
       <textarea aria-label="Exact quote" className="mt-1 w-full rounded border p-2" placeholder="Paste the exact sentence from that knowledge" value={variant.evidence?.[0]?.quote||''} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,evidence:[{source_id:v.evidence?.[0]?.source_id||'',quote:e.target.value}]}:v)})}/>
+      </details>
      </div>)}
      <Button type="button" variant="outline" className="mt-2" onClick={()=>update({variants:[...(node.variants||[]),{id:'v'+((node.variants||[]).length+1),text:'',evidence:[]}]})}>Add response</Button>
     </div>
@@ -187,34 +217,37 @@ export default function ConversationWebPanel({workspace,page=false}){
   </div>}
  </section>;
  if(!page)return editor;
- const empty={routes:[],nodes:[],edges:[]};
- const dirty=JSON.stringify(draft)!==JSON.stringify(view.graph||empty);
  const openEditor=(entry,nextMode,more=nextMode!=='map')=>{setSelected(entry||'');setOpened(entry||'');setMode(nextMode);setAdvanced(more);setAddError('');setScreen('editor');};
  // Add a new conversation to the draft, saved at the revision seen. build(graph) returns {graph,id} with id the new
  // first step. If someone else saved in the meantime (409), the latest draft is read and the conversation added to that
  // once, so nothing of theirs is lost. If the editor holds unsaved changes the conversation is added there instead, so
  // saving never happens behind the business's back. Resolves true once saved (or added to the open editor); a refusal
  // is thrown with the server's reason.
- const addToDraft=async(build,saved)=>{
-  if(dirty){const {graph:next,id}=build(draft);setDraft(next);openEditor(id,'map');toast({title:'Added in the editor. Press Save draft to keep it.'});return true;}
+ const addToDraft=async(build,saved,{publish=false}={})=>{
+  if(dirty){const {graph:next,id}=build(draft);setDraft(next);openEditor(id,'map');toast({title:publish?'Added in the editor, which has other unsaved changes. Press Save and publish there.':'Added in the editor. Press Save draft to keep it.'});return true;}
   setBusy(true);setError('');
   try{
    let current=view;
    for(let attempt=0;;attempt++){
     const {graph:next,id}=build(current.graph);
-    try{await call('save',{graph:next,expectedRevision:current.revision});}
+    let out;
+    try{out=await call('save',{graph:next,expectedRevision:current.revision});}
     catch(err){
      if(err?.response?.status===409&&attempt===0){const latest=await call('get');setView(latest);setDraft(latest.graph||empty);current=latest;continue;}
      throw err;
     }
     toast({title:saved});
+    if(publish){
+     try{await call('publish',{expectedRevision:out?.revision});toast({title:'Conversation Web published'});}
+     catch(err){const data=err?.response?.data;setError(['Saved to your draft but not published yet.',data?.error,...(data?.blockers||[])].filter(Boolean).join(' '));}
+    }
     await load();openEditor(id,'map');return true;
    }
   }finally{setBusy(false);}
  };
  // Add a conversation: a real draft route through the editor's own addRoute.
  // response: a gap suggestion's preferred response (2026.12.16 gaps), added as the first step's first response for the
- // business to check and back with a quote before publishing.
+ // business to check before publishing (2026.12.16v0.84: once saved it is the business's own wording, no quote needed).
  const createConversation=async(label,phrase,response='')=>{
   setAddError('');
   try{return await addToDraft(graph=>{const {graph:next,id}=addRoute(graph||empty,label);const patch={...(phrase?{phrases:[phrase]}:{}),...(response?{variants:[{id:'v1',text:response,evidence:[]}]}:{})};return {graph:Object.keys(patch).length?withNode(next,id,patch):next,id};},'Conversation added to your draft');}
@@ -222,7 +255,8 @@ export default function ConversationWebPanel({workspace,page=false}){
  };
  // Build with AI: the server drafts (nothing saved); the business's reviewed flow is saved like any other conversation.
  const draftFlow=answers=>call('draft_flow',answers);
- const saveWizardFlow=flowToSave=>addToDraft(graph=>{const {graph:next,entry}=addFlow(graph||empty,flowToSave);return {graph:next,id:entry};},'Flow saved to your draft. Visitors see it after you publish.');
+ // 2026.12.16v0.84: Save and publish on the wizard saves the flow, then publishes the draft through the same publish action.
+ const saveWizardFlow=(flowToSave,{publish=false}={})=>addToDraft(graph=>{const {graph:next,entry}=addFlow(graph||empty,flowToSave);return {graph:next,id:entry};},publish?'Flow saved.':'Flow saved to your draft. Visitors see it after you publish.',{publish});
  const rows=routeRows(draft,liveGraph);
  const setup=<section aria-label="Upload example conversations" className="ep-cw-card space-y-4">
   <div className="ep-cw-head"><h2>Upload example conversations</h2><button type="button" className="ep-btn" onClick={()=>{closePanel();void load();}}><X aria-hidden="true"/>Close</button></div>

@@ -300,3 +300,73 @@ test('B61.1 audit notes: Build with AI is rate limited per business, new wording
  const refused=await web.web({action:'publish',expectedRevision:1});
  assert.equal(refused.status,400);assert.ok(refused.data.blockers.some((b:string)=>b.includes('points to a missing node "removed_step"')));
 });
+
+// 2026.12.16v0.86 (answer-order and release audits): wording the system drafted is not the business's own until the
+// business changes it. Build with AI, a gap suggestion and a suggested flow saved unchanged keep the knowledge checks,
+// so an unsupported figure is not said and blocks publishing; changed by even one character, it is the business's own.
+test('v0.86 Build with AI wording saved and published unchanged is not owner-written: an unbacked £50 is refused and not said; one character changed makes it the business\'s own',async()=>{
+ const {addFlow}=await import('../../src/lib/simpleFlow.js');
+ const {preferredResponse}=await import('../../server/shared/web-answer.ts');
+ const DRAFTED='Bridal appointments are £50 for ninety minutes.';
+ const ctx=await fixture({ai:{generateEvidence:async()=>({name:'Bridal appointments',triggers:['How much is a bridal appointment?'],response:{text:DRAFTED,source:0,quote:''},steps:[]})}});
+ const drafted=await ctx.web({action:'draft_flow',situation:'People ask what a bridal appointment costs.'});
+ assert.equal(drafted.status,200);assert.equal(drafted.data.flow.response.text,DRAFTED);
+ assert.ok(drafted.data.warnings.some((w:string)=>/£50/.test(w)&&/As drafted it cannot be published/.test(w)),'the wizard says the figure must be checked');
+ // The wizard's Save and publish: save, then publish.
+ const {graph}=addFlow({routes:[],nodes:[],edges:[]},drafted.data.flow);
+ const saved=await ctx.web({action:'save',graph,expectedRevision:0});
+ assert.equal(saved.status,200,'saving always works');
+ const variant=(await ctx.web({action:'get'})).data.graph.nodes.flatMap((n:any)=>n.variants||[]).find((v:any)=>v.text===DRAFTED);
+ assert.equal(variant.source,undefined,'drafted wording saved unchanged is not marked as the business\'s own');
+ const refused=await ctx.web({action:'publish',expectedRevision:saved.data.revision});
+ assert.equal(refused.status,400);
+ assert.ok(refused.data.blockers.some((b:string)=>/£50/.test(b)&&/Check the figure: change the wording/.test(b)),'publishing is refused with a plain reason: '+JSON.stringify(refused.data.blockers));
+ assert.equal(preferredResponse({id:'x',variants:[variant]},'Prices. '+QUOTE),null,'and the wording is never said while knowledge lacks the figure');
+ // One character changed: the business's own wording, said as written, and it publishes.
+ const state=(await ctx.web({action:'get'})).data;
+ const edited=structuredClone(state.graph);for(const node of edited.nodes)for(const v of node.variants||[])if(v.text===DRAFTED)v.text=DRAFTED.replace(/\.$/,'!');
+ const resaved=await ctx.web({action:'save',graph:edited,expectedRevision:state.revision});
+ const mine=(await ctx.web({action:'get'})).data.graph.nodes.flatMap((n:any)=>n.variants||[]).find((v:any)=>v.text===DRAFTED.replace(/\.$/,'!'));
+ assert.equal(mine.source,'owner');
+ assert.equal((await ctx.web({action:'publish',expectedRevision:resaved.data.revision})).status,200);
+ assert.equal(preferredResponse({id:'x',variants:[mine]},'Prices. '+QUOTE)?.text,mine.text);
+});
+
+test('v0.86 a gap suggestion\'s answer and a suggested flow\'s wording saved unchanged are not owner-written; the business\'s own answer to a suggestion is',async()=>{
+ const ctx=await fixture();
+ const GAP='Fittings are £45 each.',OWN='We charge £40 for a fitting.',FLOW_TEXT='Deliveries are £60 on Saturdays.';
+ await ctx.service.entities.ConversationProposal.create({workspace_id:'ws-synthetic',type:'quick',proposed_answer:GAP,answer_origin:'approved_knowledge_extract'});
+ await ctx.service.entities.ConversationProposal.create({workspace_id:'ws-synthetic',type:'quick',proposed_answer:OWN,answer_origin:'business'});
+ await ctx.service.entities.ConversationProposal.create({workspace_id:'ws-synthetic',type:'flow',graph_patch:{items:[{node:'s-x',example_responses:[{turn:1,text:FLOW_TEXT}]}]}});
+ // createConversation with the gap's response, the same with the business's own answer, and a suggested flow's wording.
+ const node=(id:string,text:string)=>({id,purpose:'Answer.',phrases:['Question '+id+'?'],follow_up_concepts:[],variants:[{id:'v1',text,evidence:[],source:'owner'}]});
+ const graph={routes:[{id:'gap',label:'Fittings',entry:'gap'},{id:'own',label:'Own',entry:'own'},{id:'flow',label:'Deliveries',entry:'flow'}],nodes:[node('gap',GAP),node('own',OWN),node('flow',FLOW_TEXT)],edges:[]};
+ const saved=await ctx.web({action:'save',graph,expectedRevision:0});
+ const get=(await ctx.web({action:'get'})).data.graph;const v=(id:string)=>get.nodes.find((n:any)=>n.id===id).variants[0];
+ assert.equal(v('gap').source,undefined,'the gap suggestion\'s answer saved unchanged is not the business\'s own (the browser\'s mark is ignored)');
+ assert.equal(v('flow').source,undefined,'nor is a suggested flow\'s wording');
+ assert.equal(v('own').source,'owner','an answer the business wrote for a suggestion is its own');
+ const refused=await ctx.web({action:'publish',expectedRevision:saved.data.revision});
+ assert.equal(refused.status,400);assert.ok(refused.data.blockers.some((b:string)=>/"Fittings" says £45/.test(b)));
+ // One character changed makes the gap answer the business's own.
+ const edited=structuredClone(get);edited.nodes.find((n:any)=>n.id==='gap').variants[0].text='Fittings are £45 each!';
+ await ctx.web({action:'save',graph:edited,expectedRevision:saved.data.revision});
+ assert.equal((await ctx.web({action:'get'})).data.graph.nodes.find((n:any)=>n.id==='gap').variants[0].source,'owner');
+});
+
+test('v0.86 stampOwnerVariants: a browser mark is stripped whatever the shape, and wording from any earlier step or an imported example keeps its provenance',async()=>{
+ const {stampOwnerVariants}=await import('../../server/shared/conversation-web-authoring.ts');
+ const at='2026-12-16T23:00:00.000Z',by='owner@example.invalid';
+ // 3. A response with no text string still loses a mark the browser sent.
+ const odd=stampOwnerVariants({nodes:[]},{nodes:[{id:'a',variants:[{id:'v1',text:42,source:'owner',owner_by:'x',owner_at:'y'}]}]},{by,at});
+ assert.deepEqual(odd.nodes[0].variants[0],{id:'v1',text:42});
+ // 4. Imported wording pasted into a new step stays unmarked; owner wording moved keeps its mark.
+ const previous={nodes:[{id:'imported',variants:[{id:'v1',text:'Imported £70 wording.',evidence:[]}]},{id:'mine',variants:[{id:'v1',text:'My wording.',source:'owner',owner_by:by,owner_at:at}]},
+  {id:'reply-1',examples:[{turn:1,text:'Example answer £80.'}],variants:[]}]};
+ const next={nodes:[...previous.nodes,{id:'new',variants:[{id:'v1',text:'Imported £70 wording.',evidence:[]},{id:'v2',text:'My wording.'},{id:'v3',text:'Example answer £80.'},{id:'v4',text:'Brand new.'}]}]};
+ const out=stampOwnerVariants(previous,next,{by,at:'2026-12-17T00:00:00.000Z'}).nodes.find((n:any)=>n.id==='new').variants;
+ assert.equal(out[0].source,undefined,'imported wording in a new step is not the business\'s own');
+ assert.equal(out[1].source,'owner');assert.equal(out[1].owner_at,at,'owner wording keeps who and when');
+ assert.equal(out[2].source,undefined,'an imported example copied into a response is not the business\'s own');
+ assert.equal(out[3].source,'owner','new typed wording is');
+});

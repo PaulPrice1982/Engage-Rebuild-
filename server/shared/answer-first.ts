@@ -17,7 +17,7 @@
 // ENGAGE_ANSWER_FIRST=off switches the whole path off (the full path then answers every turn).
 import {normaliseQuestion} from './answer-cache.ts';
 import {similarQuestion,meaningWords,paraphraseQuestion,businessContext} from './instant-match.ts';
-import {instantReplies,unsupportedFigures,removedQuestion} from './instant-replies.ts';
+import {instantReplies,unsupportedFigures,removedQuestion,replyWordings,ownerWritten} from './instant-replies.ts';
 import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
 import {outstandingQuestion} from './live-turn-plan.ts';
 import {readState} from './conversation-state.ts';
@@ -135,11 +135,12 @@ export function approvedAnswerSaid(reply:string,approved:{question:string,answer
 
 // The published flow step this reply leads into: the entry step linked to the reply's suggestion, or whose aliases
 // match the reply's question. Returns null when there is none (the reply is answered on its own).
+// 6.1.1: a reply whose question was changed on Edit keeps the step its earlier wording led into (replyWordings).
 export function flowEntryFor(graph:any,reply:any){
  if(!graph||!Array.isArray(graph.nodes))return null;
- const question=normaliseQuestion(reply?.question||'');
+ const wordings=replyWordings(reply).map(text=>normaliseQuestion(text)).filter(Boolean);
  const node=graph.nodes.find((n:any)=>reply?.proposal_id&&(n.linked_reply_ids||[]).includes(reply.proposal_id))
-  ||graph.nodes.find((n:any)=>(n.aliases||[]).some((a:any)=>normaliseQuestion(a)===question));
+  ||wordings.map(question=>graph.nodes.find((n:any)=>(n.aliases||[]).some((a:any)=>normaliseQuestion(a)===question))).find(Boolean);
  if(!node)return null;
  const route=(graph.routes||[]).find((r:any)=>r.entry===node.id);
  return route?{route:route.id,node:node.id}:null;
@@ -228,9 +229,12 @@ export async function instantAnswer(service:any,workspace:any,conversation:any,m
  const found:any=meaning?instantByMeaning(workspace,meaning):matchInstantReply(workspace,message);
  if(!found)return null;
  const approved=await approvedTextFor(service,workspace.id);
- if(!supportedNow(found.reply.answer,approved))return {skipped:'evidence_changed'};
+ // 6.1.1 (product owner, 16/12/2026): a reply the business wrote itself is approved as written (ownerWritten), as for
+ // Conversation Web; only a reply the assistant drafted must still be backed by approved knowledge.
+ const owner=ownerWritten(found.reply);
+ if(!owner&&!supportedNow(found.reply.answer,approved))return {skipped:'evidence_changed'};
  let entry=null,graph:any=null,questions:any[]=[];
- if(found.reply.proposal_id||(found.reply.aliases||[]).length){
+ if(found.reply.proposal_id||(found.reply.aliases||[]).length||(found.reply.previous_questions||[]).length){
   const pinned=Number(conversation?.bd_version),isPinned=Number.isFinite(pinned)&&pinned>0;
   // v0.7 live: the business's questions are read alongside the version (in parallel, so no extra wait), so the linked
   // step's question can follow the reply in the same turn.
@@ -241,7 +245,7 @@ export async function instantAnswer(service:any,workspace:any,conversation:any,m
   const position=flowEntryFor(version?.conversation_web,found.reply);
   if(position){entry={...position,version:version.version};graph=version.conversation_web;questions=Array.isArray(bank)?bank:bank?.items||[];}
  }
- return {answer:found.reply.answer,question:found.reply.question,how:found.how,...(found.score?{score:found.score}:{}),proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry,graph,questions};
+ return {answer:found.reply.answer,question:found.reply.question,how:found.how,...(found.score?{score:found.score}:{}),proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry,graph,questions,owner_written:owner};
 }
 
 // ChatGPT Live voice speaks for itself (the browser audio goes straight to the provider), so it cannot be answered by
@@ -252,7 +256,8 @@ export async function liveApprovedAnswers(service:any,workspace:any){
  if(!usable.length)return [];
  const approved=await approvedTextFor(service,workspace.id).catch(()=>null);
  if(approved===null)return [];
- return usable.filter(r=>supportedNow(r.answer,approved)).map(r=>({question:String(r.question),answer:String(r.answer)}));
+ // 6.1.1: owner-written replies are approved as written; drafted ones are re-checked against approved knowledge.
+ return usable.filter(r=>ownerWritten(r)||supportedNow(r.answer,approved)).map(r=>({question:String(r.question),answer:String(r.answer)}));
 }
 
 // Instant first (2026.12.09): the approved answers for one Live voice call, kept up to date while it lasts. refresh()

@@ -28,7 +28,7 @@ const cards=await import('../../server/shared/cards.ts');
 const {searchCatalogue,catalogueAvailable}=await import('../../server/shared/catalogue.ts');
 const {registerCardTools,cardInstructions,finishCardTurn,useCardDeps,CARDS_RULE}=await import('../../server/shared/live-cards.ts');
 const {useLiveTurn}=await import('../../server/shared/live-chat.ts');
-const {TOOLS,buildInstructions}=await import('../../server/shared/live-brain.ts');
+const {TOOLS,buildInstructions,pageLinksRule,SHOW_LINKS_TOOL}=await import('../../server/shared/live-brain.ts');
 const {commerceEnv}=await import('../../server/shared/commerce/env.ts');
 const {storeWebsitePage}=await import('../../server/shared/website-refresh.ts');
 const {stripHtml}=await import('../../server/shared/knowledge.ts');
@@ -800,4 +800,108 @@ test('Live: choose_delivery changes the option only on a clear choice, never on 
   const chosen=await live.run('choose_delivery',{option:'Express delivery'});
   assert.equal(chosen.ok,true);assert.equal(option(),'Express delivery');assert.match(chosen.instruction,/delivery is now Express delivery/);
  }finally{useCardDeps(null);}
+});
+
+// 6.1.1 page links with cards off (product owner, 16/12/2026): a business without cards still gives the visitor the page
+// they asked for, from its approved knowledge. Typed: the address is in the reply, as a link. Voice: show_links puts it on
+// screen and it is never read aloud. Only an address on the business's own domains that appears in approved text is kept.
+test('6.1.1 page links, cards off: only approved addresses on the business\'s own domains stay, at most three',()=>{
+ const ws=WS('A',{cards_enabled:false});
+ const approved=cards.approvedLinkKeys(['Veils are at '+OWN+'/veils.',JSON.stringify({results:[{text:'x',page:OWN+'/gowns/'}]}),'Elsewhere: https://evil.example/veils'],ws);
+ // 2026.12.16v0.77: keys are compared without "www." (the same page however it is written), so the key has none.
+ const key=(url:string)=>url.replace('://www.','://');
+ assert.ok(approved.has(key(OWN+'/veils'))&&approved.has(key(OWN+'/gowns')),'Addresses in approved text on the own domain are approved');
+ assert.ok(![...approved].some(k=>k.includes('evil.example')),'Another site is never approved, even when knowledge mentions it');
+ const kept=cards.withApprovedLinks('Our veils: '+OWN+'/veils. Gowns: [our gowns]('+OWN+'/gowns). Sale: '+OWN+'/made-up and https://evil.example/x.',ws,approved);
+ assert.ok(kept.text.includes(OWN+'/veils')&&kept.text.includes('our gowns ('+OWN+'/gowns)'),'Approved addresses stay; a markdown link shows its words and its address');
+ assert.ok(!kept.text.includes('made-up')&&!kept.text.includes('evil.example'),'An invented address on the own domain and another site are both removed');
+ assert.equal(kept.removed,2);assert.equal(kept.links,2);
+ const many=cards.approvedLinkKeys([1,2,3,4].map(n=>OWN+'/p'+n),ws);
+ const capped=cards.withApprovedLinks([1,2,3,4].map(n=>OWN+'/p'+n).join(' '),ws,many);
+ assert.equal(capped.links,3);assert.ok(!capped.text.includes(OWN+'/p4'),'At most three links');
+ assert.deepEqual(cards.approvedPageLinks([OWN+'/veils',OWN+'/veils/','https://evil.example/veils',OWN+'/made-up'],ws,approved),[OWN+'/veils'],'show_links keeps only approved addresses, once each');
+});
+
+const VEILS=(ws:string)=>[page('p-veils',ws,OWN+'/veils',{title:'Veils'},{content:'Our cathedral and fingertip veils are handmade in Surrey.'})];
+
+test('6.1.1 page links: a crawled page\'s knowledge carries its addresses; a typed note or file does not',async()=>{
+ const {workspaceKnowledgeChunks}=await import('../../server/shared/knowledge-review.ts');
+ const sources=[...VEILS('A'),page('p-canon','A',OWN+'/gowns?ref=x',{canonical_url:OWN+'/gowns'},{content:'Our gowns.'}),{id:'note',workspace_id:'A',type:'text',title:'Note',approved:true,status:'ready',content:'Opening hours.'}];
+ const chunks=await workspaceKnowledgeChunks(memoryService({}).service,'A',sources);
+ const by=(id:string)=>chunks.find((c:any)=>c.source_id===id);
+ assert.deepEqual(by('p-veils').page_urls,[OWN+'/veils']);
+ assert.deepEqual(by('p-canon').page_urls,[OWN+'/gowns',OWN+'/gowns?ref=x'],'The canonical address first');
+ assert.equal(by('note').page_urls,undefined,'Only crawled website pages carry an address');
+});
+
+test('6.1.1 page links, typed, cards off: the reply gives the approved page from knowledge as a link, an invented one is removed, no question after it',()=>withNonGuidedOrigin(async()=>{
+ const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:false,assistant_behaviour:{pace:'helpful_first'}},
+  seed:{KnowledgeSource:[...VEILS('ws-synthetic')]}});
+ let seen:any=null,found:any=null;
+ try{
+  // The fixture's knowledge search is a stub, so the lookup text stands in for a search result from the crawled page
+  // (the result's page address is tested in the voice test below, and the chunk's addresses in the knowledge test).
+  useLiveTurn(async(args:any)=>{seen=args;found={results:[{source:'Veils',text:'Our veils are handmade in Surrey.',page:OWN+'/veils'}]};
+   return {reply:'Here are our veils: '+OWN+'/veils and the sale page '+OWN+'/veils-sale. Is there a length you prefer?',calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:5,total_ms:9}};});
+  const reply=await (await ctx.post(ctx.chat,{message:'Can you send me a link to your veils?'})).json();
+  assert.ok(seen.instructions.includes(pageLinksRule('text')),'The page links rule is in the instructions when cards are off');
+  assert.ok(!seen.toolDefinitions.some((t:any)=>['show_pages','show_links'].includes(t.name)),'Typed chat has no card or show_links tool when cards are off');
+  assert.ok(reply.answer.includes(OWN+'/veils'),'The approved page is in the reply');
+  assert.ok(!reply.answer.includes('veils-sale'),'An address not in the knowledge is removed');
+  assert.ok(!reply.answer.trim().endsWith('?'),'The link is the answer: no question after it');
+ }finally{useLiveTurn(null);}
+}));
+
+test('6.1.1 page links, cards on: unchanged from 6.1 (no page in results, no page links rule, the 6.1 outside-link check)',()=>withNonGuidedOrigin(async()=>{
+ const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:true},
+  seed:{KnowledgeSource:[...VEILS('ws-synthetic')]}});
+ let seen:any=null,found:any=null;
+ try{
+  useLiveTurn(async(args:any)=>{seen=args;found=await args.tools('search_knowledge',{query:'veils'});
+   return {reply:'Our veils are handmade. See '+OWN+'/veils-sale or https://evil.example/x.',calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:5,total_ms:9}};});
+  const reply=await (await ctx.post(ctx.chat,{message:'Do you have veils?'})).json();
+  assert.ok(!seen.instructions.includes('PAGE LINKS:'),'No page links rule when cards are on');
+  assert.ok(!seen.toolDefinitions.some((t:any)=>t.name==='show_links'));
+  assert.ok(reply.answer.includes(OWN+'/veils-sale')&&!reply.answer.includes('evil.example'),'Own-domain addresses stay and other sites go, as in 6.1');
+ }finally{useLiveTurn(null);}
+}));
+
+test('6.1.1 page links, voice, cards off: show_links puts approved pages on screen and the address is never read aloud',async()=>{
+ const {liveTools}=await import('../../server/shared/live-chat.ts');
+ const f=memoryService({Conversation:[{id:'c1',workspace_id:'w1'}]});
+ const chunk={id:'k1',workspace_id:'w1',source_id:'p-veils',source_title:'Veils',content:'Our veils are handmade.',page_urls:[OWN+'/veils']};
+ const make=(extra:any)=>liveTools({service:f.service,workspace:{id:'w1',business_name:'Synthetic Bridal',website_url:OWN,allowed_origins:[OWN],...extra},conversation:{id:'c1',workspace_id:'w1'},engagement:null,calendarLive:false,
+  search:async()=>[chunk],channel:'voice',visitor:()=>({id:'v1',text:'Where can I see your veils?',at:0})}) as any;
+ const live=make({cards_enabled:false});live.linkBase=()=>['Core knowledge with no addresses.'];
+ const found=await live.run('search_knowledge',{query:'veils'});
+ assert.equal(found.results[0].page,OWN+'/veils');
+ const shown=await live.run('show_links',{urls:[OWN+'/veils','https://evil.example/veils',OWN+'/veils-sale']});
+ assert.equal(shown.shown,1);assert.ok(/never read the address aloud/.test(shown.tell_visitor));
+ assert.deepEqual(live.links,[OWN+'/veils'],'Only the approved page goes on screen');
+ const none=await make({cards_enabled:false}).run('show_links',{urls:[OWN+'/veils']});
+ assert.equal(none.shown,0,'An address no lookup or approved text gave this turn is not shown');
+ assert.deepEqual(await make({cards_enabled:true}).run('show_links',{urls:[OWN+'/veils']}),{error:'Unknown lookup.'},'With cards on there is no show_links');
+ const voice=buildInstructions({workspace:{business_name:'Synthetic Bridal'},channel:'voice',pageLinks:true});
+ assert.ok(voice.includes(pageLinksRule('voice'))&&/Never read an address aloud/.test(pageLinksRule('voice'))&&/call show_links/.test(pageLinksRule('voice')));
+ assert.equal(SHOW_LINKS_TOOL.name,'show_links');
+ assert.ok(!buildInstructions({workspace:{business_name:'Synthetic Bridal'},channel:'voice'}).includes('PAGE LINKS:'),'Off unless the caller says cards are off');
+});
+
+// 2026.12.16v0.77 (release audit of v0.72): an address written without https:// or www. ("tdrbridal.co.uk/lace-gowns")
+// is checked like any other; an obfuscated scheme goes with its address; decimals, ratings and email addresses are not
+// addresses; a bare domain with no path, and the business's home page, may stay.
+test('6.1.1 page links: bare host-and-path addresses are checked, with no debris and no false positives',()=>{
+ const ws=WS('A',{cards_enabled:false});const host=OWN.replace('https://www.','');
+ const approved=cards.approvedLinkKeys(['Lace gowns are at '+host+'/lace-gowns.'],ws);
+ assert.ok(approved.has('https://'+host+'/lace-gowns'),'A bare address in approved text is approved');
+ const kept=cards.withApprovedLinks('See '+host+'/lace-gowns or '+OWN+'/lace-gowns for lace.',ws,approved);
+ assert.equal(kept.text,'See https://'+host+'/lace-gowns or '+OWN+'/lace-gowns for lace.','Approved, with or without www.; a bare one is written as a link');
+ const made=cards.withApprovedLinks('Visit '+host+'/made-up-sale for lace.',ws,approved);
+ assert.equal(made.removed,1);assert.ok(!made.text.includes('made-up-sale'),'An invented bare address is removed: '+made.text);
+ assert.equal(cards.withApprovedLinks('See hxxps://'+host+'/fake today.',ws,approved).text,'See today.','An obfuscated scheme leaves no debris');
+ assert.equal(cards.withoutOutsideLinks('See hxxps://www.evil.example/fake today.',WS('A')).text,'See today.');
+ for(const text of ['Gowns from £1.5k, rated 3.5/5 by brides.','Email hello@'+host+' or hello@'+host+'/team.','Our website is '+host+'.','Our home page is '+OWN+'/.'])
+  assert.equal(cards.withApprovedLinks(text,ws,approved).text,text,'Not removed: '+text);
+ const on=cards.withoutOutsideLinks('Rentals at evil.example/hire and '+host+'/lace-gowns.',WS('A')).text;
+ assert.ok(!on.includes('evil.example')&&on.includes(host+'/lace-gowns'),'Cards on: a bare address on another site is removed, the own domain stays: '+on);
 });
