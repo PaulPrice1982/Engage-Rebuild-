@@ -99,7 +99,7 @@ test('voice sample uses an unsaved allowed voice and fixed text without modifyin
 // press synthesised the sample again (1.1 to 2.5 s measured per voice).
 test('voice samples are recorded once per voice, warmed when the page loads, and replayed without a provider call',async()=>{
  const {clearVoiceSamples}=await import('../../server/shared/voice-sample-cache.ts');clearVoiceSamples();
- const f=await fixture('configureTenantPreferences',{VoiceUsage:[]});
+ const f=await fixture('configureTenantPreferences',{VoiceUsage:[],AgentUsage:[]});
  const originalFetch=globalThis.fetch,originalKey=process.env.OPENAI_API_KEY;
  const requests:any[]=[];
  process.env.OPENAI_API_KEY='synthetic-preview-key';
@@ -121,6 +121,17 @@ test('voice samples are recorded once per voice, warmed when the page loads, and
   assert.deepEqual([...requests].sort(),[...offered].sort(),'Loading the page records each offered voice once');
   for(const voice of offered){const sample=await f.call({action:'preview',settings:{voice}});assert.equal(sample.status,200);assert.equal(sample.data.mimeType,'audio/mpeg');}
   assert.equal(requests.length,offered.length,'Every offered voice then plays without a provider call');
+  // v0.12.1 (audit): samples are shared by every workspace, so warming them when the page loads charges no workspace;
+  // only a Test voice press that makes a new recording is charged, once, to the workspace that pressed it.
+  clearVoiceSamples();f.tables.AgentUsage.length=0;
+  await f.call({action:'get'});
+  for(let i=0;i<100&&requests.length<offered.length*2;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(requests.length,offered.length*2);assert.equal(f.tables.AgentUsage.length,0,'Loading the page records no tenant usage');
+  clearVoiceSamples();
+  await f.call({action:'preview',settings:{voice:'echo'}});await f.call({action:'preview',settings:{voice:'echo'}});
+  assert.equal(f.tables.AgentUsage.length,1,'A real press that records is charged exactly once');
+  assert.equal(f.tables.AgentUsage[0].workspace_id,'A');
  }finally{
   globalThis.fetch=originalFetch;clearVoiceSamples();
   if(originalKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=originalKey;

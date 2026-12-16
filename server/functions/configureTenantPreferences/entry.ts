@@ -41,11 +41,12 @@ export default async function(req){try{
  if(body.action==='get'){
   // 2026.12.16 voice speed: the OpenAI voices this page offers are recorded in the background, so a chosen voice's
   // sample plays as soon as Test voice is pressed. Only with a real provider key; voices already held are skipped.
+  // v0.12.1: the samples are shared by every workspace, so warming records no usage against the workspace that opened
+  // the page; only a Test voice press that makes a new recording is counted, against that workspace.
   if(!elevenSelected&&process.env.OPENAI_API_KEY&&!providerStubEnabled()&&process.env.VOICE_SAMPLE_WARM!=='off'){
    // Staff preview only the Standard voice, which is shown while the live engine is off.
    const model=speechSettings.speech_model,offered=staff?(liveEngineEnabled()?[]:AI_CATALOG.voices[model]||[]):voices.map(item=>item.value);
-   // Outside the request's database context, as the request has finished by the time a recording completes.
-   try{void dbContext.run(undefined,()=>warmVoiceSamples(offered.map(voice=>{const selection={...auth.workspace,voice_provider:'openai',speech_model:model,voice_name:voice};return {key:sampleKey(selection),render:()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY)};}))).catch(()=>{});}catch{console.error('Voice samples could not be prepared.');}
+   try{void dbContext.run(undefined,()=>warmVoiceSamples(offered.map(voice=>{const selection={...auth.workspace,voice_provider:'openai',speech_model:model,voice_name:voice};return {key:sampleKey(selection),render:()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY,{recordUsage:false})};}))).catch(()=>{});}catch{console.error('Voice samples could not be prepared.');}
   }
   return Response.json(payload(auth.workspace));
  }
