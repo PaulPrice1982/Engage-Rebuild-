@@ -45,6 +45,7 @@ export const SEED_RATES:Omit<RateRow,'valid_from'>[]=[
  // Live voice: the gpt-live-1 session is billed by connected time, with a lower rate while paused.
  {provider:'openai',model:'gpt-live-1',unit:'minute',rate_usd:0.05,min_input_tokens:0},
  {provider:'openai',model:'gpt-live-1',unit:'paused_minute',rate_usd:0.02,min_input_tokens:0},
+ ...needs('openai','gpt-live-1.1',['minute','paused_minute']),
  // Realtime voice (live brain, bridal comparison): usage records call length only, and OpenAI prices this model by
  // audio and text tokens, so a per-minute estimate must be entered by staff.
  // v0.7 fix-staff (scope audit gap 14): the token rates are OpenAI's published gpt-realtime-2 prices (model page, checked

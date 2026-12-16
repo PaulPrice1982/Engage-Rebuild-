@@ -15,7 +15,8 @@ import {requestUser} from '../../shared/pilot.ts';
 import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,DEFAULT_ON_TENANT_CAPABILITIES,environmentCapabilities,providerReady,workspaceHasCapability,PRODUCTION_CAPABILITIES,capabilityWarnings} from '../../shared/capabilities.ts';
 import {TUNING_LIMITS,EAGERNESS,DEVICE_CLASSES} from '../../shared/voice-tuning.ts';
 import {voiceLimits,voiceCallLimitMs,DEFAULT_TENANT_VOICE_ALERT,DEFAULT_CALL_MINUTES,CALL_MINUTE_BOUNDS} from '../../shared/voice-capacity.ts';
-import {LIVE_VOICES,REALTIME_VOICES,realtimeVoiceFor} from '../../shared/tenant-preferences.mjs';
+import {agentRegionalVoice} from '../../shared/regional-voices.mjs';
+import {LIVE_VOICES,REALTIME_VOICES,realtimeVoiceFor,syncedVoices} from '../../shared/tenant-preferences.mjs';
 import {readSpeedReference,saveSpeedReference} from '../../shared/speed-reference.ts';
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
 import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
@@ -96,7 +97,13 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
  if('native_claims_verify' in values){if(!['audio','transcript'].includes(values.native_claims_verify))return {error:'Choose audio or transcript checking.'};changes.native_claims_verify=values.native_claims_verify;}
  // Release audit 08/12: the live voice is checked against the realtime list the sessions use, and a change also sets
  // the gpt-live-1 voice, so the staff choice is the voice every session speaks in.
- if('realtime_voice_name' in values){if(!REALTIME_VOICES.includes(values.realtime_voice_name))return {error:'Choose a supported live voice.'};changes.realtime_voice_name=values.realtime_voice_name;if(values.realtime_voice_name!==realtimeVoiceFor(workspace)&&LIVE_VOICES.includes(values.realtime_voice_name))changes.live_voice_name=values.realtime_voice_name;}
+ if('realtime_voice_name' in values){
+  const voice=values.realtime_voice_name,live=liveEngineEnabled(env);
+  if(!(live?LIVE_VOICES:REALTIME_VOICES).includes(voice))return {error:'Choose a supported live voice.'};
+  const current=(live&&agentRegionalVoice(workspace)?.value)||realtimeVoiceFor(workspace);
+  if(voice!==current)Object.assign(changes,syncedVoices(voice));
+  else if(REALTIME_VOICES.includes(voice))changes.realtime_voice_name=voice;
+ }
  const limits:any=limitsFor(env);
  for(const key of Object.keys(limits)){
   if(!(key in values))continue;
@@ -117,14 +124,14 @@ export function workspaceControls(workspace:any,env:any=process.env){
  const limits=voiceLimits(workspace,env),message=admissionLimits(workspace,env);
  return {
   features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:ENTITLEMENT_ONLY.includes(key)||allowed.has(key),entitlement:(ENTITLED_FEATURES as readonly string[]).includes(key)})),
-  settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:realtimeVoiceFor(workspace||{}),
+  settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:(liveEngineEnabled(env)&&agentRegionalVoice(workspace)?.value)||realtimeVoiceFor(workspace||{}),
    daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],limitsFor(env).daily_message_limit),minute_message_limit:clampInt(workspace?.minute_message_limit??DEFAULT_MINUTE_LIMIT,limitsFor(env).minute_message_limit),live_voice_session_limit:clampInt(workspace?.live_voice_session_limit??10,LIMITS.live_voice_session_limit),voice_hard_cap:limits.tenant,voice_alert_calls:limits.tenantAlert,platform_voice_sessions:limits.platform,platform_voice_alert:limits.platformAlert,
    conversation_message_alert:message.conversation,visitor_minute_limit:message.visitor,voice_call_minutes:voiceCallLimitMs(workspace,env)/60_000,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
    voice_tuning:workspace?.voice_tuning||null,conversation_web_separation:workspace?.conversation_web_separation===true,small_talk_mode:workspace?.small_talk_mode==='strict'?'strict':'wider'},
   // Under the live engine, controls only the previous engine reads are hidden on the screen.
   liveEngine:liveEngineEnabled(env),
-  options:{voices:REALTIME_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:limitsFor(env)},
+  options:{voices:liveEngineEnabled(env)?LIVE_VOICES:REALTIME_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:limitsFor(env)},
  };
 }
 

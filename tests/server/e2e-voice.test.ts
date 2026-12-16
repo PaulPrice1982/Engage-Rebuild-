@@ -37,7 +37,14 @@ class FakeSocket extends EventEmitter{
  close(){if(this.readyState===3)return;this.readyState=3;this.emit('close');}
  terminate(){this.close();}
 }
-useLiveVoiceTransport({Socket:FakeSocket,openLiveCall:async(sdp:string,apiKey:string,session:any)=>{
+// v0.122: a regional GPT-Live call is simulated the same way: the session request is recorded here, and the regional
+// speaker returns a marker clip naming the voice and the words it was given.
+const regionalSpoken:any[]=[];
+useLiveVoiceTransport({Socket:FakeSocket,
+ fetch:async(url:string,options:any)=>{const record:any={url,apiKey:String(options?.headers?.Authorization||'').replace(/^Bearer /,''),session:JSON.parse(options.body).session,hangups:0};calls.push(record);
+  return Response.json({session:{id:'live_regional_'+calls.length},transport:{sdp:'v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'}});},
+ regionalVoiceSpeech:(_service:any,workspace:any,voice:string)=>async(text:string)=>{regionalSpoken.push({workspace:workspace.id,voice,text});return {audio:Buffer.from('regional:'+voice+':'+text).toString('base64'),mimeType:'audio/wav'};},
+ openLiveCall:async(sdp:string,apiKey:string,session:any)=>{
  if(providerDown)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
  const record:any={sdp,apiKey,session,hangups:0};calls.push(record);
  return {sdp:'v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',url:'wss://realtime.invalid/v1/realtime?call_id=rtc_test',hangup:async()=>{record.hangups++;}};
@@ -967,4 +974,61 @@ test('6.1.1 closing on voice: a long reply is never talked over, and a call that
   const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.turn_trace?.engine==='closing');
   assert.equal(stored.length,1,'the closing is still shown on screen, as its own message');
  }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
+});
+
+// v0.122 (2026.12.16): a regional GPT-Live voice is only the speaker. Each spoken question still goes through the
+// conversation path every typed and spoken turn uses (ask, then conversationTurn, then chatWithAgent), so the answer
+// order is the same: an approved instant reply first, then Conversation Web, then approved knowledge. Every word the
+// visitor hears is rendered by the chosen regional voice. A workspace with only the legacy Vesper default is not regional.
+// The model is simulated at the provider's own address: the knowledge step's two requests get fixed JSON replies.
+// Knowledge is asked before the web question: once on a web step, a follow-up continues that step.
+test('6.1.1 regional voice: instant reply, then Conversation Web, then knowledge, all said in the chosen regional voice',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1'],live_voice_name:'vesper',live_voice_model:'gpt-live-1.1',
+  instant_replies:[{question:'Do appointments cost anything?',answer:'Appointments are free.',status:'confirmed'}]});
+ const source=(await store.entity('KnowledgeSource').filter({workspace_id:workspace.id}))[0];
+ await store.entity('KnowledgeChunk').create({workspace_id:workspace.id,source_id:source.id,content:source.content,position:0});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'answer_questions',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer gown price questions from approved prices.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:[],
+   variants:[{id:'v1',text:'Our bridal gowns start at £1,200.',evidence:[{source_id:source.id,quote:'Harbour Gowns bridal gowns start at £1,200.'}]}]}],edges:[]}});
+ const realFetch=globalThis.fetch,modelAsked:string[]=[];
+ (globalThis as any).fetch=async(url:any,options:any)=>{
+  if(String(url)!=='https://api.openai.com/v1/responses')return realFetch(url,options);
+  const request=JSON.parse(String(options?.body)),fields=request.text?.format?.schema?.properties||{};modelAsked.push(fields.domain?'answer':fields.supported_answer?'check':'details');
+  const records=String(request.input).match(/RECORDS \(JSON\): (\[.*\])/)?.[1],passage=records?JSON.parse(records).find((r:any)=>/Veils/.test(r.text))?.excerpt_id:'';
+  const result=fields.domain?{domain:'related',service_excerpt_id:passage,contact_excerpt_id:'',draft_answer:'Our veils start at £150.',brief_answer:'',request_understood:true,needs_clarification:false,clarification_kind:'request',supported:true,evidence:[{excerpt_id:passage}]}
+   :fields.supported_answer?{approved:true,alternative_approved:false,next_question_approved:false,checked_next_question:'',supported_answer:'Our veils start at £150.',supporting_records:[1]}
+   :{intent:'product_question',answers:[]};
+  return Response.json({status:'completed',usage:{input_tokens:10,output_tokens:10,total_tokens:20},output:[{content:[{type:'output_text',text:JSON.stringify(result)}]}]});};
+ try{
+  const v=visitor(workspace.embed_key),spokenBefore=regionalSpoken.length;
+  const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+  assert.equal(c.started.data.voiceProvider,'openai-gpt-live','a GPT-Live regional call, not the brain');
+  assert.equal(c.provider.url,'https://api.openai.com/v1/live/sessions');assert.equal(c.provider.session.model,'gpt-live-1.1');assert.equal(c.provider.session.audio.output.voice,'vesper');
+  assert.equal(c.provider.apiKey,SERVER_KEY);assert.ok(!JSON.stringify(c.started.data).includes(SERVER_KEY),'the key stays on the server');
+  await c.ready();
+  const ask=async(text:string)=>{c.event({type:'session.input_transcript.delta',event_id:randomUUID(),delta:text});
+   c.event({type:'session.delegation.created',event_id:randomUUID(),delegation:{id:'d_'+randomUUID().slice(0,8),target:'client'}});return c.turn();};
+  const instant=await ask('Do appointments cost anything?');
+  assert.equal(instant.reply.answer,'Appointments are free.');assert.equal(instant.reply.answerVersion,'instant-v1');
+  assert.deepEqual(modelAsked,[],'the instant reply needs no model');
+  const knowledge=await ask('Do you sell veils?');
+  assert.match(knowledge.reply.answer,/^Our veils start at £150\./);assert.equal(knowledge.reply.answerVersion,'approved-scope-v1');
+  assert.ok(modelAsked.includes('answer'),'the knowledge step asks the model');modelAsked.length=0;
+  const web=await ask('How much does a gown cost?');
+  assert.equal(web.reply.answer,'Our bridal gowns start at £1,200.');assert.equal(web.reply.answerVersion,'web-v1');
+  assert.deepEqual(modelAsked,[],'the Conversation Web response needs no model');
+  await until(async()=>{await c.status({audioAfter:0});return regionalSpoken.slice(spokenBefore).some((s:any)=>/veils start at £150/.test(s.text));},3000,'the knowledge answer spoken');
+  await c.stop();
+  const replies=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent');
+  assert.deepEqual(replies.map((m:any)=>[m.reply_source?.area,m.turn_trace?.engine||'',m.turn_trace?.channel]),[['instant','instant','voice'],['knowledge','','voice'],['web','conversation_web','voice']]);
+  // One voice: the opening and every reply were rendered by the regional speaker in Vesper, for this workspace only.
+  const spoken=regionalSpoken.slice(spokenBefore);
+  assert.ok(spoken.length>=4);assert.ok(spoken.every((s:any)=>s.voice==='vesper'&&s.workspace===workspace.id));
+  for(const words of ['Appointments are free.','Our bridal gowns start at £1,200.','Our veils start at £150.'])assert.ok(spoken.some((s:any)=>s.text.includes(words)),'said in Vesper: '+words);
+ }finally{(globalThis as any).fetch=realFetch;}
+ // The legacy default: Vesper without the GPT-Live 1.1 model saved is the ordinary voice, not the regional speaker.
+ const legacy=await plainWorkspace({live_voice_name:'vesper'});
+ const before=calls.length,l=await startCall(visitor(legacy.embed_key));assert.equal(l.started.status,200);
+ assert.notEqual(l.started.data.voiceProvider,'openai-gpt-live');assert.equal(calls[before].url,undefined,'no GPT-Live session');
+ await l.stop();
 });

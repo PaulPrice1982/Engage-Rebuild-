@@ -2,6 +2,7 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences,realtimeVoiceFor,liveVoiceFor,syncedVoices} from '../../shared/tenant-preferences.mjs';
+import {regionalVoice,regionalVoices,agentRegionalVoice,REGIONAL_LIVE_MODEL,REGIONAL_LIVE_PROVIDER} from '../../shared/regional-voices.mjs';
 import {bridalDemoKey,bridalLiveProvider,BRIDAL_REALTIME_MODEL} from '../../shared/speech-engine.ts';
 import {AI_CATALOG,tenantAI,validateAI} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,validateElevenVoice} from '../../shared/elevenlabs.ts';
@@ -16,19 +17,24 @@ const sampleKey=(selection:any)=>selection.voice_provider==='elevenlabs'?voiceSa
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)return Response.json({error:auth.error},{status:auth.status});
- const staff=user.role==='admin',current=preferences(auth.workspace),elevenSelected=current.voice_provider==='elevenlabs';
+ const staff=user.role==='admin',current=preferences(auth.workspace),elevenSelected=current.voice_provider==='elevenlabs',liveCalls=liveEngineEnabled();
  const realtime=auth.workspace.embed_key===bridalDemoKey&&process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk';
  const regionalKeys=['regional_locale','display_timezone','date_format','time_format'];
  const regional=settings=>Object.fromEntries(regionalKeys.map(key=>[key,settings[key]]));
  // 09/12 fix: every live call (Try assistant and the website) speaks through the realtime engine, so staff are offered
  // only natural voices it has.
- const catalog={liveVoices:LIVE_VOICES.filter(value=>REALTIME_VOICES.includes(value)),liveModels:['gpt-live-1'],speechModels:AI_CATALOG.speech_model,voices:AI_CATALOG.voices,transcriptionModels:AI_CATALOG.transcription_model};
+ // 6.1.1 (POC 6cfe9c60): while live calls run, the 28 GPT-Live regional voices are offered as well.
+ const catalog={liveVoices:liveCalls?LIVE_VOICES:LIVE_VOICES.filter(value=>REALTIME_VOICES.includes(value)),liveModels:liveCalls?['gpt-live-1',REGIONAL_LIVE_MODEL]:['gpt-live-1'],speechModels:AI_CATALOG.speech_model,voices:AI_CATALOG.voices,transcriptionModels:AI_CATALOG.transcription_model};
  const eleven={configured:elevenLabsEnabled()&&!!process.env.ELEVENLABS_API_KEY,models:[],voices:[],error:''};
  if(eleven.configured&&(staff||elevenSelected))try{Object.assign(eleven,await elevenCatalog(body.refresh===true));}catch{eleven.error='ElevenLabs voices could not be loaded. Retry after checking the connection.';}
  const voiceKey=elevenSelected?'elevenlabs_voice_id':'voice_name';
  const speechSettings=tenantAI(auth.workspace);
- const selectedVoice=workspace=>elevenSelected?preferences(workspace)[voiceKey]:tenantAI(workspace)[voiceKey];
- const voices=elevenSelected?eleven.voices.map(({value,label})=>({value,label})):(AI_CATALOG.voices[speechSettings.speech_model]||[]).filter(value=>REALTIME_VOICES.includes(value)&&LIVE_VOICES.includes(value)).map(value=>({value,label:value[0].toUpperCase()+value.slice(1)}));
+ // 6.1.1: a regional voice is used only once it is chosen (live_voice_model gpt-live-1.1); every other workspace keeps
+ // the voice it has. The staff page shows the voice live calls speak in.
+ const regionalFor=workspace=>liveCalls?agentRegionalVoice(workspace)?.value:undefined;
+ const staffLiveVoice=workspace=>regionalFor(workspace)||realtimeVoiceFor(workspace);
+ const selectedVoice=workspace=>elevenSelected?preferences(workspace)[voiceKey]:regionalFor(workspace)||tenantAI(workspace)[voiceKey];
+ const voices=elevenSelected?eleven.voices.map(({value,label})=>({value,label})):[...(AI_CATALOG.voices[speechSettings.speech_model]||[]).filter(value=>REALTIME_VOICES.includes(value)&&LIVE_VOICES.includes(value)).map(value=>({value,label:value[0].toUpperCase()+value.slice(1)})),...(liveCalls?regionalVoices:[])];
  const payload=workspace=>{
   const settings=preferences(workspace);
   const realtimeSettings=realtime?{bridal_voice_provider:bridalLiveProvider(workspace,{key:bridalDemoKey,hostOrigin:process.env.PUBLIC_ORIGIN}),realtime_voice_name:realtimeVoiceFor(workspace)}:{};
@@ -36,7 +42,7 @@ export default async function(req){try{
   // ElevenLabs is offered only where it can run (Dev) and only while the live engine is off: live calls always speak
   // through the realtime engine, so the option would save and do nothing.
   const offerEleven=elevenLabsEnabled()&&!liveEngineEnabled();
-  return staff?{settings:{...settings,...realtimeSettings},liveEngine:liveEngineEnabled(),catalog:{...catalog,...(offerEleven?{elevenlabs:eleven}:{}),...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
+  return staff?{settings:{...settings,...(liveCalls?{live_voice_name:staffLiveVoice(workspace)}:{}),...realtimeSettings},liveEngine:liveEngineEnabled(),catalog:{...catalog,...(offerEleven?{elevenlabs:eleven}:{}),...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
  };
  if(body.action==='get'){
   // 2026.12.16 voice speed: the OpenAI voices this page offers are recorded in the background, so a chosen voice's
@@ -45,7 +51,7 @@ export default async function(req){try{
   // the page; only a Test voice press that makes a new recording is counted, against that workspace.
   if(!elevenSelected&&process.env.OPENAI_API_KEY&&!providerStubEnabled()&&process.env.VOICE_SAMPLE_WARM!=='off'){
    // Staff preview only the Standard voice, which is shown while the live engine is off.
-   const model=speechSettings.speech_model,offered=staff?(liveEngineEnabled()?[]:AI_CATALOG.voices[model]||[]):voices.map(item=>item.value);
+   const model=speechSettings.speech_model,offered=staff?(liveEngineEnabled()?[]:AI_CATALOG.voices[model]||[]):voices.filter(item=>!regionalVoice(item.value)).map(item=>item.value);
    try{void dbContext.run(undefined,()=>warmVoiceSamples(offered.map(voice=>{const selection={...auth.workspace,voice_provider:'openai',speech_model:model,voice_name:voice};return {key:sampleKey(selection),render:()=>renderAgentSpeech(client.asServiceRole,selection,VOICE_SAMPLE,process.env.OPENAI_API_KEY,{recordUsage:false})};}))).catch(()=>{});}catch{console.error('Voice samples could not be prepared.');}
   }
   return Response.json(payload(auth.workspace));
@@ -69,6 +75,17 @@ export default async function(req){try{
     const sample=await voiceSample(key,async()=>{const {realtimeVoiceSample}=await import('../../runtime/realtime-voice-sample.ts');return {audio:await realtimeVoiceSample(requested.realtime_voice_name,VOICE_SAMPLE,process.env.OPENAI_API_KEY),mimeType:'audio/wav'};});
     return Response.json({...sample,sample:VOICE_SAMPLE});
    }catch{return Response.json({error:'OpenAI could not play this realtime voice sample.'},{status:502});}
+  }
+  // 6.1.1 (POC 6cfe9c60): a regional voice is previewed through the same checked GPT-Live renderer its calls use.
+  if(liveCalls&&Object.keys(requested).length===1&&regionalVoice(requested.voice)){
+   if(!process.env.OPENAI_API_KEY)return Response.json({error:'Configure the OpenAI connection first.'},{status:503});
+   const key=voiceSampleKey({provider:REGIONAL_LIVE_PROVIDER,model:REGIONAL_LIVE_MODEL,voice:requested.voice});
+   if(prefetch&&!voiceSampleHeld(key))return Response.json({held:false});
+   if(!voiceSampleHeld(key)&&!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Try again later.'},{status:429});
+   try{
+    const sample=await voiceSample(key,async()=>{const {regionalVoiceSpeech}=await import('../../runtime/regional-voice-speech.ts');return regionalVoiceSpeech(client.asServiceRole,auth.workspace,requested.voice,process.env.OPENAI_API_KEY)(VOICE_SAMPLE,req.signal);});
+    return Response.json({...sample,sample:VOICE_SAMPLE});
+   }catch{return Response.json({error:'OpenAI could not play this voice sample.'},{status:502});}
   }
   let selection;
   try{
@@ -114,15 +131,15 @@ export default async function(req){try{
    // the voice everywhere. A realtime voice changed in the same save (bridal demo only) still wins for realtime.
    if((changes.voice_provider||current.voice_provider)!=='elevenlabs'){
     const ttsVoices=AI_CATALOG.voices[changes.speech_model||tenantAI(auth.workspace).speech_model]||[];
-    const liveChanged=changes.live_voice_name!==undefined&&changes.live_voice_name!==liveVoiceFor(auth.workspace);
+    const liveChanged=changes.live_voice_name!==undefined&&changes.live_voice_name!==(liveCalls?staffLiveVoice(auth.workspace):liveVoiceFor(auth.workspace));
     const standardChanged=changes.voice_name!==undefined&&changes.voice_name!==tenantAI(auth.workspace).voice_name;
     const realtimeChanged=changes.realtime_voice_name!==undefined&&changes.realtime_voice_name!==realtimeVoiceFor(auth.workspace);
-    if(liveChanged&&!REALTIME_VOICES.includes(changes.live_voice_name))throw Error('That natural voice cannot be used for live calls. Choose another.');
+    if(liveChanged&&!(liveCalls?LIVE_VOICES:REALTIME_VOICES).includes(changes.live_voice_name))throw Error('That natural voice cannot be used for live calls. Choose another.');
     const lead=liveChanged?changes.live_voice_name:standardChanged?changes.voice_name:'';
     if(lead){const chosen={voice_name:changes.voice_name,live_voice_name:changes.live_voice_name,realtime_voice_name:changes.realtime_voice_name};
      Object.assign(changes,syncedVoices(lead,ttsVoices));
      if(standardChanged)changes.voice_name=chosen.voice_name;if(liveChanged)changes.live_voice_name=chosen.live_voice_name;if(realtimeChanged)changes.realtime_voice_name=chosen.realtime_voice_name;}
-    else if(!realtimeChanged)delete changes.realtime_voice_name;
+    else if(realtimeChanged)changes.live_voice_model='gpt-live-1';else delete changes.realtime_voice_name;
    }
    validateAI({...auth.workspace,...changes});
    if(['voice_provider','elevenlabs_model','elevenlabs_voice_id'].some(key=>key in changes))await validateElevenVoice({...auth.workspace,...changes});
@@ -139,7 +156,8 @@ export default async function(req){try{
    // (an older choice such as fable) is left as it is, so the customer can still save their other settings.
    if(voice!==undefined&&(voiceChanged||voices.some(item=>item.value===voice))){
     if(!voices.some(item=>item.value===voice))throw Error('Choose an available voice.');
-    changes[voiceKey]=voice;
+    // A regional voice is a live call voice only: the standard voice is left as it is.
+    if(elevenSelected||!regionalVoice(voice))changes[voiceKey]=voice;
     if(!elevenSelected)Object.assign(changes,syncedVoices(voice,ttsVoices));
    }
    // Release audit 08/12: a realtime voice the customer changed in this save is kept, and when it is the only voice
@@ -149,7 +167,8 @@ export default async function(req){try{
  }catch(error){return Response.json({error:error.message},{status:400});}
  const workspace=await client.asServiceRole.entities.Workspace.update(auth.workspace.id,changes);
  // Release audit 08/12: pre-recorded wording is re-recorded in the new voice, so a call never mixes two voices.
- if(realtimeVoiceFor(workspace)!==realtimeVoiceFor(auth.workspace)||liveVoiceFor(workspace)!==liveVoiceFor(auth.workspace)||tenantAI(workspace).voice_name!==tenantAI(auth.workspace).voice_name)
+ // A regional voice speaks every reply itself, so there is nothing to record in advance (POC 6cfe9c60).
+ if(!agentRegionalVoice(workspace)&&(realtimeVoiceFor(workspace)!==realtimeVoiceFor(auth.workspace)||liveVoiceFor(workspace)!==liveVoiceFor(auth.workspace)||tenantAI(workspace).voice_name!==tenantAI(auth.workspace).voice_name))
   void import('../../shared/speech-prewarm.ts').then(({schedulePrewarm})=>schedulePrewarm(client.asServiceRole,workspace,{invalidate:false})).catch(()=>{});
  return Response.json({...payload(workspace),workspace:staff?workspace:{id:workspace.id,...regional(preferences(workspace))}});
 }catch{return Response.json({error:'Preferences could not be saved.'},{status:500});}}

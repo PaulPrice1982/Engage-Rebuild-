@@ -10,6 +10,37 @@ test('ElevenLabs voice session uses no OpenAI live socket and handles recognized
  dbContext.run({transaction:'synthetic-completed-request'},()=>entry.controller.ready());await entry.speech.drain();assert.deepEqual(contexts,[undefined,undefined]);assert.equal(entry.audio.length,1);assert.match(entry.audio[0].text,/I am an AI assistant\. Welcome to the boutique\. What are you looking for/);
  await entry.controller.transcript('We have had an offer accepted on a house.');await entry.speech.drain();assert.deepEqual(questions,['We have had an offer accepted on a house.']);assert.equal(entry.turns.length,1);assert.equal(entry.audio.length,1);assert.match(entry.audio.at(-1).text,/help with your house move/);entry.close();assert.equal(entry.audio.length,0);
 });
+// 6.1.1, ported from POC 6cfe9c60 (Tom Haslett): a chosen regional voice speaks the call and the checked application audio.
+test('regional calls use GPT-Live for the visitor and the checked application audio',async()=>{
+ const oldKey=process.env.OPENAI_API_KEY,oldEngine=process.env.LIVE_ENGINE;
+ process.env.OPENAI_API_KEY='synthetic';process.env.LIVE_ENGINE='on';
+ let posted,entry,speaker;
+ class Sideband extends EventEmitter{
+  readyState=1;
+  constructor(url){super();assert.match(url,/\/live\/sessions\/live_regional\/attach$/);queueMicrotask(()=>this.emit('open'));}
+  send(raw){if(JSON.parse(raw).type==='session.close')queueMicrotask(()=>this.emit('close'));}
+  terminate(){this.readyState=3;this.emit('close');}
+ }
+ try{
+  const result=await startLiveVoice(new Request('https://example.test/api/functions/manageLiveVoice'),{sdp:'offer'},{
+   workspace:{id:'regional',voice_provider:'elevenlabs',live_voice_name:'luciernaga',live_voice_model:'gpt-live-1.1',assistant_behaviour:{}},apiKey:'synthetic'
+  },{id:'conversation'},{
+   Socket:Sideband,fetch:async(url,options)=>{assert.equal(url,'https://api.openai.com/v1/live/sessions');posted=JSON.parse(options.body);
+    return Response.json({session:{id:'live_regional'},transport:{sdp:'answer'}});},
+   regionalVoiceSpeech:(_service,workspace,voice)=>async()=>{speaker=[workspace.id,voice];return {audio:'fixture',mimeType:'audio/wav'};}
+  });
+  assert.equal(posted.session.audio.output.voice,'luciernaga');assert.equal(posted.session.model,'gpt-live-1.1');
+  assert.equal(result.voiceProvider,'openai-gpt-live');assert.equal(result.sdp,'answer');
+  entry=findLiveVoice(result.id,result.secret,'regional','conversation');
+  entry.controller.ready();await entry.speech.drain();
+  assert.deepEqual(speaker,['regional','luciernaga']);assert.equal(entry.audio[0].mimeType,'audio/wav');
+ }finally{
+  entry?.close();
+  if(oldKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=oldKey;
+  if(oldEngine===undefined)delete process.env.LIVE_ENGINE;else process.env.LIVE_ENGINE=oldEngine;
+ }
+});
+
 test('managed live session keeps the provider key server-side, delegates once and isolates its lease',async()=>{
  let socket,posted;const sent=[],questions=[];
  class FakeSocket extends EventEmitter{
