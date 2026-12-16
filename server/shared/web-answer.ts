@@ -22,7 +22,7 @@ import {matchWords,factWords,similarQuestion,paraphraseQuestion,businessContext}
 import {validateVariant,allHold} from './conversation-web.ts';
 import {tenantCapability} from './capabilities.ts';
 import {webStepRecord} from './message-source.mjs';
-import {supportedNow,closingQuestion,answersAssistantQuestion,answerFirstEnabled} from './answer-first.ts';
+import {supportedNow,closingQuestion,answersAssistantQuestion,answerFirstEnabled,registerWebTriggerSteps} from './answer-first.ts';
 
 export const WEB_CAPABILITY='conversation_web_v1';
 const NEGATION=/\b(?:not|no|never|don'?t|doesn'?t|isn'?t|aren'?t|can'?t|cannot|won'?t|without)\b/i;
@@ -90,6 +90,7 @@ function sameMeaning(message:string,phrase:string){
 // a phrase; the step is then found by that phrase through matchWebTrigger below (exact tier), so the visitor's current
 // position (state) and every other rule for which steps can answer still apply.
 export const webTriggerSteps=(graph:any)=>answerSteps(graph);
+registerWebTriggerSteps(webTriggerSteps);
 
 // The published step whose trigger the message matches, or null. Pure.
 export function matchWebTrigger(graph:any,message:string,workspace:any=null,state:any=null){

@@ -22,7 +22,10 @@ import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
 import {outstandingQuestion} from './live-turn-plan.ts';
 import {readState} from './conversation-state.ts';
 import {findMeaning,meaningCandidates,meaningAvailable,startMeaningMessage,type MeaningHit} from './meaning-match.ts';
-import {webTriggerSteps} from './web-answer.ts';
+// 2026.12.16v0.113: web-answer.ts registers its trigger-step reader here (registerWebTriggerSteps) instead of this file
+// importing web-answer.ts, which already imports this file. The import cycle broke the guardrails test loader.
+let webTriggerSteps:(graph:any)=>any[]=()=>[];
+export function registerWebTriggerSteps(reader:(graph:any)=>any[]){webTriggerSteps=reader;}
 
 export const answerFirstEnabled=(env:any=process.env)=>String(env.ENGAGE_ANSWER_FIRST||'').toLowerCase()!=='off';
 // Instant first (2026.12.09): the approved knowledge text is keyed on the knowledge revision (a fingerprint of every
