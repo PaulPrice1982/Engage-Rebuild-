@@ -68,7 +68,7 @@ import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 // Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
 // on records already loaded: no model call is added to any turn.
-import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld,followUpAllowed,questionIgnored} from '../../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld,followUpAllowed,questionIgnored,keepsBookingQuestion} from '../../shared/pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend,nextStepAfter} from '../../shared/next-step-turn.ts';
 import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -346,7 +346,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      // 2026.12.16v0.68 (6.1.1): under Helpful first the follow-up also obeys the stop rules (pace.ts followUpAllowed):
      // none after a specific request, twice in a row, once a question is ignored or declined, or after three before interest.
      const paceHistory=earlier.map(m=>({role:String(m.role||''),content:String(m.content||'')}));
-     if(paced?.helpful){ignoredNow=questionIgnored({text:visitorText,history:paceHistory});if(!followUpAllowed({text:visitorText,history:paceHistory,interest:paced.intent===true,conversation}))follow=null;}
+     // 2026.12.16v0.79 (release audit, MAJOR): after interest the flow's own next question is kept (live-turn-plan.ts);
+     // v0.140: not on a specific request unless the visitor asked to book or be called (pace.ts keepsBookingQuestion).
+     if(paced?.helpful){ignoredNow=questionIgnored({text:visitorText,history:paceHistory});if(!keepsBookingQuestion({intent:paced.intent,text:visitorText,asksToBook:bookingAsked(visitorText)})&&!followUpAllowed({text:visitorText,history:paceHistory,interest:paced.intent===true,conversation}))follow=null;}
      // Build 6.1: under Helpful first the flow's follow-up stays as a conversational question unless it is an offer or a
      // repeat the pace holds (pace.ts followUpHeld).
      if(stepDue||followUpHeld(follow,paced))follow=null;

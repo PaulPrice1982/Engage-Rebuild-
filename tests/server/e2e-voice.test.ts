@@ -863,6 +863,9 @@ test('6.1.1 page links, voice, cards off: the approved page link appears on scre
  // 2026.12.16v0.77 (release audit): nor one spoken without https:// or www.
  const bare=await exchange(c,'And your veils?',[tool('search_knowledge',{query:'veils'})],'Our veils are at '+ORIGIN.replace('https://','')+'/veils-sale, rated 4.5/5.');
  assert.ok(!bare.turn.reply.answer.includes('/veils-sale')&&bare.turn.reply.answer.includes('4.5/5'),'A bare spoken address is not shown; a rating stays: '+bare.turn.reply.answer);
+ // 2026.12.16v0.78 (release audit): a spoken reply that is only an address shows a fixed line, never the address.
+ const only=await exchange(c,'Where are your capes?',[tool('search_knowledge',{query:'capes'})],ORIGIN.replace('https://','')+'/capes');
+ assert.equal(only.turn.reply.answer,'I can\'t find a page for that.','Only an address: the fixed line is shown');
  await c.stop();
 });
 
@@ -883,5 +886,25 @@ test('6.1.1 can\'t help, voice: the line said with no tool call still opens the 
  c.speak('Hello there');c.respond([say('Hello! How can I help you today?')]);
  const hello=await c.turn();
  assert.ok(!String(hello.reply.answer||'').includes(CANT_HELP_OFFER_VOICE),'No offer is added after a greeting');
+ await c.stop();
+});
+
+// 2026.12.16v0.79 (release audit of v0.74, MAJOR): one ignored question and then interest no longer drops the flow's
+// next required question on a voice call.
+test('6.1.1 audit, voice: an ignored question earlier, then interest: no question on the price turn, the flow\'s next question the turn after',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1'],assistant_behaviour:{goal:'qualify_and_book',pace:'helpful_first',opening:'Hello, welcome to Harbour Gowns.'}});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions from approved prices, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ c.speak('Hello');c.respond([say('Hello! Is this your first dress fitting?')]);await c.turn();
+ c.speak('No');c.respond([say('Lovely, welcome.')]);await c.turn();
+ c.speak('Do you do alterations?');c.respond([say('Yes, we do alterations in house.')]);await c.turn();
+ // 2026.12.16v0.140 (product owner): this test was wrong for the new rule, so it changes. A price question asks nothing,
+ // whatever the intent; the flow's next question comes the turn after.
+ const price=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200.');
+ assert.ok(!(price.outputs[0].ask_next||[]).length,'A specific request: no question this turn: '+JSON.stringify(price.outputs[0]));
+ const guided=await exchange(c,'That sounds lovely',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'Lovely. When is the wedding?');
+ assert.ok(Array.isArray(guided.outputs[0].ask_next)&&guided.outputs[0].ask_next.length>0,'The flow\'s next question is asked the turn after: '+JSON.stringify(guided.outputs[0]));
  await c.stop();
 });

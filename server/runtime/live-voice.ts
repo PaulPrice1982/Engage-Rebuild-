@@ -53,7 +53,7 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
-import {withoutOutsideLinks,hasWebAddress} from '../shared/cards.ts';
+import {withoutOutsideLinks,hasWebAddress,withoutAnyAddress,hasWords} from '../shared/cards.ts';
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor,voiceMeaningLookup,answersAssistantQuestion,closingQuestion} from '../shared/answer-first.ts';
 import {publishedWeb,checkedResponses,voiceWebReply} from '../shared/web-answer.ts';
@@ -62,7 +62,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
-import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored,keepsBookingQuestion} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveConfirmsSpeech,liveNoiseReduction} from './live-brain-voice.ts';
@@ -648,7 +648,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   live.pace=(said:any)=>{const text=String(said?.text||lastVisitor.text||'');const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text});
    if(!gate.helpful)return null;
    const followUp=followUpAllowed({text,history:paceHistory,interest:gate.intent===true,conversation});
-   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{})};};
+   // 2026.12.16v0.79 (release audit, MAJOR): intent goes with it, so the flow's next required question is still asked;
+   // v0.140: not on a specific request unless the visitor asked to book or be called (pace.ts keepsBookingQuestion).
+   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{}),...(keepsBookingQuestion({intent:gate.intent,text,asksToBook:bookingAsked(text)})?{intent:true}:{})};};
   const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
    const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText),reply:String(reply||''),ignored:questionIgnored({text:String(visitorText||''),history:paceHistory})});
    paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();
@@ -763,7 +765,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // 6.1.1 page links with cards off: approved addresses from show_links are shown under the spoken reply (never said).
     const pageLinks=!interrupted&&String(text||'').trim()?[...(live.links||[])]:[];live.links=[];live.linkLookups=[];
     // Any address Live spoke anyway is not shown or saved as a link (it was told never to read one aloud).
-    const spoken=hasWebAddress(text)?withoutOutsideLinks(String(text||''),workspace,()=>false).text:text;
+    const spoken=hasWebAddress(text)?((t:string)=>hasWords(t)?t:withoutAnyAddress(text,businessCantHelpLine(behaviour,workspace)))(withoutOutsideLinks(String(text||''),workspace,()=>false).text):text;
     const content=pageLinks.length?[String(spoken||'').trim(),...pageLinks].join('\n'):spoken;
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
      // Build 6.1: where this spoken reply came from, for the business's Conversations view only.

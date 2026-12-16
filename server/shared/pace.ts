@@ -23,7 +23,9 @@
 // own in a reply, only when it helps the next step (live-brain.ts HELPFUL_FIRST_RULE). followUpAllowed below decides
 // when it asks none: after a specific request, never twice in a row, once a question is ignored or declined, and after
 // MAX_FOLLOW_UPS questions until the visitor shows interest. On such a turn a trailing question is removed from a typed
-// reply (live-chat.ts).
+// reply (live-chat.ts). 2026.12.16v0.79: after interest only "twice in a row" and a specific request still hold, and the
+// flow's own next question is not dropped (live-turn-plan.ts), except on a specific request (v0.140,
+// keepsBookingQuestion).
 import {questionLike} from './instant-match.ts';
 import {schedulingIntent} from './request-type.mjs';
 import {nonAnswer} from './conversation-state.ts';
@@ -85,12 +87,26 @@ export const followUpHeld=(follow:any,gate:any)=>!!follow&&!!gate?.helpful&&(fol
 const SPECIFIC=/\b(?:send|show|share|give|email)\s+(?:me|us)\b|\blinks?\b|\b(?:photos?|pictures?|pics|images?)\b|\bwhere can i (?:see|find|buy|view)\b|\bcan i see\b|\bhow much\b|\bprices?\b|\bcosts?\b|\bexpensive\b|\bfees?\b|\bquotes?\b|\bhave you got\b|\bdo you (?:have|sell|stock)\b|\bjust (?:the|send|show|give|tell)\b/i;
 const DECLINE=/\b(?:no,? thanks|no,? thank you|not now|rather not|prefer not|stop asking|too many questions|just answer|just tell me)\b/i;
 export const specificRequest=(text:any)=>SPECIFIC.test(String(text||'').replace(/[’]/g,"'"));
-// 2026.12.16v0.74 (release audit): a short whole-message "nah", "nope", "no", "not yet", "maybe later" or "later" declines.
-const SHORT_DECLINE=/^\s*(?:nah|nope|no|not yet|maybe later|later)\s*[.!]*\s*$/i;
-const declines=(text:any)=>DECLINE.test(String(text||'').replace(/[’]/g,"'"))||SHORT_DECLINE.test(String(text||''))||!!nonAnswer(String(text||''));
+// 2026.12.16v0.140 (product owner): whether this turn may still ask the flow's next required question when the stop rules
+// hold the assistant's own question. After interest, yes, except on a specific request (a price, links, "have you got"):
+// that reply answers and asks nothing, and the booking steps resume next turn. An explicit ask to book or be called
+// (asksToBook: live-turn-plan.ts bookingAsked) may always be followed by the next required booking question.
+export const keepsBookingQuestion=({intent,text,asksToBook=false}:{intent:any,text:any,asksToBook?:boolean})=>asksToBook||(intent===true&&!specificRequest(text));
+// 2026.12.16v0.74 (release audit): a short whole-message "not yet", "maybe later" or "later" declines.
+// 2026.12.16v0.79 (release audit, MAJOR): a short "no", "nah" or "nope" declines only when the assistant's last question
+// was an offer or invitation (book, appointment, call, see, would you like, shall I). To a factual question ("Is this
+// your first fitting?") it is an answer, and never stops the questions a booking needs.
+const SHORT_LATER=/^\s*(?:not yet|maybe later|later)\s*[.!]*\s*$/i;
+const SHORT_NO=/^\s*(?:nah|nope|no)\s*[.!]*\s*$/i;
+const INVITES=/\b(?:book(?:ing)?|appointments?|call|see|would you like|shall i)\b/i;
+// The last question in a reply (the sentence that ends on "?"), or '' when it asks none.
+const lastQuestion=(t:any)=>[...String(t||'').trim().split(/(?<=[.?!])\s+/)].reverse().find(p=>/\?["'”’)\]]*$/.test(p))||'';
+const offerQuestion=(asked:any)=>{const q=lastQuestion(asked);return !!q&&(OFFER.test(q)||INVITES.test(q));};
+// asked: the assistant's reply this message answers ('' when unknown).
+const declines=(text:any,asked:any='')=>DECLINE.test(String(text||'').replace(/[’]/g,"'"))||SHORT_LATER.test(String(text||''))||(SHORT_NO.test(String(text||''))&&offerQuestion(asked))||!!nonAnswer(String(text||''));
 // The visitor's reply to a question the assistant asked ignores or declines it: a specific request, a refusal, or a
 // question of their own ("do you do alterations") in place of an answer.
-const sidesteps=(text:any)=>specificRequest(text)||declines(text)||questionLike(text,{greeting:true});
+const sidesteps=(text:any,asked:any='')=>specificRequest(text)||declines(text,asked)||questionLike(text,{greeting:true});
 // An open invitation ("How can I help?", "Anything else?") is answered by a question, not ignored by one.
 const INVITATION=/\b(?:how (?:can|may) i help|what can i (?:do|help)|how can we help|anything else|what would you like to know|what can i tell you)\b[^?]*\?/i;
 const askedSomething=(t:any)=>endsOnQuestion(t)&&!INVITATION.test(String(t||''));
@@ -100,21 +116,27 @@ export const MAX_FOLLOW_UPS=3;
 export const endsOnQuestion=(t:any)=>/\?["'”’)\]]*(?=\s|$)/.test(String(t||'').trim());
 // conversation (optional): the stored record. pace_ignored and pace_followups (pacePatch) keep the ignored rule and the
 // count beyond the few messages of history a turn reads.
+// 2026.12.16v0.79 (release audit, MAJOR): after interest (interest, or pace_intent on the conversation) an earlier
+// ignored or declined question (pace_ignored) and the cap no longer apply: the booking steps ask what they need. Only
+// "none straight after a specific request", "never twice in a row" and a decline in this very message still hold.
 export function followUpAllowed({text,history=[],interest=false,conversation=null}:{text:string,history?:{role:string,content:string}[],interest?:boolean,conversation?:any}){
- if(specificRequest(text)||declines(text)||conversation?.pace_ignored===true)return false;
  const said=history.filter(m=>m&&(m.role==='agent'||m.role==='visitor'));
  const first=said.findIndex(m=>m.role==='visitor');
  const replies=first<0?[]:said.slice(first);
  const agent=replies.filter(m=>m.role==='agent');
- if(agent.length&&endsOnQuestion(agent.at(-1)!.content))return false;
- for(let i=0;i<replies.length-1;i++)if(replies[i].role==='agent'&&askedSomething(replies[i].content)&&replies[i+1].role==='visitor'&&sidesteps(replies[i+1].content))return false;
- if(!interest&&Math.max(agent.filter(m=>endsOnQuestion(m.content)).length,Number(conversation?.pace_followups)||0)>=MAX_FOLLOW_UPS)return false;
+ const lastReply=agent.at(-1)?.content||'';
+ if(specificRequest(text)||declines(text,lastReply))return false;
+ if(agent.length&&endsOnQuestion(lastReply))return false;
+ if(interest||conversation?.pace_intent===true)return true;
+ if(conversation?.pace_ignored===true)return false;
+ for(let i=0;i<replies.length-1;i++)if(replies[i].role==='agent'&&askedSomething(replies[i].content)&&replies[i+1].role==='visitor'&&sidesteps(replies[i+1].content,replies[i].content))return false;
+ if(Math.max(agent.filter(m=>endsOnQuestion(m.content)).length,Number(conversation?.pace_followups)||0)>=MAX_FOLLOW_UPS)return false;
  return true;
 }
 // This visitor message ignores or declines the question the assistant's last reply ended on (recorded as pace_ignored).
 export function questionIgnored({text,history=[]}:{text:string,history?:{role:string,content:string}[]}){
  const last=[...history].reverse().find(m=>m&&m.role==='agent');
- return !!last&&askedSomething(last.content)&&history.some(m=>m?.role==='visitor')&&sidesteps(text);
+ return !!last&&askedSomething(last.content)&&history.some(m=>m?.role==='visitor')&&sidesteps(text,last.content);
 }
 
 // Build 6.1: what a good follow-up question is about in each sector (persona.ts SECTORS keys), for Helpful first.
