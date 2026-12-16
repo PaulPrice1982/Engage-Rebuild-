@@ -1022,6 +1022,58 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
   await form.props.onSubmit({preventDefault(){}});
   check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
 }
+// 2026.12.16 gaps (build 6.1): each suggestion says what the gap is, how often it happened, an example visitor question
+// and the recommended fix; Create opens the right editor already filled in (Supply answer for new knowledge, the Add
+// instant reply form, or the Conversation Web's Add a conversation form with trigger and preferred response); Snooze
+// hides a suggestion for a week.
+{
+ const base={type:'quick_reply',aliases:[],sample_count:6,excerpts:[],missing_facts:[],knowledge_refs:[],date_range:{}};
+ const items=[
+  {...base,id:'g1',status:'needs_answer',title:'Do you sell bridal veils?',canonical_intent:'Do you sell bridal veils?',distinct_count:1,asked_count:1,gap_count:1,gap_kind:'no_match',example_question:'Do you sell bridal veils?',recommended_fix:'knowledge',proposed_answer:'',revision:2},
+  {...base,id:'g2',status:'ready',title:'Is there parking?',canonical_intent:'Is there parking?',distinct_count:2,asked_count:2,gap_count:2,gap_kind:'fallback',example_question:'Is there parking near you?',recommended_fix:'instant_reply',proposed_answer:'Parking is available behind the shop on Bridge Street.',knowledge_refs:[{source_id:'s1',title:'Visiting us'}],revision:1},
+  {...base,id:'g3',status:'needs_answer',title:'Can I book a fitting?',canonical_intent:'Can I book a fitting?',distinct_count:3,asked_count:3,gap_count:0,gap_kind:'repeated',example_question:'Can I book a fitting on Saturday?',recommended_fix:'flow',proposed_answer:'',revision:4},
+ ];
+ const calls=[];const assigned=[];let created=null;
+ const call=async(action,body)=>{calls.push({action,body});
+  if(action==='proposals')return {items,matching:3,page:1,pages:1,pageSize:20,counts:{total:3,open:3,ready:1,needs_answer:2,snoozed:0},job:null,lastRun:null};
+  if(action==='snooze_proposal')return {ok:true,message:'Snoozed until 23 December 2026.'};
+  throw new Error('unexpected '+action);};
+ const location={href:'https://engage.example/portal?workspace=w1&section=instant',assign:href=>assigned.push(href)};
+ const drawer=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',{...components,formatDate:v=>String(v),window:{addEventListener(){},removeEventListener(){}},location,URL});
+ const props={kind:'quick_reply',open:true,call,listAction:'proposals',onClose(){},onCreate:item=>{created=item;}};
+ drawer.render(props);await flush();let tree=drawer.render(props);
+ const row=title=>nodes(tree).find(n=>n.type==='li'&&words(n).includes(title));
+ const button=(title,text)=>nodes(row(title)).find(n=>n.type==='Button'&&words(n).includes(text));
+ const veils=words(row('Do you sell bridal veils?'));
+ check(veils.includes('Gap: No good match.')&&veils.includes('Asked 1 time, not properly answered 1 time.')&&veils.includes('Example visitor question: “Do you sell bridal veils?”')&&veils.includes('Recommended fix: New knowledge'),'a suggestion says what the gap is, how often, an example visitor question and the recommended fix');
+ check(words(row('Is there parking?')).includes('Gap: Fell back to a general answer.')&&words(row('Can I book a fitting?')).includes('Recommended fix: New conversation flow'),'each gap and fix is named in plain words');
+ check(!/—/.test(words(tree)),'no em dashes in the panel');
+ button('Do you sell bridal veils?','Create knowledge').props.onClick();tree=drawer.render(props);
+ check(nodes(tree).some(n=>n.type==='Textarea'&&n.props['aria-label']==='Your answer to Do you sell bridal veils?'),'Create knowledge opens Supply answer for that question');
+ button('Is there parking?','Create instant reply').props.onClick();
+ check(created?.id==='g2'&&created.proposed_answer.startsWith('Parking is available'),'Create instant reply hands the question and its answer to the Add instant reply form');
+ button('Can I book a fitting?','Create conversation flow').props.onClick();
+ const target=new URL(assigned[0]||'/','https://engage.example');
+ check(target.searchParams.get('section')==='flows'&&target.searchParams.get('workspace')==='w1'&&target.searchParams.get('gap_fix')==='flow'&&target.searchParams.get('gap_q')==='Can I book a fitting on Saturday?'&&target.searchParams.get('gap_id')==='g3','Create conversation flow opens the Conversation Web for this workspace with the visitor question as the trigger');
+ await button('Is there parking?','Snooze for a week').props.onClick();await flush();
+ const snooze=calls.find(c=>c.action==='snooze_proposal');
+ check(snooze&&snooze.body.id==='g2'&&snooze.body.days===7&&snooze.body.expectedRevision===1,'Snooze for a week is sent for that suggestion at the revision seen');
+ // The editors that Create opens start filled in.
+ const replyForm=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
+ const rf=replyForm.render({call:async()=>({}),initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.'}});
+ check(nodes(rf).find(n=>n.props['aria-label']==='Question').props.value==='Is there parking?'&&nodes(rf).find(n=>n.props['aria-label']==='Answer').props.value.startsWith('Parking is available'),'Add instant reply opens with the question and answer filled in');
+ // Saving it there sends the suggestion's id, so the server accepts that suggestion and it does not stay open.
+ let sentAdd=null;const rf2=replyForm.render({call:async(action,body)=>{sentAdd={action,body};return {};},initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:'g2'}});
+ await nodes(rf2).find(n=>n.type==='Button'&&/Save|Add/.test(words(n))).props.onClick();
+ check(sentAdd?.action==='add'&&sentAdd.body.proposalId==='g2'&&sentAdd.body.question==='Is there parking?','saving an instant reply created from a suggestion names that suggestion, so it is marked accepted');
+ let createdFlow=null;
+ const addForm=mount('src/components/bd/ConversationWebList.jsx','AddConversationForm',{...components,AMBER_BUTTON:'',checkConversationName:()=>''});
+ const ap={rows:[],busy:false,error:'',onCancel(){},onCreate:async(...args)=>{createdFlow=args;return true;},initial:{name:'Can I book a fitting?',trigger:'Can I book a fitting on Saturday?',response:'We hold fittings on Saturdays.'}};
+ let at=addForm.render(ap);
+ check(nodes(at).find(n=>n.props.name==='conversation-name').props.value==='Can I book a fitting?'&&nodes(at).find(n=>n.props.name==='conversation-phrase').props.value==='Can I book a fitting on Saturday?'&&words(at).includes('We hold fittings on Saturdays.'),'Add a conversation opens with the trigger and preferred response filled in');
+ await nodes(at).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(createdFlow&&createdFlow[1]==='Can I book a fitting on Saturday?'&&createdFlow[2]==='We hold fittings on Saturdays.','creating it passes the trigger and the preferred response to the editor');
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.

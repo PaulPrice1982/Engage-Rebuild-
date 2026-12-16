@@ -18,12 +18,14 @@ const BADGE={Live:'ep-badge ep-live',Draft:'ep-badge ep-review','Not published':
 
 // Add a conversation, inline. It replaces a browser prompt(), which embedded and preview browsers block or suppress
 // silently (review 08/12/2026: "nothing happens"). onCreate resolves true once the server has saved the draft.
-export function AddConversationForm({rows,busy,error,onCreate,onCancel}){
- const [label,setLabel]=useState(''),[phrase,setPhrase]=useState(''),[problem,setProblem]=useState('');
+// initial: from a suggestion's Create conversation flow, its name, trigger and preferred response (2026.12.16 gaps).
+export function AddConversationForm({rows,busy,error,onCreate,onCancel,initial=null}){
+ const [label,setLabel]=useState(()=>String(initial?.name||'').slice(0,80)),[phrase,setPhrase]=useState(()=>String(initial?.trigger||'').slice(0,300)),[problem,setProblem]=useState('');
+ const response=String(initial?.response||'');
  const submit=async event=>{
   event.preventDefault();
   const issue=checkConversationName(label,rows);setProblem(issue);if(issue)return;
-  if(await onCreate(label.trim(),phrase.trim())){setLabel('');setPhrase('');}
+  if(await onCreate(label.trim(),phrase.trim(),...(response?[response]:[]))){setLabel('');setPhrase('');}
  };
  const shown=problem||error;
  return <form aria-label="Add a conversation" className="ep-cw-card ep-cw-add" onSubmit={submit} noValidate>
@@ -33,6 +35,7 @@ export function AddConversationForm({rows,busy,error,onCreate,onCancel}){
    <input className="ep-field" name="conversation-name" maxLength={80} autoFocus value={label} disabled={busy} aria-invalid={!!problem} onChange={event=>{setLabel(event.target.value);setProblem('');}} placeholder="For example: Wedding dress appointments"/></label>
   <label className="ep-cw-label">What might a visitor say to start it? <span className="ep-cw-optional">(optional)</span>
    <input className="ep-field" name="conversation-phrase" maxLength={300} value={phrase} disabled={busy} onChange={event=>setPhrase(event.target.value)} placeholder="For example: Can I book a bridal appointment?"/></label>
+  {response&&<div className="ep-cw-label"><span>Preferred response (added to the first step; back it with a quote from your approved knowledge before you publish)</span><p className="ep-cw-hint">{response}</p></div>}
   {shown&&<p role="alert" className="ep-error">{shown}</p>}
   <div className="ep-cw-actions">
    <Button type="submit" className={AMBER_BUTTON} disabled={busy}>{busy?'Saving…':'Create conversation'}</Button>

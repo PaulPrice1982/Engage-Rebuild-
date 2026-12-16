@@ -149,3 +149,176 @@ test('flows: preview and simulation write nothing; approval goes into the draft 
  const again:any=await proposals.applyFlowProposals(service,ws,{record:after,graph:draftGraph(after).graph,revision:1,ids:[flow.id],actor:'o',known,saveDraftGraph});
  assert.equal(again.results[0].outcome,'already_drafted');assert.equal(again.revision,1);
 });
+
+// 2026.12.16 gaps (build 6.1): suggestions did not pull through from every conversation. Live conversations that said
+// the same thing were dropped as duplicates, a long conversation pushed the ones after it out of a batch read (they were
+// counted as empty), statements and single unanswered questions never became suggestions, and nothing queued the
+// analysis when new conversations came in.
+const {setInstantReply}=await import('../../server/shared/instant-replies.ts');
+const {scheduleConversationAnalysis}=await import('../../server/shared/analysis-schedule.ts');
+const {enqueueJob}=await import('../../server/shared/jobs.ts');
+const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
+async function chat(ws:any,turns:[string,string,any?][],{voice=false}={}){
+ const c=await service.entities.Conversation.create({workspace_id:ws.id,visitor_message_count:turns.length,message_count:turns.length*2,...(voice?{channel:'voice',voice_session:true}:{})});
+ for(const [visitor,agent,reply] of turns){
+  // Visitor then reply, a moment apart as in a real turn (messages are read in time order).
+  await tick();
+  await service.entities.Message.create({workspace_id:ws.id,conversation_id:c.id,role:'visitor',content:visitor,...(voice?{channel:'voice',input_mode:'voice'}:{})});
+  await tick();
+  await service.entities.Message.create({workspace_id:ws.id,conversation_id:c.id,role:'agent',content:agent,grounded:false,...(reply||{})});
+ }
+ return c;
+}
+const NO_MATCH={answer_status:'no_retrieved_evidence',turn_trace:{version:2,engine:'live',channel:'text',answer_status:'no_retrieved_evidence'}};
+const FALLBACK={turn_trace:{version:2,engine:'live',channel:'text',answer_status:'answered',answer_source:'model'}};
+const INSTANT={grounded:true,turn_trace:{version:2,engine:'instant',channel:'text',answer_status:'answered',answer_source:'instant'}};
+const KNOWLEDGE_ANSWER={grounded:true,turn_trace:{version:2,engine:'live',channel:'text',answer_status:'answered',answer_source:'knowledge',lookups:['search_knowledge']}};
+const FLOW={grounded:true,turn_trace:{version:2,engine:'live',channel:'text',answer_status:'answered',node:'s-hours',route:'visiting'}};
+
+test('gaps: every conversation in the set is analysed exactly once, identical and long voice conversations included',async()=>{
+ const ws=await service.entities.Workspace.create({business_name:'Gaps once',owner_email:'owner@example.invalid'});
+ await service.entities.KnowledgeSource.create({workspace_id:ws.id,title:'Visiting us',type:'text',content:KNOWLEDGE,status:'ready',approved:true});
+ // A long voice call first: 125 spoken turns, the last of them a question nothing answered.
+ const long:[string,string,any?][]=Array.from({length:124},(_,i)=>['Yes, number '+(i+1)+' please','Lovely.',KNOWLEDGE_ANSWER]);
+ long.push(['Do you sell bridal veils?','I am not sure about that one.',NO_MATCH]);
+ const voice=await chat(ws,long,{voice:true});
+ // Five visitors who each typed only the same question, word for word.
+ const same=[];for(let i=0;i<5;i++)same.push(await chat(ws,[['Do you offer alterations?','Let me check.']]));
+ const report:any=await analyse(ws);
+ assert.equal(report.conversations,6,'all six conversations were read: '+JSON.stringify(report.excluded));
+ assert.equal(report.excluded.duplicate,0,'conversations that say the same thing are not duplicates');
+ assert.equal(report.excluded.empty,0,'no conversation lost its messages to a long one before it');
+ const list=(await proposals.listProposals(service,ws,{type:'quick_reply',status:'all'})).items;
+ const alterations=list.find((p:any)=>/alterations/i.test(p.canonical_intent))!;
+ assert.ok(alterations,'the alterations question is suggested');
+ assert.equal(alterations.distinct_count,same.length,'each of the five conversations counted once');
+ assert.equal(alterations.asked_count,same.length,'asked five times');
+ const veils=list.find((p:any)=>/veils/i.test(p.canonical_intent))!;
+ assert.ok(veils,'the question at the end of the long voice call is analysed');assert.equal(veils.distinct_count,1);assert.equal(veils.gap_kind,'no_match');
+ assert.ok(voice.id);
+ // Running again counts each conversation once again, never twice.
+ await analyse(ws);
+ const again=(await proposals.listProposals(service,ws,{type:'quick_reply',status:'all'})).items.find((p:any)=>p.id===alterations.id)!;
+ assert.equal(again.distinct_count,same.length);assert.equal(again.asked_count,same.length);
+});
+
+test('gaps: a question with no matching flow, reply or knowledge becomes a gap suggestion with its frequency, an example and the fix',async()=>{
+ const ws=await service.entities.Workspace.create({business_name:'Gaps found',owner_email:'owner@example.invalid'});
+ await service.entities.KnowledgeSource.create({workspace_id:ws.id,title:'Visiting us',type:'text',content:KNOWLEDGE,status:'ready',approved:true});
+ await chat(ws,[['Hello','Hello, how can I help?',KNOWLEDGE_ANSWER],['Do you sell bridal veils?','I could not find that.',NO_MATCH]]);
+ await chat(ws,[['I am looking for a plus size wedding dress','We have lots of lovely dresses.',FALLBACK]]);
+ await chat(ws,[['When is your wedding?','x',KNOWLEDGE_ANSWER]]);
+ await chat(ws,[['Is there parking near the shop?','Let me look into that.',FALLBACK]]);
+ await chat(ws,[['How are you?','Very well, thank you.',FALLBACK],['Are you a robot?','I am the shop assistant.',FALLBACK],['Can I speak to someone at the shop?','Of course.',FALLBACK]]);
+ await analyse(ws);
+ const list=(await proposals.listProposals(service,ws,{type:'quick_reply',status:'all'})).items;
+ const veils=list.find((p:any)=>/veils/i.test(p.canonical_intent))!;
+ assert.ok(veils,'one visitor asking something nothing answered is enough for a gap suggestion');
+ assert.equal(veils.gap_kind,'no_match');assert.equal(veils.asked_count,1);assert.equal(veils.example_question,'Do you sell bridal veils?');
+ assert.equal(veils.recommended_fix,'knowledge','approved knowledge does not answer it, so new knowledge is recommended');
+ assert.equal(veils.status,'needs_answer');
+ const dress=list.find((p:any)=>/plus size/i.test(p.canonical_intent))!;
+ assert.ok(dress,'a request made as a statement that fell back to a general answer is a gap');assert.equal(dress.gap_kind,'fallback');
+ const parking=list.find((p:any)=>/parking/i.test(p.canonical_intent))!;
+ assert.ok(parking,'parking fell back to a general answer');assert.equal(parking.gap_kind,'fallback');
+ assert.equal(parking.recommended_fix,'instant_reply','approved knowledge answers parking, so an instant reply is recommended');
+ assert.ok(KNOWLEDGE.includes(parking.proposed_answer),'the instant reply is pre-filled from approved knowledge');
+ assert.ok(!list.some((p:any)=>/^hello$|how are you|robot|speak to someone/i.test(p.canonical_intent)),'greetings, small talk and asking for a person are not gaps');
+});
+
+test('gaps: a question already covered by an instant reply, a flow step or approved knowledge produces no suggestion',async()=>{
+ const base=await service.entities.Workspace.create({business_name:'Gaps covered',owner_email:'owner@example.invalid'});
+ const ws=await service.entities.Workspace.update(base.id,{instant_replies:setInstantReply(base,'What are your opening hours?',{status:'confirmed',answer:'Monday to Saturday from 9am to 5pm.',actor:'o',now:day(0)})});
+ await service.entities.KnowledgeSource.create({workspace_id:ws.id,title:'Visiting us',type:'text',content:KNOWLEDGE,status:'ready',approved:true});
+ await chat(ws,[['What are your opening hours?','Monday to Saturday from 9am to 5pm.',INSTANT]]);
+ await chat(ws,[['What are your opening hours?','Let me check.',FALLBACK]]);
+ await chat(ws,[['Can I come in on a Saturday?','Yes, we are open Saturdays.',FLOW]]);
+ await chat(ws,[['Do you offer alterations?','We offer alterations in our own workroom.',KNOWLEDGE_ANSWER]]);
+ const report:any=await analyse(ws);
+ assert.equal(report.conversations,4,'all four conversations were read');
+ const list=(await proposals.listProposals(service,ws,{type:'quick_reply',status:'all'})).items;
+ assert.deepEqual(list.map((p:any)=>p.canonical_intent),[],'nothing is suggested for covered questions');
+});
+
+test('gaps: tenant isolated; snooze hides a suggestion until its date and a new analysis keeps it snoozed',async()=>{
+ const a=await service.entities.Workspace.create({business_name:'Gaps A',owner_email:'a@example.invalid'});
+ const b=await service.entities.Workspace.create({business_name:'Gaps B',owner_email:'b@example.invalid'});
+ await chat(a,[['Do you sell tiaras?','Not sure.',NO_MATCH]]);
+ await chat(b,[['Do you hire suits?','Not sure.',NO_MATCH]]);
+ await analyse(a);
+ const listA=(await proposals.listProposals(service,a,{type:'quick_reply',status:'all'})).items;
+ assert.ok(listA.some((p:any)=>/tiaras/i.test(p.canonical_intent)));
+ assert.ok(!listA.some((p:any)=>/suits/i.test(p.canonical_intent)),'another workspace\'s conversations never reach this one');
+ assert.equal((await proposals.listProposals(service,b,{type:'quick_reply',status:'all'})).items.length,0,'analysing one workspace writes nothing to another');
+ const tiaras=listA.find((p:any)=>/tiaras/i.test(p.canonical_intent))!;
+ assert.equal((await proposals.changeProposal(service,b,{id:tiaras.id,action:'snooze',expectedRevision:tiaras.revision,actor:'b'}) as any).status,404,'another workspace cannot change it');
+ const snoozed:any=await proposals.changeProposal(service,a,{id:tiaras.id,action:'snooze',expectedRevision:tiaras.revision,actor:'a',days:7});
+ assert.equal(snoozed.ok,true);assert.ok(snoozed.proposal.snoozed_until);
+ const open=await proposals.listProposals(service,a,{type:'quick_reply',status:'open'});
+ assert.ok(!open.items.some((p:any)=>p.id===tiaras.id),'a snoozed suggestion is out of the open list');assert.equal(open.counts.snoozed,1);
+ assert.equal((await proposals.listProposals(service,a,{type:'quick_reply',status:'snoozed'})).items[0].id,tiaras.id);
+ await analyse(a);
+ assert.ok((await service.entities.ConversationProposal.get(tiaras.id)).snoozed_until,'a new analysis keeps it snoozed');
+ const woken:any=await proposals.changeProposal(service,a,{id:tiaras.id,action:'unsnooze',expectedRevision:snoozed.proposal.revision+1,actor:'a'});
+ assert.equal(woken.ok,true);
+ assert.ok((await proposals.listProposals(service,a,{type:'quick_reply',status:'open'})).items.some((p:any)=>p.id===tiaras.id));
+});
+
+test('gaps: new conversations queue the analysis on a schedule, once per workspace, only when something is new',async()=>{
+ const ws=await service.entities.Workspace.create({business_name:'Gaps schedule',owner_email:'owner@example.invalid'});
+ const quiet=await service.entities.Workspace.create({business_name:'Gaps quiet',owner_email:'owner@example.invalid'});
+ const enqueue=(w:any)=>enqueueJob({workspace:w,type:'conversation_analysis',requestId:'scheduled:'+w.id+':'+Date.now()});
+ const jobsOf=async(w:any)=>service.entities.BackgroundJob.filter({workspace_id:w.id,type:'conversation_analysis'},'-created_date',10);
+ await chat(ws,[['Do you sell veils?','Not sure.',NO_MATCH]],{voice:true});
+ await scheduleConversationAnalysis({service,enqueue});
+ assert.equal((await jobsOf(ws)).length,1,'a spoken conversation queues an analysis');
+ assert.equal((await jobsOf(quiet)).length,0,'a workspace with no conversations is not analysed');
+ await scheduleConversationAnalysis({service,enqueue});
+ assert.equal((await jobsOf(ws)).length,1,'never two at once');
+ const job=(await jobsOf(ws))[0];
+ await service.entities.BackgroundJob.update(job.id,{status:'completed',finished_at:new Date().toISOString(),queued_at:new Date(Date.now()+1000).toISOString()});
+ await scheduleConversationAnalysis({service,enqueue});
+ assert.equal((await jobsOf(ws)).length,1,'nothing new since the last analysis: nothing queued');
+ await service.entities.BackgroundJob.update(job.id,{queued_at:day(1)});
+ const older=await service.entities.BackgroundJob.create({workspace_id:ws.id,type:'conversation_analysis',status:'completed',request_id:'scheduled:older',queued_at:day(2),finished_at:day(2)});
+ await scheduleConversationAnalysis({service,enqueue});
+ const after=await jobsOf(ws);
+ assert.ok(after.some((j:any)=>j.status==='queued')&&after.some((j:any)=>j.id===job.id),'a conversation since the last analysis queues the next one; the latest finished run is kept');
+ assert.ok(!after.some((j:any)=>j.id===older.id),'older finished scheduled runs are removed, so they never crowd uploads out of the jobs list');
+});
+
+// 2026.12.16 gaps: Create instant reply on a suggestion opens the Add instant reply form with the suggestion's id; saving
+// the reply there accepts that suggestion, so it does not stay open. Another workspace's suggestion id is ignored.
+test('gaps: a reply saved from a suggestion through the Add instant reply form accepts that suggestion, in its own workspace only',async()=>{
+ const {loadSource}=await import('./helpers/load-source.ts');
+ const user={email:'owner@example.invalid',role:'user'};
+ const handler=async(ws:any)=>{
+  const {default:run}=await loadSource('server/functions/manageInstantReplies/entry.ts',{
+   '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},
+   '../../shared/pilot.ts':{requestUser:async()=>user},
+   '../../shared/access.ts':{authorizeWorkspace:async()=>({workspace:await service.entities.Workspace.get(ws.id)})},
+   '../../shared/speech-prewarm.ts':{scheduleAnswerWarm:()=>{}},
+  });
+  return async(body:any)=>{const res=await run(new Request('https://engage.example/api/functions/manageInstantReplies',{method:'POST',body:JSON.stringify({workspaceId:ws.id,...body})}));return {status:res.status,data:await res.json()};};
+ };
+ const knowledgeWs=async(name:string)=>{const ws=await service.entities.Workspace.create({business_name:name,owner_email:user.email});
+  await service.entities.KnowledgeSource.create({workspace_id:ws.id,title:'Visiting us',type:'text',content:KNOWLEDGE,status:'ready',approved:true});return ws;};
+ const a=await knowledgeWs('Accept A'),b=await knowledgeWs('Accept B');
+ const gap=(ws:any,title:string)=>service.entities.ConversationProposal.create({workspace_id:ws.id,type:'quick_reply',status:'ready',title,canonical_intent:title,
+  proposed_answer:'Parking is available behind the shop on Bridge Street.',aliases:[],knowledge_refs:[],revision:1,audit:[]});
+ const mine=await gap(a,'Is there parking?'),theirs=await gap(b,'Where can I park?');
+ const callA=await handler(a);
+ const saved=await callA({action:'add',question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:mine.id});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const after=await service.entities.ConversationProposal.get(mine.id);
+ assert.equal(after.status,'accepted','the suggestion the reply was created from is accepted');
+ assert.equal(after.accepted_reply.answer,'Parking is available behind the shop on Bridge Street.');
+ assert.equal(after.revision,2);assert.equal(after.audit.at(-1).action,'accepted');
+ assert.equal(instantReplies(await service.entities.Workspace.get(a.id)).find((r:any)=>r.question==='Is there parking?')?.proposal_id,mine.id,'the reply records its suggestion');
+ assert.ok(!(await proposals.listProposals(service,a,{type:'quick_reply',status:'open'})).items.some((p:any)=>p.id===mine.id),'it no longer shows as open');
+ const cross=await callA({action:'add',question:'Where can I park nearby?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:theirs.id});
+ assert.equal(cross.status,200,'the reply itself is saved');
+ assert.equal((await service.entities.ConversationProposal.get(theirs.id)).status,'ready','another workspace\'s suggestion is never changed');
+ const plain=await callA({action:'add',question:'Do you do alterations?',answer:'We offer alterations in our own workroom.'});
+ assert.equal(plain.status,200,'a reply written without a suggestion is saved as before');
+});

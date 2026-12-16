@@ -18,8 +18,32 @@ import { useRangeSelection } from '@/hooks/useRangeSelection';
 // Nothing is shown as accepted or added to the draft until the server has saved it; each item reports its own result
 // and items that could not be used stay selected.
 const STATUS_LABEL = { ready: 'Ready', needs_answer: 'Needs an answer', accepted: 'Accepted', drafted: 'In your draft', dismissed: 'Dismissed', superseded: 'Replaced' };
-const FILTERS = { quick_reply: ['open', 'ready', 'needs_answer', 'accepted', 'dismissed', 'all'], flow: ['open', 'ready', 'drafted', 'dismissed', 'all'], knowledge: ['needs_answer', 'dismissed', 'all'] };
-const FILTER_LABEL = { open: 'Open', all: 'All', ...STATUS_LABEL };
+const FILTERS = { quick_reply: ['open', 'ready', 'needs_answer', 'accepted', 'snoozed', 'dismissed', 'all'], flow: ['open', 'ready', 'drafted', 'snoozed', 'dismissed', 'all'], knowledge: ['needs_answer', 'snoozed', 'dismissed', 'all'] };
+const FILTER_LABEL = { open: 'Open', all: 'All', snoozed: 'Snoozed', ...STATUS_LABEL };
+// 2026.12.16 gaps: each suggestion says what the gap is, how often it happened, an example visitor question and the
+// recommended fix, with Create to open the right editor already filled in: Supply answer here for new knowledge,
+// the Add instant reply form for a new instant reply, and the Conversation Web's Add a conversation form (trigger and
+// preferred response filled in) for a new conversation flow. Snooze hides a suggestion for a week; it comes back by
+// itself, or at once with Wake.
+const GAP_LABEL = { no_match: 'No good match', fallback: 'Fell back to a general answer', weak: 'Answered only weakly', repeated: 'Asked repeatedly' };
+const FIX_LABEL = { instant_reply: 'New instant reply', knowledge: 'New knowledge', flow: 'New conversation flow' };
+const CREATE_LABEL = { instant_reply: 'Create instant reply', knowledge: 'Create knowledge', flow: 'Create conversation flow' };
+// Where Create goes when the right editor is on another page: the same console URL with the section changed and the
+// suggestion's wording passed along (read once by that page, then removed from the address).
+export function gapCreateHref(item, href) {
+  try {
+    const url = new URL(href ?? globalThis.location.href);
+    const fix = item?.recommended_fix === 'flow' ? 'flow' : 'instant_reply';
+    url.searchParams.set('section', fix === 'flow' ? 'flows' : 'instant');
+    url.searchParams.set('gap_fix', fix);
+    // gap_id: the suggestion, so saving the reply from the Add instant reply form marks it accepted.
+    if (item?.id) url.searchParams.set('gap_id', String(item.id).slice(0, 80)); else url.searchParams.delete('gap_id');
+    url.searchParams.set('gap_name', String(item?.title || item?.canonical_intent || '').slice(0, 80));
+    url.searchParams.set('gap_q', String(item?.example_question || item?.canonical_intent || '').slice(0, 300));
+    if (item?.proposed_answer) url.searchParams.set('gap_a', String(item.proposed_answer).slice(0, 800)); else url.searchParams.delete('gap_a');
+    return url.pathname + url.search;
+  } catch { return ''; }
+}
 const SORTS = { rank: 'Most useful first', conversations: 'Most conversations', unanswered: 'Most unanswered', recent: 'Most recent', title: 'A to Z' };
 const STAGE = { queued: 'Waiting to start', collecting: 'Finding conversations', 'reading conversations': 'Reading conversations', 'reading uploaded conversations': 'Reading uploaded conversations', 'saving suggestions': 'Saving suggestions' };
 const AMBER = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
@@ -33,7 +57,7 @@ const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 // conversations already turned into journeys by an upload do not come back here as suggestions.
 const EMPTY_FLOWS = 'No suggested flows yet. Press Analyse conversations to read your visitors’ conversations and the ones you uploaded. A flow is suggested when visitors ask the same questions in the same order in at least two conversations, and only for questions your Conversation Web does not cover yet.';
 
-export default function SuggestionsDrawer({ kind, open, onClose, call, listAction, draftRevision = null, onPreview = null, onDrafted = null, docked = true }) {
+export default function SuggestionsDrawer({ kind, open, onClose, call, listAction, draftRevision = null, onPreview = null, onDrafted = null, docked = true, onCreate = null }) {
   const flow = kind === 'flow';
   const gaps = kind === 'knowledge';
   const [data, setData] = useState(null);
@@ -133,7 +157,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
 
   const change = (item, action, extra = {}) => run(action + item.id, async () => {
     const out = await call(action, { id: item.id, expectedRevision: item.revision, ...extra });
-    setNotice(out.message || (action.startsWith('dismiss') ? 'Dismissed.' : action.startsWith('restore') ? 'Restored.' : 'Saved.'));
+    setNotice(out.message || (action.startsWith('dismiss') ? 'Dismissed.' : action.startsWith('restore') ? 'Restored.' : action.startsWith('snooze') ? 'Snoozed.' : 'Saved.'));
     setSupplying(''); setAnswer(''); setEditing(''); setEdited('');
     await load();
   });
@@ -144,6 +168,18 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
     return out;
   });
 
+  const openFlow = async (item) => { const out = await preview(item, 'preview_proposal'); if (out?.valid) onPreview?.(out.graph, item.id, out); };
+  // Create: the editor that fills this gap, already filled in.
+  const create = (item) => {
+    const fix = item.recommended_fix;
+    if (fix === 'knowledge' || (fix !== 'flow' && item.status === 'needs_answer')) { setSupplying(item.id); setAnswer(item.proposed_answer || ''); return; }
+    if (item.type === 'flow' && flow) { void openFlow(item); return; }
+    // onCreate: the Instant replies page opens its own Add instant reply form; anything else goes to its page.
+    if (onCreate && fix === 'instant_reply') { onCreate(item); return; }
+    const href = gapCreateHref(item);
+    if (href) globalThis.location?.assign?.(href);
+  };
+  const snoozedNow = (item) => !!item.snoozed_until;
   const title = flow ? 'Suggested flows' : gaps ? 'Knowledge suggestions' : 'Suggested quick replies';
   const last = data?.lastRun;
   // An open quick reply whose answer is backed by approved knowledge can have its wording changed before it is added.
@@ -211,6 +247,12 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
                         <div className="flex flex-wrap items-center gap-2"><strong className="break-words">{item.title}</strong><span className="ep-badge">{STATUS_LABEL[item.status] || item.status}</span></div>
                         <p className="text-xs text-muted-foreground">Asked in {item.distinct_count} of {item.sample_count} conversations{item.imported_count ? ' (' + item.imported_count + ' uploaded)' : ''}{item.unanswered_count ? ', unanswered ' + item.unanswered_count + ' times' : ''}{item.date_range?.from ? ' · ' + formatDate(item.date_range.from) + ' to ' + formatDate(item.date_range.to) : ''}</p>
                         {item.renewal_reason && <p className="text-xs">{item.renewal_reason}</p>}
+                        {item.gap_kind && <div className="ep-gap space-y-0.5 text-xs" data-gap={item.gap_kind} data-fix={item.recommended_fix || ''}>
+                          <p><span className="font-semibold">Gap: {GAP_LABEL[item.gap_kind] || item.gap_kind}.</span> Asked {plural(Number(item.asked_count) || conversations, 'time')}{item.gap_count ? ', not properly answered ' + plural(Number(item.gap_count), 'time') : ''}.</p>
+                          {item.example_question && <p>Example visitor question: “{item.example_question}”</p>}
+                          {item.recommended_fix && <p>Recommended fix: {FIX_LABEL[item.recommended_fix] || item.recommended_fix}</p>}
+                        </div>}
+                        {snoozedNow(item) && <p className="text-xs">Snoozed until {formatDate(item.snoozed_until)}.</p>}
 
                         {!flow && (item.proposed_answer || editing === item.id) && <div className="ep-proposed">
                           <div className="flex items-start justify-between gap-2">
@@ -238,11 +280,14 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
                           <div className="flex gap-2"><Button size="sm" disabled={!!busy || answer.trim().length < 2} onClick={() => change(item, 'supply', { answer })}>Add to knowledge</Button><Button size="sm" variant="ghost" onClick={() => setSupplying('')}>Cancel</Button></div>
                         </div>}
                         <div className="flex flex-wrap gap-2 pt-1">
-                          {!flow && item.status === 'needs_answer' && supplying !== item.id && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => { setSupplying(item.id); setAnswer(item.proposed_answer || ''); }}>Supply answer</Button>}
+                          {item.recommended_fix && ['ready', 'needs_answer'].includes(item.status) && !snoozedNow(item) && supplying !== item.id && <Button size="sm" className={AMBER} disabled={!!busy} onClick={() => create(item)}>{CREATE_LABEL[item.recommended_fix] || 'Create'}</Button>}
+                          {!flow && item.status === 'needs_answer' && supplying !== item.id && item.recommended_fix !== 'knowledge' && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => { setSupplying(item.id); setAnswer(item.proposed_answer || ''); }}>Supply answer</Button>}
                           {flow && item.status === 'ready' && <>
-                            <Button size="sm" variant="outline" disabled={!!busy} onClick={async () => { const out = await preview(item, 'preview_proposal'); if (out?.valid) onPreview?.(out.graph, item.id, out); }}>Open in editor</Button>
+                            {!item.recommended_fix && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => openFlow(item)}>Open in editor</Button>}
                             <Button size="sm" variant="outline" disabled={!!busy} onClick={() => preview(item, 'simulate')}>Simulate</Button>
                           </>}
+                          {['ready', 'needs_answer'].includes(item.status) && !snoozedNow(item) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, 'snooze_proposal', { days: 7 })}>Snooze for a week</Button>}
+                          {snoozedNow(item) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, 'unsnooze_proposal')}>Wake</Button>}
                           {['ready', 'needs_answer'].includes(item.status) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, flow ? 'dismiss_proposal' : 'dismiss')}>Dismiss</Button>}
                           {item.status === 'dismissed' && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, 'restore_proposal')}>Restore</Button>}
                         </div>

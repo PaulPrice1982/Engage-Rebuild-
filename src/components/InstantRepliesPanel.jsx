@@ -47,6 +47,19 @@ function sourceOf(item, reply) {
     : 'No instant reply is ready yet, so this question is answered in the normal way from your approved knowledge.';
 }
 
+// 2026.12.16 gaps: Create on a suggestion from another page opens this page with its wording in the address
+// (SuggestionsDrawer gapCreateHref). Read once, then removed from the address so a reload does not open it again.
+function takeGapPrefill(fix){
+ try{
+  const url=new URL(globalThis.location.href);
+  if(url.searchParams.get('gap_fix')!==fix)return null;
+  const out={name:url.searchParams.get('gap_name')||'',trigger:url.searchParams.get('gap_q')||'',response:url.searchParams.get('gap_a')||'',id:url.searchParams.get('gap_id')||''};
+  for(const key of ['gap_fix','gap_name','gap_q','gap_a','gap_id'])url.searchParams.delete(key);
+  globalThis.history?.replaceState?.(globalThis.history.state,'',url.pathname+url.search+url.hash);
+  return out;
+ }catch{return null;}
+}
+
 export default function InstantRepliesPanel({ workspace }) {
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState('');
@@ -64,6 +77,7 @@ export default function InstantRepliesPanel({ workspace }) {
   const [tool, setTool] = useState('');
   const [month, setMonth] = useState(currentMonth());
   const [activity, setActivity] = useState('all');
+  const [prefill, setPrefill] = useState(null);
   const { hits } = useUsageHits(workspace.id, 'instant', month);
   // Build five: Shift-click selects a range of the rows shown; changing filters, search or sort forgets the anchor.
   const range = useRangeSelection({ selected, setSelected, resetKey: [filter, query, activity, month].join('|') });
@@ -88,6 +102,11 @@ export default function InstantRepliesPanel({ workspace }) {
     setExpanded([]);
     load().catch(() => setError('Instant replies could not be loaded. Refresh the page to try again.'));
   }, [load]);
+  // Create instant reply on a suggestion from another page arrives here with the question and answer filled in.
+  useEffect(() => {
+    const from = takeGapPrefill('instant_reply');
+    if (from) { setPrefill({ question: from.trigger, answer: from.response, proposalId: from.id }); setTool('add'); }
+  }, []);
 
   const act = async (action, payload, message) => {
     setBusy(action + ':' + (payload.question || ''));
@@ -196,7 +215,7 @@ export default function InstantRepliesPanel({ workspace }) {
             {showFlow && <div id="ep-iflow"><InstantReplyFlow /></div>}</div>
             <button type="button" className="ep-dismiss" aria-label="Hide how instant replies work" onClick={() => setShowInfo(false)}>×</button></div>}
 
-          {tool === 'add' && <InstantReplyForm call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant reply is live.'); }} />}
+          {tool === 'add' && <InstantReplyForm key={prefill ? 'gap:' + prefill.question : 'add'} initial={prefill} call={call} onCancel={() => { setTool(''); setPrefill(null); }} onSaved={(data) => { setTool(''); setPrefill(null); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant reply is live.'); }} />}
           {tool === 'import' && <InstantReplyImport call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant replies are saved.'); }} />}
           {/* RC2: CSV imports in the shared uploads feed, with the same honest states as every other upload. */}
           <UploadJobs workspace={workspace} types={['instant_reply_import']} title="Instant reply imports" onFinished={undefined} />
@@ -294,7 +313,8 @@ export default function InstantRepliesPanel({ workspace }) {
             </>
           )}
         </section>
-        <SuggestionsDrawer kind="quick_reply" open={suggestions} call={call} listAction="proposals" onClose={closeSuggestions} />
+        <SuggestionsDrawer kind="quick_reply" open={suggestions} call={call} listAction="proposals" onClose={closeSuggestions}
+          onCreate={(item) => { setSuggestions(false); setPrefill({ question: item.canonical_intent || item.example_question || '', answer: item.proposed_answer || '', proposalId: item.id || '' }); setTool('add'); }} />
       </div>
       <QuickActions items={[
         { label: 'Add instant reply', detail: 'Write a question and its answer', icon: Plus, onClick: () => setTool('add'), disabled: working },

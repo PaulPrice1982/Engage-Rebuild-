@@ -39,6 +39,18 @@ import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 // button. Build with AI (FlowWizard) drafts a flow from a short description for the business to check, edit and save.
 // The saved shape is the same Conversation Web graph (src/lib/simpleFlow.js), so existing and imported flows load and
 // run unchanged.
+// 2026.12.16 gaps: Create on a suggestion from another page opens this page with its wording in the address
+// (SuggestionsDrawer gapCreateHref). Read once, then removed from the address so a reload does not open it again.
+function takeGapPrefill(fix){
+ try{
+  const url=new URL(globalThis.location.href);
+  if(url.searchParams.get('gap_fix')!==fix)return null;
+  const out={name:url.searchParams.get('gap_name')||'',trigger:url.searchParams.get('gap_q')||'',response:url.searchParams.get('gap_a')||'',id:url.searchParams.get('gap_id')||''};
+  for(const key of ['gap_fix','gap_name','gap_q','gap_a','gap_id'])url.searchParams.delete(key);
+  globalThis.history?.replaceState?.(globalThis.history.state,'',url.pathname+url.search+url.hash);
+  return out;
+ }catch{return null;}
+}
 export default function ConversationWebPanel({workspace,page=false}){
  const {toast}=useToast();
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -48,6 +60,8 @@ export default function ConversationWebPanel({workspace,page=false}){
  // edited; advanced: More options is open under the simple editor.
  const [screen,setScreen]=useState('list'),[advanced,setAdvanced]=useState(false);
  const [opened,setOpened]=useState(''),[addError,setAddError]=useState('');
+ // 2026.12.16 gaps: a suggestion's Create conversation flow opens Add a conversation with its trigger and preferred response.
+ const [gapPrefill,setGapPrefill]=useState(null);
  // Build five: Shift-click ticks a range of a transcript's proposed changes. Keys are import id plus item id.
  const range=useRangeSelection({selected:Object.keys(chosen).filter(key=>chosen[key]),setSelected:keys=>setChosen(Object.fromEntries(keys.map(key=>[key,true]))),resetKey:mode,prune:false});
  const panelRef=useRef(null);
@@ -55,6 +69,7 @@ export default function ConversationWebPanel({workspace,page=false}){
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
  // With nothing in the Conversation Web yet, draft or live, Suggested flows is the first thing offered.
  useEffect(()=>{setView(null);setScreen('list');void load().then(data=>{if(page&&data&&hasNoConversations(data))setSuggest(true);});},[workspace.id]);
+ useEffect(()=>{if(!page)return;const from=takeGapPrefill('flow');if(from){setGapPrefill(from);setScreen('add');}},[]);
  // Whatever opens inside the page is brought into view, as it sits above the list.
  useEffect(()=>{if(page&&screen!=='list')panelRef.current?.scrollIntoView?.({block:'start',behavior:'smooth'});},[screen,opened]);
  const run=async(work,success)=>{setBusy(true);setError('');try{const result=await work();if(success)toast({title:success});await load();return result;}
@@ -79,7 +94,7 @@ export default function ConversationWebPanel({workspace,page=false}){
    if(page){const entry=String(out?.entry||'');setSelected(entry);setOpened(entry);setMode('map');setAdvanced(false);setScreen('editor');}
    toast({title:'Suggested flow opened in the editor as a draft. Press Save draft to keep it.'});}}/>;
  const routeName=(draft?.routes||[]).find(route=>route.entry===(page?opened:selected))?.label||'';
- const closePanel=()=>{setScreen('list');setAddError('');};
+ const closePanel=()=>{setScreen('list');setAddError('');setGapPrefill(null);};
  // The simple view of the open conversation (page only). Every edit is written straight back into the draft graph.
  const flow=page&&opened?readFlow(draft,opened):null;
  const showAdvanced=!page||!flow||advanced;
@@ -191,9 +206,11 @@ export default function ConversationWebPanel({workspace,page=false}){
   }finally{setBusy(false);}
  };
  // Add a conversation: a real draft route through the editor's own addRoute.
- const createConversation=async(label,phrase)=>{
+ // response: a gap suggestion's preferred response (2026.12.16 gaps), added as the first step's first response for the
+ // business to check and back with a quote before publishing.
+ const createConversation=async(label,phrase,response='')=>{
   setAddError('');
-  try{return await addToDraft(graph=>{const {graph:next,id}=addRoute(graph||empty,label);return {graph:phrase?withNode(next,id,{phrases:[phrase]}):next,id};},'Conversation added to your draft');}
+  try{return await addToDraft(graph=>{const {graph:next,id}=addRoute(graph||empty,label);const patch={...(phrase?{phrases:[phrase]}:{}),...(response?{variants:[{id:'v1',text:response,evidence:[]}]}:{})};return {graph:Object.keys(patch).length?withNode(next,id,patch):next,id};},'Conversation added to your draft');}
   catch(err){const data=err?.response?.data;setAddError([data?.error,...(data?.errors||[])].filter(Boolean).join(' ')||'The conversation could not be saved. Please try again.');return false;}
  };
  // Build with AI: the server drafts (nothing saved); the business's reviewed flow is saved like any other conversation.
@@ -204,7 +221,7 @@ export default function ConversationWebPanel({workspace,page=false}){
   <div className="ep-cw-head"><h2>Upload example conversations</h2><button type="button" className="ep-btn" onClick={()=>{closePanel();void load();}}><X aria-hidden="true"/>Close</button></div>
   <UploadAndGoPanel workspace={workspace}/>
  </section>;
- const panel=screen==='add'?<AddConversationForm rows={rows} busy={busy} error={addError} onCreate={createConversation} onCancel={closePanel}/>
+ const panel=screen==='add'?<AddConversationForm key={gapPrefill?'gap':'add'} initial={gapPrefill} rows={rows} busy={busy} error={addError} onCreate={async(label,phrase,response)=>{const ok=await createConversation(label,phrase,response);if(ok)setGapPrefill(null);return ok;}} onCancel={closePanel}/>
   :screen==='wizard'?<FlowWizard busy={busy} sources={view.sources} onDraft={draftFlow} onSave={saveWizardFlow} onCancel={closePanel}/>
   :screen==='editor'?editor:screen==='setup'?setup:null;
  const list=<ConversationWebList workspace={workspace} rows={rows} revision={view.revision} liveVersion={live?.version} busy={busy} dirty={dirty&&screen!=='editor'}

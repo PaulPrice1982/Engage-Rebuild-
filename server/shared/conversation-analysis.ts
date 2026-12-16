@@ -25,6 +25,25 @@
 //   question found only in the business's own uploads is suggested even when it was asked once, because the business
 //   chose to upload it. Each suggestion says how many of its conversations were uploaded (imported_count).
 //
+// 2026.12.16 gaps (build 6.1): every conversation feeds the analysis.
+//   - Live conversations are no longer dropped as "exact duplicates": two visitors who both typed only "Do you do
+//     alterations?" are two conversations, and both count. Only an uploaded conversation that repeats one already read
+//     is left out (the same file uploaded twice). Live conversations are deduplicated by id.
+//   - Every message of every conversation in a batch is read: messages are read a few conversations at a time and a
+//     conversation whose messages reach the read limit is read again on its own, so a long voice call can never push
+//     the conversations after it out of the batch (they were counted as empty and skipped).
+//   - Text and voice turns are read the same way (voice turns are Message rows with channel 'voice').
+//   - Each visitor question is checked against what happened: no good match (nothing matched, or the assistant said it
+//     could not find it), a general fallback answer (answered without an instant reply, flow or knowledge), a weak
+//     answer (a clarification, or an answer whose evidence check failed) or properly covered. A statement that asks
+//     for something ("I'm looking for a plus size dress") counts too when it was not properly answered, unless it was
+//     answering the assistant's own question. A question that was not properly answered is suggested even when only
+//     one visitor asked it. Each suggestion records the gap, how often it was asked, an example visitor question and
+//     the recommended fix: a new instant reply, new knowledge or a new conversation flow.
+//   - The job is queued on a schedule (scheduleConversationAnalysis, from the job runner) whenever a workspace has had a
+//     visitor message since its last analysis started, so new conversations feed suggestions without anyone pressing
+//     Analyse conversations. No model is called: visitor text is compared and counted only.
+//
 // Proposed answers are verbatim extracts from approved knowledge only. When approved knowledge does not answer a
 // question, the proposal is marked as needing an answer and nothing is invented.
 import {createHash} from 'node:crypto';
@@ -69,10 +88,19 @@ export async function eligibleConversations(service:any,workspace:any,{settings=
  return {ids:kept.map(c=>c.id),meta:Object.fromEntries(kept.map(c=>[c.id,{created:String(c.created_date||''),outcome:!!(c.lead_id||c.bd_booking_requested)}])),excluded,since};
 }
 
-async function loadTranscripts(service:any,workspaceId:string,ids:string[]){
- const messages=rows(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:{$in:ids}},'created_date',ids.length*80));
+// Every message of every conversation asked for. A few conversations per read; when a read comes back full, each of
+// its conversations is read again on its own (up to PER_CONVERSATION_MAX messages), so a long conversation never hides
+// the ones after it.
+export const TRANSCRIPT_READ={group:10,perConversation:200,perConversationMax:2000};
+export async function loadTranscripts(service:any,workspaceId:string,ids:string[],read=TRANSCRIPT_READ){
  const byConversation=new Map<string,any[]>();
- for(const m of messages){if(m.workspace_id!==workspaceId||!ids.includes(m.conversation_id))continue;const list=byConversation.get(m.conversation_id)||[];list.push(m);byConversation.set(m.conversation_id,list);}
+ const keep=(list:any[],wanted:string[])=>{for(const m of list){if(m.workspace_id!==workspaceId||!wanted.includes(m.conversation_id))continue;const into=byConversation.get(m.conversation_id)||[];into.push(m);byConversation.set(m.conversation_id,into);}};
+ for(let i=0;i<ids.length;i+=read.group){
+  const group=ids.slice(i,i+read.group),limit=group.length*read.perConversation;
+  const messages=rows(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:{$in:group}},'created_date',limit));
+  if(messages.length<limit){keep(messages,group);continue;}
+  for(const id of group)keep(rows(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:id},'created_date',read.perConversationMax)),[id]);
+ }
  return byConversation;
 }
 
@@ -102,8 +130,38 @@ export async function importedTranscripts(service:any,workspaceId:string,{now=Da
 }
 
 // ---------- clustering ----------
-type Cluster={id:string,canonical:string,key:string,variants:string[],conversations:string[],imported?:number,unanswered:number,abandoned:number,outcomes:number,next:Record<string,number>,concepts:string[],excerpts:string[],first:string,last:string,intent:string};
-export function newClusterState(){return {clusters:[] as Cluster[],processed:0,imported:0,excluded:{spam:0,duplicate:0,empty:0},signatures:[] as string[],dates:{from:'',to:''}};}
+type Cluster={id:string,canonical:string,key:string,variants:string[],conversations:string[],imported?:number,unanswered:number,asked?:number,no_match?:number,fallback?:number,weak?:number,abandoned:number,outcomes:number,next:Record<string,number>,concepts:string[],excerpts:string[],first:string,last:string,intent:string};
+export function newClusterState(){return {clusters:[] as Cluster[],processed:0,imported:0,excluded:{spam:0,duplicate:0,empty:0},signatures:[] as string[],seen:[] as string[],dates:{from:'',to:''}};}
+
+// ---------- what happened to each visitor turn ----------
+// '' when the reply properly covered it (an instant reply, a conversation flow step or approved knowledge) or when the
+// reply was about something else (a safety or scope line, a form, a booking step, a busy provider, a handover);
+// 'no_match' when nothing matched; 'fallback' when it was answered from general wording only; 'weak' when it was
+// answered only weakly. Reads the turn trace (and, where a build records them, answer_layer and source fields).
+const NO_MATCH=new Set(['no_retrieved_evidence','price_unconfirmed','unknown','not_answered','no_answer','unanswered','no_match']);
+const NOT_CONTENT=new Set(['request_form','booking_action','visitor_stop','visitor_declined','memory_forgotten','safe_escalation','provider_busy','holding','answer_unavailable','repeat_question','handoff','handoff_declined','action_notice','policy_refused','out_of_scope','authority_boundary','conversation','small_talk']);
+const COVERED_LAYERS=new Set(['instant','instant_reply','flow','conversation_web','web','knowledge','approved_knowledge','catalogue']);
+const FALLBACK_LAYERS=new Set(['fallback','general','model','none']);
+export function replyGap(reply:any):''|'no_match'|'fallback'|'weak'{
+ if(!reply)return 'no_match';
+ const trace=reply.turn_trace||{};
+ const status=String(trace.answer_status||reply.answer_status||'');
+ if(trace.guard||['guard','handoff','next_step','commerce','simulated'].includes(String(trace.engine||''))||['guard','provider_busy','repeat_question','live_handover','content_email'].includes(String(trace.delivery||'')))return '';
+ if(NO_MATCH.has(status))return 'no_match';
+ if(NOT_CONTENT.has(status))return '';
+ if(status==='clarification'||reply.clarification===true)return 'weak';
+ if(trace.audit&&trace.audit.ok===false)return 'weak';
+ if(Number(trace.figures_held)>0)return 'weak';
+ const layer=String(trace.answer_layer||trace.layer||reply.answer_layer||reply.source_area||'').toLowerCase();
+ if(COVERED_LAYERS.has(layer))return '';
+ if(FALLBACK_LAYERS.has(layer))return 'fallback';
+ if(['instant','knowledge'].includes(String(trace.answer_source||'')))return '';
+ if(trace.engine==='instant'||trace.node||trace.route)return '';
+ if(trace.answer_source==='model')return reply.grounded===true?'':'fallback';
+ return reply.grounded===true?'':'fallback';
+}
+// A statement that asks for something, as opposed to small talk or an answer to the assistant's own question.
+const REQUEST=/\b(?:i need|i want|i(?:'|’)?m looking|looking for|i would like|i(?:'|’)?d like|interested in|tell me|information|info (?:on|about)|details (?:of|on|about)|price|prices|pricing|cost|costs|availability)\b/i;
 
 function findCluster(state:any,text:string){
  const key=normaliseQuestion(text);
@@ -120,13 +178,33 @@ export function clusterBatch(state:any,transcripts:{id:string,created:string,out
   const visitor=turns.filter((turn:any)=>turn.speaker==='visitor');
   if(!visitor.length){state.excluded.empty++;continue;}
   if(spamReason(visitor.map((v:any)=>v.text))){state.excluded.spam++;continue;}
-  const signature=hash(visitor.map((v:any)=>normaliseQuestion(v.text)).join('\n'));
-  if(state.signatures.includes(signature)){state.excluded.duplicate++;continue;}
-  state.signatures.push(signature);if(state.signatures.length>5000)state.signatures.shift();
+  // Live conversations are deduplicated by id (a conversation is read once however often it is listed); only an
+  // uploaded conversation is left out for repeating one already read word for word (the same file uploaded twice).
+  if(!t.imported){
+   state.seen=state.seen||[];
+   if(state.seen.includes(t.id)){state.excluded.duplicate++;continue;}
+   state.seen.push(t.id);
+  }else{
+   const signature=hash(visitor.map((v:any)=>normaliseQuestion(v.text)).join('\n'));
+   if(state.signatures.includes(signature)){state.excluded.duplicate++;continue;}
+   state.signatures.push(signature);if(state.signatures.length>5000)state.signatures.shift();
+  }
   state.processed++;if(t.imported)state.imported=(state.imported||0)+1;
   if(t.created){if(!state.dates.from||t.created<state.dates.from)state.dates.from=t.created;if(!state.dates.to||t.created>state.dates.to)state.dates.to=t.created;}
   let previous:Cluster|null=null;const seen=new Set<string>();
-  const questions=turns.map((turn:any,index:number)=>({turn,index})).filter(({turn}:any)=>turn.speaker==='visitor'&&questionLike(turn.text)&&turn.text.length>=4&&turn.text.length<=300);
+  // The original message rows, in the same order as the redacted turns, for what each reply recorded (turn trace).
+  const raw=t.messages.filter((m:any)=>['visitor','agent'].includes(m.role));
+  // The reply is the first assistant turn after the visitor's (as for unanswered below). Uploaded conversations have no
+  // Engage replies, so they say nothing about gaps.
+  const gapOf=(index:number)=>{if(t.imported)return '';const replyIndex=turns.findIndex((x:any,i:number)=>i>index&&x.speaker==='agent');return replyGap(replyIndex<0?null:raw[replyIndex]);};
+  const questions=turns.map((turn:any,index:number)=>({turn,index,gap:turn.speaker==='visitor'?gapOf(index):''})).filter(({turn,index,gap}:any)=>{
+   if(turn.speaker!=='visitor'||turn.text.length<4||turn.text.length>300)return false;
+   if(questionLike(turn.text))return true;
+   // A statement counts only when it asks for something, was not properly answered, and was not an answer to the
+   // assistant's own question.
+   const before=turns.slice(0,index).reverse().find((x:any)=>x.speaker==='agent');
+   return !!gap&&REQUEST.test(turn.text)&&meaningWords(turn.text).size>=2&&!(before&&/\?\s*$/.test(String(before.text||'')));
+  });
   questions.forEach(({turn,index}:any,position:number)=>{
    let cluster=findCluster(state,turn.text);
    if(!cluster){
@@ -141,6 +219,9 @@ export function clusterBatch(state:any,transcripts:{id:string,created:string,out
    const reply=turns.slice(index+1).find((x:any)=>x.speaker==='agent');
    // Replies in an uploaded conversation were not given by Engage, so they say nothing about what goes unanswered.
    if(!t.imported&&(!reply||reply.grounded!==true))c.unanswered++;
+   c.asked=(c.asked||0)+1;
+   const gap=questions[position].gap;
+   if(gap)(c as any)[gap]=((c as any)[gap]||0)+1;
    if(c.excerpts.length<3)c.excerpts.push(turn.text.slice(0,200));
    for(const [concept,pattern] of CONCEPTS)if(pattern.test(turn.text)&&!c.concepts.includes(concept))c.concepts.push(concept);
    if(previous&&previous.id!==c.id)previous.next[c.id]=(previous.next[c.id]||0)+1;
@@ -182,11 +263,36 @@ export function extractAnswer(question:string,index:ReturnType<typeof knowledgeI
 
 // ---------- proposals ----------
 const materiallyNew=(prior:number,now:number)=>now>=prior*1.5&&now>=prior+5;
-const rankOf=(c:Cluster)=>c.conversations.length*2+c.unanswered*3+c.abandoned;
+const rankOf=(c:Cluster)=>c.conversations.length*2+c.unanswered*3+c.abandoned+(c.no_match||0)*3+(c.fallback||0)*2+(c.weak||0);
+
+// ---------- the gap each suggestion fills ----------
+// no_match: visitors asked and nothing matched; fallback: it was answered from general wording only; weak: answered
+// only weakly; repeated: properly answered, but asked often enough to deserve its own instant reply or flow.
+export const GAP_KINDS=['no_match','fallback','weak','repeated'] as const;
+export function gapOfCluster(c:Cluster){
+ return (c.no_match||0)>0?'no_match':(c.fallback||0)>0?'fallback':(c.weak||0)>0?'weak':'repeated';
+}
+const PERSON=/\b(?:speak|talk|chat)\s+(?:to|with)\s+(?:someone|somebody|a person|a human|a real person|staff|the team|a member of staff)\b/i;
+const gapTurns=(c:Cluster)=>(c.no_match||0)+(c.fallback||0)+(c.weak||0);
+// The recommended fix: a conversation flow for a booking or availability enquiry, or for a question visitors follow
+// with further questions in the same order; new knowledge when approved knowledge does not answer it; otherwise a new
+// instant reply quoting approved knowledge.
+export function recommendedFix(c:Cluster,{answered,settings=analysisSettings()}:{answered:boolean,settings?:any}){
+ const followed=Object.values(c.next||{}).some(n=>n>=settings.minDistinct);
+ if(['appointment','availability'].includes(c.intent)||followed)return 'flow';
+ return answered?'instant_reply':'knowledge';
+}
+const gapFields=(c:Cluster,fix:string)=>({gap_kind:gapOfCluster(c),gap_count:gapTurns(c),no_match_count:c.no_match||0,fallback_count:c.fallback||0,weak_count:c.weak||0,
+ asked_count:Math.max(c.asked||0,c.conversations.length),example_question:c.excerpts[0]||c.canonical.slice(0,200),recommended_fix:fix});
 
 export function buildProposals(state:any,{covered,knowledge,settings=analysisSettings(),run}:{covered:{replies:string[],phrases:string[]},knowledge:ReturnType<typeof knowledgeIndex>,settings?:any,run:string}){
  const byId=new Map<string,Cluster>(state.clusters.map((c:Cluster)=>[c.id,c]));
- const eligible=state.clusters.filter((c:Cluster)=>c.conversations.length>=settings.minDistinct||(c.imported||0)>0).sort((a:Cluster,b:Cluster)=>rankOf(b)-rankOf(a));
+ // A question that was not properly answered (no match, a general fallback or a weak answer) is a gap even when only
+ // one visitor asked it; a properly answered one is suggested only once it is asked repeatedly.
+ // Small talk ("How are you?", "Are you a robot?") and asking for a person are not gaps, so a single conversation counts
+ // only for a question with at least two meaningful words that is not a request for a person.
+ const substantive=(c:Cluster)=>meaningWords(c.canonical).size>=2&&!PERSON.test(c.canonical);
+ const eligible=state.clusters.filter((c:Cluster)=>c.conversations.length>=settings.minDistinct||(c.imported||0)>0||(((c.no_match||0)+(c.fallback||0))>0&&substantive(c))).sort((a:Cluster,b:Cluster)=>rankOf(b)-rankOf(a));
  const quick:any[]=[];
  for(const c of eligible){
   if(quick.length>=settings.maxProposals)break;
@@ -197,6 +303,7 @@ export function buildProposals(state:any,{covered,knowledge,settings=analysisSet
    date_range:{from:c.first,to:c.last},transitions:Object.entries(c.next).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,count])=>({to:byId.get(id)?.canonical||'',count})),
    proposed_answer:extract?.answer||'',answer_origin:extract?'approved_knowledge_extract':'',knowledge_refs:extract?.refs||[],
    missing_facts:extract?[]:[{question:c.canonical,reason:'Your approved knowledge does not answer this yet.'}],
+   ...gapFields(c,recommendedFix(c,{answered:!!extract,settings})),
    status:extract?'ready':'needs_answer',rank:rankOf(c),cluster:c.id,analysis_run:run});
  }
  // Flows: the most common path that starts at a question no flow step covers. Each step must itself have been asked
@@ -223,6 +330,7 @@ export function buildProposals(state:any,{covered,knowledge,settings=analysisSet
    unanswered_count:path.reduce((n,c)=>n+c.unanswered,0),date_range:{from:start.first,to:start.last},transitions:edges.map(e=>({from:e.from,to:e.to,count:e.observed})),
    graph_patch:{entry:slug(start),items,edges:edges.map(({observed:_o,...edge})=>edge),outcomes:outcomes?[{kind:'booking_or_lead',count:outcomes}]:[]},
    missing_facts:path.filter(c=>c.unanswered>0&&!extractAnswer(c.canonical,knowledge)).map(c=>({question:c.canonical,reason:'Your approved knowledge does not answer this yet.'})),
+   ...gapFields(start,'flow'),gap_kind:gapOfCluster(start)==='repeated'?'repeated':gapOfCluster(start),
    ambiguities,status:'ready',rank:rankOf(start)+path.length,clusters:path.map(c=>c.id),analysis_run:run});
  }
  return {quick,flows};
@@ -243,7 +351,8 @@ export async function saveProposals(service:any,workspace:any,{quick,flows}:{qui
   // Accepted and drafted proposals keep their status and answer; only the evidence counts are refreshed.
   const settled=['accepted','drafted','superseded'].includes(prior.status);
   const supplied=(prior.supplied_facts||[]).length>0||prior.answer_origin==='business';
-  const patch=settled?{distinct_count:item.distinct_count,imported_count:item.imported_count||0,sample_count:item.sample_count,unanswered_count:item.unanswered_count,date_range:item.date_range,last_seen_at:run,analysis_run:run}
+  const patch=settled?{distinct_count:item.distinct_count,imported_count:item.imported_count||0,sample_count:item.sample_count,unanswered_count:item.unanswered_count,date_range:item.date_range,last_seen_at:run,analysis_run:run,
+    gap_count:item.gap_count||0,asked_count:item.asked_count||0}
    :{...fields,...(supplied?{proposed_answer:prior.proposed_answer,answer_origin:prior.answer_origin,knowledge_refs:prior.knowledge_refs,missing_facts:prior.missing_facts,status:prior.status}:{}),
      ...(renewed?{status:fields.status,renewal_reason:'Seen in '+item.distinct_count+' conversations now, up from '+(prior.distinct_count||0)+' when it was dismissed.'}:{}),last_seen_at:run};
   const row=await table.update(prior.id,{...patch,revision:(Number(prior.revision)||1)+1,audit:[...(prior.audit||[]).slice(-30),{at:run,by:actor,action:renewed?'renewed':'refreshed'}]});
