@@ -820,7 +820,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           </div>}
           <button type="button" ref={endVoiceRef} data-voice-end="" className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-4 w-4" aria-hidden="true"/>End voice</button>
         </div>
-        {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
+        {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" data-voice-caption="" className="kb-voice-caption mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
         </section>}
         {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
         <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[color:var(--kb-focus,#0E1B2A)]">
