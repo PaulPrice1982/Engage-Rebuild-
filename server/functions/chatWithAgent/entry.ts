@@ -25,7 +25,7 @@ import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-met
 import {appointmentHandling,bookingSettings,chosenHandling} from '../../shared/callback-schema.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
-import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply,approvedTextFor} from '../../shared/answer-first.ts';
+import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply,approvedTextFor,startMeaningLookup} from '../../shared/answer-first.ts';
 import {publishedWeb,webAnswer} from '../../shared/web-answer.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
@@ -229,6 +229,10 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // 2026.12.16v0.7: the published Conversation Web, read beside the other configuration (cached), so its preferred
   // responses can answer after instant replies and before knowledge (web-answer.ts).
   const webRead=answerFirstEnabled()&&!rehearsal&&!warm?publishedWeb(cachedConfigReads(service),workspace).catch(()=>null):Promise.resolve(null);
+  // 6.1.1: the meaning match (answer-first.ts startMeaningLookup) starts now, alongside the rest of the turn, and is only
+  // used when the strict match finds no instant reply and no Conversation Web trigger. It never rejects; null means
+  // strict only, as in 6.1.
+  const meaningLookup=answerFirstEnabled()&&!rehearsal&&!warm?startMeaningLookup(workspace,visitorText,webRead):Promise.resolve(null);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
@@ -308,6 +312,24 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     else if(livePrefetch){webPreferred=webHit;webHit=null;}
     else instant=webHit;
    }
+   // 6.1.1: no strict match in either, so the meaning match (instant replies first, then the Conversation Web). The
+   // matched reply or step is then used exactly as a strict match would be (evidence re-check, flow position, pace).
+   if(!instant?.answer&&!webHit&&!webPreferred){
+    const meaning:any=await meaningLookup;
+    const note=meaning?' (matched on meaning, '+meaning.score+')':'';
+    if(meaning?.source==='instant'){
+     const meant:any=await instantAnswer(service,workspace,conversation,visitorText,meaning).catch(()=>null);
+     if(meant?.answer)instant=meant;else if(meant?.skipped)skippedMatch=String(meant.skipped);
+    }else if(meaning?.source==='web'){
+     const web=await webRead;
+     const meant:any=web?await webAnswer({web,workspace,message:meaning.phrase,approvedText:()=>approvedTextFor(service,workspace.id),turn:Number(conversation.message_count)||0,bookingAsked:bookingAsked(visitorText),state:visitorState}).catch(()=>null):null;
+     if(meant?.answer){
+      webHit={...meant,how:'meaning',score:meaning.score,record:String(meant.record||meant.question)+note};
+      if(livePrefetch){webPreferred=webHit;webHit=null;}
+      else instant=webHit;
+     }
+    }
+   }
    if(instant?.answer){
     // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
     // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
@@ -332,12 +354,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
      return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
-    const turnTrace=webHit?{version:2,engine:'conversation_web',channel,delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:webHit.kind,...(webHit.variant?{variant:webHit.variant}:{})},
+    const turnTrace=webHit?{version:2,engine:'conversation_web',channel,delivery:'web_response',answer_source:'conversation_web',match:instant.how,...(instant.score?{match_score:instant.score}:{}),web_response:{kind:webHit.kind,...(webHit.variant?{variant:webHit.variant}:{})},
      conversationWeb:{route:instant.entry.route,node:instant.entry.node},factChanges:changedConcepts(initialState,visitorState),
-     timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+     timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.score?{match_score:instant.score}:{}),proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
-    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:webHit?replySource('web',webHit.record||webHit.question):replySource('instant',instant.question)});
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:webHit?replySource('web',webHit.record||webHit.question):replySource('instant',instant.question+(instant.how==='meaning'?' (matched on meaning, '+instant.score+')':''))});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
     if(sentStep)response.nextStep=sentStep.payload;

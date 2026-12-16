@@ -21,6 +21,8 @@ import {instantReplies,unsupportedFigures,removedQuestion} from './instant-repli
 import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
 import {outstandingQuestion} from './live-turn-plan.ts';
 import {readState} from './conversation-state.ts';
+import {findMeaning,meaningCandidates,meaningAvailable,startMeaningMessage,type MeaningHit} from './meaning-match.ts';
+import {webTriggerSteps} from './web-answer.ts';
 
 export const answerFirstEnabled=(env:any=process.env)=>String(env.ENGAGE_ANSWER_FIRST||'').toLowerCase()!=='off';
 // Instant first (2026.12.09): the approved knowledge text is keyed on the knowledge revision (a fingerprint of every
@@ -189,10 +191,41 @@ export function instantFit({conversation,body={},message,state,lastQuestion=''}:
  return '';
 }
 
+// 6.1.1 meaning match: the reply a meaning hit (meaning-match.ts) chose, found by its saved wording through the strict
+// matcher above (so a removed question or a reply no longer reviewed is never used), recorded as how:'meaning' with
+// its score.
+export function instantByMeaning(workspace:any,meaning:MeaningHit|null){
+ if(!meaning||meaning.source!=='instant')return null;
+ const found=matchInstantReply(workspace,meaning.phrase);
+ return found?{...found,how:'meaning',score:meaning.score}:null;
+}
+// The live instant replies the meaning match compares with: reviewed, with an answer, and not removed.
+const meaningReplies=(workspace:any)=>instantReplies(workspace).filter(r=>(r.status==='confirmed'||r.status==='edited')&&r.question&&r.answer&&!removedQuestion(workspace,normaliseQuestion(r.question)));
+// Typed chat: started as soon as the message and workspace are known, alongside everything else the turn does, so a
+// strict miss waits only for whatever is left of one embedding request. Resolves to the meaning hit (instant reply or
+// Conversation Web trigger), or null: no match, a strict match exists (it is used instead), or embeddings are
+// unavailable, slow or failing (strict only, as in 6.1). Never rejects.
+export function startMeaningLookup(workspace:any,message:string,webRead:Promise<any>):Promise<MeaningHit|null>{
+ if(!answerFirstEnabled()||!meaningAvailable()||!workspace?.id)return Promise.resolve(null);
+ if(matchInstantReply(workspace,message))return Promise.resolve(null);
+ startMeaningMessage(message);
+ return (async()=>{
+  const web=await Promise.resolve(webRead).catch(()=>null);
+  const candidates=meaningCandidates(meaningReplies(workspace),web?.graph?webTriggerSteps(web.graph):[]);
+  return findMeaning({workspaceId:workspace.id,message,candidates,context:businessContext(workspace)});
+ })().catch(()=>null);
+}
+// Live voice: the same lookup on the transcript, with the call's published web.
+export function voiceMeaningLookup(workspace:any,message:string,web:any):Promise<MeaningHit|null>{
+ if(!answerFirstEnabled()||!meaningAvailable()||!workspace?.id)return Promise.resolve(null);
+ const candidates=meaningCandidates(meaningReplies(workspace),web?.graph?webTriggerSteps(web.graph):[]);
+ return findMeaning({workspaceId:workspace.id,message,candidates,context:businessContext(workspace)}).catch(()=>null);
+}
+
 // Decides the instant answer for one turn, or null. Reads only the approved-knowledge cache and, for a linked reply,
 // the conversation's pinned published version.
-export async function instantAnswer(service:any,workspace:any,conversation:any,message:string){
- const found=matchInstantReply(workspace,message);
+export async function instantAnswer(service:any,workspace:any,conversation:any,message:string,meaning:MeaningHit|null=null){
+ const found:any=meaning?instantByMeaning(workspace,meaning):matchInstantReply(workspace,message);
  if(!found)return null;
  const approved=await approvedTextFor(service,workspace.id);
  if(!supportedNow(found.reply.answer,approved))return {skipped:'evidence_changed'};
@@ -208,7 +241,7 @@ export async function instantAnswer(service:any,workspace:any,conversation:any,m
   const position=flowEntryFor(version?.conversation_web,found.reply);
   if(position){entry={...position,version:version.version};graph=version.conversation_web;questions=Array.isArray(bank)?bank:bank?.items||[];}
  }
- return {answer:found.reply.answer,question:found.reply.question,how:found.how,proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry,graph,questions};
+ return {answer:found.reply.answer,question:found.reply.question,how:found.how,...(found.score?{score:found.score}:{}),proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry,graph,questions};
 }
 
 // ChatGPT Live voice speaks for itself (the browser audio goes straight to the provider), so it cannot be answered by
@@ -261,9 +294,9 @@ export async function liveApprovedTracker(service:any,workspace:any,onChange:()=
 //    visitor only wants answers.
 // Returns {answer, question, how, proposal_id, said} on a fitting match, {skipped:reason} when one matched but does not
 // fit, and null otherwise.
-export function voiceInstantReply({workspace,approved,message,formOpen=false,lastReply='',answerOnly=false}:{workspace:any,approved:{question:string,answer:string}[],message:string,formOpen?:boolean,lastReply?:string,answerOnly?:boolean}){
+export function voiceInstantReply({workspace,approved,message,formOpen=false,lastReply='',answerOnly=false,meaning=null}:{workspace:any,approved:{question:string,answer:string}[],message:string,formOpen?:boolean,lastReply?:string,answerOnly?:boolean,meaning?:MeaningHit|null}){
  if(!answerFirstEnabled())return null;
- const found=matchInstantReply(workspace,message);
+ const found:any=meaning?instantByMeaning(workspace,meaning):matchInstantReply(workspace,message);
  if(!found)return null;
  if(!(approved||[]).some(a=>a.question===found.reply.question&&a.answer===found.reply.answer))return {skipped:'evidence_changed'};
  if(formOpen)return {skipped:'form'};
@@ -271,7 +304,7 @@ export function voiceInstantReply({workspace,approved,message,formOpen=false,las
  if(asked&&answersAssistantQuestion(asked,message))return {skipped:'answering'};
  const answer=String(found.reply.answer);
  const follow=asked&&!answerOnly&&!/\?\s*["'”’)]?\s*$/.test(answer)?asked:'';
- return {answer,said:follow?answer+' '+follow:answer,question:String(found.reply.question),how:found.how,proposal_id:String(found.reply.proposal_id||'')};
+ return {answer,said:follow?answer+' '+follow:answer,question:String(found.reply.question),how:found.how,...(found.score?{score:found.score}:{}),proposal_id:String(found.reply.proposal_id||'')};
 }
 
 // Live voice turn class for timing records: instant when the question matched an accepted reply and Live answered it

@@ -1,0 +1,656 @@
+{
+ "about": "6.1.1 meaning-match labelled set (synthetic, no personal data). Built from TDR's bridal instant replies (docs/bridal/bridal-instant-replies.xlsx, the same rows as server/content/bridal-preset.json), its journeys (docs/bridal/bridal-journeys.txt) as Conversation Web steps, and the CSV template's other wordings. should_match: visitor wording and the acceptable targets. must_not_match: wording that must go to knowledge (another product, a fact, a negation, a statement, a back reference, or a question nothing here answers). scripts/measure-instant-hits.ts --meaning reports precision and recall on it.",
+ "replies": [
+  {
+   "target": "hours",
+   "question": "What are your opening hours?",
+   "aliases": [
+    "When are you open?",
+    "Are you open on Sundays?"
+   ],
+   "answer": "We're open [OPENING HOURS]. Try-on appointments are by booking, so it's best to book ahead. Would you like to arrange one?"
+  },
+  {
+   "target": "booking",
+   "question": "Can I book an appointment?",
+   "aliases": [
+    "How do I book a try-on?",
+    "Do I need an appointment?"
+   ],
+   "answer": "I'd love to help you book. Bridal try-on appointments last [TRY-ON APPOINTMENT LENGTH]. Shall I check what times are available?"
+  },
+  {
+   "target": "fee",
+   "question": "Do you charge for appointments?",
+   "aliases": [
+    "Is there a fee for a try-on?"
+   ],
+   "answer": "[APPOINTMENT FEE POLICY]. Would you like me to help you book a try-on?"
+  },
+  {
+   "target": "guests",
+   "question": "How many people can I bring?",
+   "aliases": [
+    "Can I bring my mum and bridesmaids?"
+   ],
+   "answer": "You're welcome to bring [NUMBER OF GUESTS] people to a bridal try-on. Who would you love to bring along?"
+  },
+  {
+   "target": "price",
+   "question": "How much are your wedding dresses?",
+   "aliases": [
+    "What is your price range?",
+    "How much do dresses cost?"
+   ],
+   "answer": "Our wedding dresses are [PRICE BANDS]. Every budget is welcome, and the stylists will show you dresses that feel right for yours. Do you have a budget in mind?"
+  },
+  {
+   "target": "designers",
+   "question": "Which designers do you stock?",
+   "aliases": [
+    "What brands do you have?"
+   ],
+   "answer": "We stock [DESIGNERS STOCKED]. Is there a designer or style you've fallen for already?"
+  },
+  {
+   "target": "sizes",
+   "question": "What sizes do you have?",
+   "aliases": [
+    "Do you have plus-size dresses?",
+    "What size are your samples?"
+   ],
+   "answer": "Our sample dresses are in [SAMPLE SIZE RANGE] and dresses can be ordered in [ORDER SIZE RANGE]. The stylists help every bride feel like themselves. Would you like to book a try-on?"
+  },
+  {
+   "target": "leadtime",
+   "question": "How long does a dress take to arrive?",
+   "aliases": [
+    "When should I order my dress?",
+    "How far in advance do I need to order?"
+   ],
+   "answer": "Most dresses take [ORDERING LEAD TIME] to arrive, and the team suggests ordering [RECOMMENDED ORDER WINDOW] before the wedding. When is your wedding?"
+  },
+  {
+   "target": "deposit",
+   "question": "Do I need to pay a deposit?",
+   "aliases": [
+    "How much is the deposit?"
+   ],
+   "answer": "[DEPOSIT POLICY]. The team will talk you through it at your appointment. I can't take any payment here."
+  },
+  {
+   "target": "alterations",
+   "question": "Do you do alterations?",
+   "aliases": [
+    "Can you alter a dress I bought elsewhere?",
+    "How much are alterations?"
+   ],
+   "answer": "[ALTERATIONS POLICY]. Would you like to book an alterations consultation?"
+  },
+  {
+   "target": "bridesmaids",
+   "question": "Do you do bridesmaid dresses?",
+   "aliases": [
+    "Can I book a bridesmaid appointment?"
+   ],
+   "answer": "[BRIDESMAID RANGE AND APPOINTMENTS]. How many bridesmaids are you dressing?"
+  },
+  {
+   "target": "accessories",
+   "question": "Do you sell veils?",
+   "aliases": [
+    "Do you have accessories?",
+    "Do you sell shoes and headpieces?"
+   ],
+   "answer": "[ACCESSORIES RANGE]. Would you like to try some on with your dress?"
+  },
+  {
+   "target": "parking",
+   "question": "Is there parking?",
+   "aliases": [
+    "Where can I park?",
+    "Is the shop accessible?"
+   ],
+   "answer": "[PARKING AND ACCESS DETAILS]. If you'd like anything arranged for your visit, just let the team know."
+  },
+  {
+   "target": "location",
+   "question": "Where are you?",
+   "aliases": [
+    "What is your address?"
+   ],
+   "answer": "You'll find us at [SHOP ADDRESS]. Would you like to book a time to visit?"
+  },
+  {
+   "target": "change",
+   "question": "Can I change my appointment?",
+   "aliases": [
+    "How do I cancel my appointment?"
+   ],
+   "answer": "[CANCELLATION AND CHANGE POLICY]. I can pass a message to the team if you'd like them to help."
+  },
+  {
+   "target": "offpeg",
+   "question": "Do you have dresses I can buy off the peg?",
+   "aliases": [
+    "My wedding is soon, can I take a dress home?"
+   ],
+   "answer": "[OFF-THE-PEG AND SAMPLE SALE OPTIONS]. When is your wedding? I'll help you find the quickest route."
+  }
+ ],
+ "web": [
+  {
+   "target": "w-short",
+   "phrases": [
+    "My wedding is in eight weeks and I still don't have a dress. Is that too late?",
+    "Can you get a dress in time for a wedding next month?"
+   ],
+   "response": "We can often help with short-notice weddings, with dresses you can take home and quick ordering options. When is your wedding?"
+  },
+  {
+   "target": "w-bridesmaids",
+   "phrases": [
+    "Do you do bridesmaid dresses?",
+    "I need dresses for my bridesmaids, can you help?"
+   ],
+   "response": "[BRIDESMAID RANGE AND APPOINTMENTS]. How many bridesmaids are you dressing?"
+  },
+  {
+   "target": "w-alterations",
+   "phrases": [
+    "Do you do alterations on wedding dresses?",
+    "When should I book my fittings?"
+   ],
+   "response": "[ALTERATIONS POLICY]. Fittings usually start a few months before the wedding."
+  },
+  {
+   "target": "w-sizing",
+   "phrases": [
+    "Do you have plus-size wedding dresses?",
+    "Will I have to squeeze into samples that are too small for me?"
+   ],
+   "response": "Every bride is welcome. Our samples are in [SAMPLE SIZE RANGE] and dresses can be ordered in [ORDER SIZE RANGE]."
+  },
+  {
+   "target": "w-budget",
+   "phrases": [
+    "I'm worried I can't afford a dress from a bridal shop.",
+    "Do you have any dresses under £1,000?"
+   ],
+   "response": "Every budget is welcome. Our wedding dresses are [PRICE BANDS], and we have sample sale dresses too."
+  },
+  {
+   "target": "w-sleeves",
+   "phrases": [
+    "Do you have any long-sleeved styles?"
+   ],
+   "response": "Yes, we have long-sleeved and lace-sleeved styles from several designers. Would you like to try some on?"
+  },
+  {
+   "target": "w-start",
+   "phrases": [
+    "When should I start looking for a dress?"
+   ],
+   "response": "Most brides start looking about a year before the wedding, as dresses take [ORDERING LEAD TIME] to arrive."
+  },
+  {
+   "target": "w-price",
+   "phrases": [
+    "How much are your wedding dresses?",
+    "What's the price of alterations?"
+   ],
+   "response": "Our wedding dresses are [PRICE BANDS]. [ALTERATIONS POLICY]."
+  }
+ ],
+ "should_match": [
+  [
+   "Can you alter my dress?",
+   [
+    "alterations",
+    "w-alterations"
+   ]
+  ],
+  [
+   "Could you take in my wedding dress?",
+   [
+    "alterations",
+    "w-alterations"
+   ]
+  ],
+  [
+   "Is it possible to have my dress altered?",
+   [
+    "alterations",
+    "w-alterations"
+   ]
+  ],
+  [
+   "Do you offer dress alterations?",
+   [
+    "alterations",
+    "w-alterations"
+   ]
+  ],
+  [
+   "What time do you close?",
+   [
+    "hours"
+   ]
+  ],
+  [
+   "When does the shop open?",
+   [
+    "hours"
+   ]
+  ],
+  [
+   "What days are you open?",
+   [
+    "hours"
+   ]
+  ],
+  [
+   "What are your hours of business?",
+   [
+    "hours"
+   ]
+  ],
+  [
+   "How do I make an appointment?",
+   [
+    "booking"
+   ]
+  ],
+  [
+   "Can I arrange a try-on?",
+   [
+    "booking"
+   ]
+  ],
+  [
+   "Is it appointment only?",
+   [
+    "booking"
+   ]
+  ],
+  [
+   "Do you take walk-ins?",
+   [
+    "booking"
+   ]
+  ],
+  [
+   "Can I just walk in?",
+   [
+    "booking"
+   ]
+  ],
+  [
+   "Do appointments cost anything?",
+   [
+    "fee"
+   ]
+  ],
+  [
+   "Do you charge a fee to try on dresses?",
+   [
+    "fee"
+   ]
+  ],
+  [
+   "Is the appointment free of charge?",
+   [
+    "fee"
+   ]
+  ],
+  [
+   "Who can I bring with me?",
+   [
+    "guests"
+   ]
+  ],
+  [
+   "Can I bring my sister along?",
+   [
+    "guests"
+   ]
+  ],
+  [
+   "How many guests can come to my appointment?",
+   [
+    "guests"
+   ]
+  ],
+  [
+   "Can I bring a friend?",
+   [
+    "guests"
+   ]
+  ],
+  [
+   "How many bridesmaids can I bring?",
+   [
+    "guests"
+   ]
+  ],
+  [
+   "What's the typical price of a gown?",
+   [
+    "price",
+    "w-price",
+    "w-budget"
+   ]
+  ],
+  [
+   "What's your budget range for dresses?",
+   [
+    "price",
+    "w-price",
+    "w-budget"
+   ]
+  ],
+  [
+   "How pricey are your gowns?",
+   [
+    "price",
+    "w-price",
+    "w-budget"
+   ]
+  ],
+  [
+   "Which bridal designers do you carry?",
+   [
+    "designers"
+   ]
+  ],
+  [
+   "What labels do you have in store?",
+   [
+    "designers"
+   ]
+  ],
+  [
+   "Who are your designers?",
+   [
+    "designers"
+   ]
+  ],
+  [
+   "What dress sizes do you stock?",
+   [
+    "sizes",
+    "w-sizing"
+   ]
+  ],
+  [
+   "Do you have plus size bridal gowns?",
+   [
+    "sizes",
+    "w-sizing"
+   ]
+  ],
+  [
+   "What sizes are the samples?",
+   [
+    "sizes",
+    "w-sizing"
+   ]
+  ],
+  [
+   "How long will my dress take to come in?",
+   [
+    "leadtime",
+    "w-start"
+   ]
+  ],
+  [
+   "How early do I need to order my gown?",
+   [
+    "leadtime",
+    "w-start"
+   ]
+  ],
+  [
+   "What's the delivery time for a wedding dress?",
+   [
+    "leadtime"
+   ]
+  ],
+  [
+   "Is a deposit required?",
+   [
+    "deposit"
+   ]
+  ],
+  [
+   "Do I pay anything upfront when ordering?",
+   [
+    "deposit"
+   ]
+  ],
+  [
+   "What deposit do you ask for?",
+   [
+    "deposit"
+   ]
+  ],
+  [
+   "Do you make bridesmaid dresses?",
+   [
+    "bridesmaids",
+    "w-bridesmaids"
+   ]
+  ],
+  [
+   "Can you do my bridesmaids' dresses too?",
+   [
+    "bridesmaids",
+    "w-bridesmaids"
+   ]
+  ],
+  [
+   "Do you stock bridesmaid gowns?",
+   [
+    "bridesmaids",
+    "w-bridesmaids"
+   ]
+  ],
+  [
+   "Do you have veils and accessories?",
+   [
+    "accessories"
+   ]
+  ],
+  [
+   "Do you stock headpieces?",
+   [
+    "accessories"
+   ]
+  ],
+  [
+   "Do you sell shoes?",
+   [
+    "accessories"
+   ]
+  ],
+  [
+   "Is parking available near the shop?",
+   [
+    "parking"
+   ]
+  ],
+  [
+   "Can I park nearby?",
+   [
+    "parking"
+   ]
+  ],
+  [
+   "Is there anywhere to park?",
+   [
+    "parking"
+   ]
+  ],
+  [
+   "Is there parking nearby?",
+   [
+    "parking"
+   ]
+  ],
+  [
+   "Where is your boutique?",
+   [
+    "location"
+   ]
+  ],
+  [
+   "What's your shop's address?",
+   [
+    "location"
+   ]
+  ],
+  [
+   "How do I find you?",
+   [
+    "location"
+   ]
+  ],
+  [
+   "Where can I find you?",
+   [
+    "location"
+   ]
+  ],
+  [
+   "What if I need to cancel my booking?",
+   [
+    "change"
+   ]
+  ],
+  [
+   "Can I move my appointment to another day?",
+   [
+    "change"
+   ]
+  ],
+  [
+   "Is it possible to reschedule?",
+   [
+    "change"
+   ]
+  ],
+  [
+   "Do you sell dresses off the rail?",
+   [
+    "offpeg",
+    "w-short"
+   ]
+  ],
+  [
+   "Can I take a dress home on the day?",
+   [
+    "offpeg",
+    "w-short"
+   ]
+  ],
+  [
+   "Have you got any dresses with sleeves?",
+   [
+    "w-sleeves"
+   ]
+  ],
+  [
+   "Do you do long sleeve wedding dresses?",
+   [
+    "w-sleeves"
+   ]
+  ],
+  [
+   "How soon should I start shopping for my dress?",
+   [
+    "w-start",
+    "leadtime"
+   ]
+  ],
+  [
+   "Can you get me a dress quickly for a wedding soon?",
+   [
+    "w-short",
+    "offpeg"
+   ]
+  ],
+  [
+   "Do you have affordable wedding dresses?",
+   [
+    "w-budget",
+    "price",
+    "w-price"
+   ]
+  ],
+  [
+   "Do you have cheaper dresses?",
+   [
+    "w-budget",
+    "price",
+    "w-price"
+   ]
+  ]
+ ],
+ "must_not_match": [
+  "How much are your bridesmaid dresses?",
+  "How much are your veils?",
+  "How much do flower girl dresses cost?",
+  "Do you do alterations on suits?",
+  "Can you alter my bridesmaid dress?",
+  "Do you do alterations on bridesmaid dresses?",
+  "Are you open on Saturdays?",
+  "Are you open on Christmas Eve?",
+  "Are you closed on Sundays?",
+  "Are you open late on Thursdays?",
+  "Do you sell tiaras?",
+  "Do you sell jewellery?",
+  "Do you hire dresses?",
+  "Do you rent wedding dresses?",
+  "Do you sell wedding cakes?",
+  "Do you do suits for grooms?",
+  "Do you do mother of the bride outfits?",
+  "Do you do flower girl dresses?",
+  "Is the deposit refundable?",
+  "Can I get a refund?",
+  "Do you sell sample dresses?",
+  "Can I bring my dog?",
+  "How much is a veil?",
+  "Can I book an appointment for Saturday?",
+  "Can I book an appointment for next Tuesday?",
+  "Do you have petite dresses?",
+  "Are you near Leeds?",
+  "Where are you in relation to the station?",
+  "Is there free parking?",
+  "Do you not do alterations?",
+  "Can you alter it?",
+  "How much is it?",
+  "What do you charge?",
+  "How long do alterations take?",
+  "How much are alterations for a bridesmaid dress?",
+  "When should I order my bridesmaid dresses?",
+  "Can I cancel my appointment without paying?",
+  "Do you have dresses in red?",
+  "Do you deliver dresses abroad?",
+  "Can I pay in instalments?",
+  "Do you offer gift vouchers?",
+  "What's the weather like today?",
+  "I'm getting married in October",
+  "I need my dress altered",
+  "Can I try on dresses on a weekday evening?",
+  "Do you do alterations on wedding dresses bought online?",
+  "Do you buy second hand dresses?",
+  "Do you sell men's suits?",
+  "Do you clean wedding dresses?",
+  "Do you do hair and makeup?",
+  "Can I book a fitting for my mum?",
+  "How much does a bridesmaid appointment cost?",
+  "Do you have parking for coaches?",
+  "Is the shop open on bank holidays?",
+  "Do you sell dresses for proms?"
+ ]
+}

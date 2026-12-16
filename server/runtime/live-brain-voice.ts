@@ -182,14 +182,14 @@ export const holdingResponse=(line:string,eventId='')=>({type:'response.create',
 // response being created) does not: with the server holding line on, Live is told not to say a holding line of its own,
 // so a turn whose first response is a lookup is silent until the answer unless the holding line is said.
 const LIVE_STARTED=/^response\.(?:output_audio|audio|output_audio_transcript|audio_transcript|output_text)\.delta$/;
-export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled,approved,onDiscard,holdingLine,holdingMs=HOLDING_AFTER_MS,localHolding,localInstant}:{
+export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,instantLater,saveInstant,onInstantCancelled,approved,onDiscard,holdingLine,holdingMs=HOLDING_AFTER_MS,localHolding,localInstant}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
  figures?:{support:()=>string[],onCut:()=>void},
  formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>,
- instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>,onInstantCancelled?:(messageId:string)=>void,
+ instant?:(text:string)=>any,instantLater?:(text:string)=>Promise<any>,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>,onInstantCancelled?:(messageId:string)=>void,
  approved?:()=>string[],onDiscard?:()=>void,holdingLine?:()=>string,holdingMs?:number,localHolding?:LocalHolding,localInstant?:LocalInstant}){
  const send=(event:any)=>{try{rawSend(event);return true;}catch{return false;}};
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,serverLookupMs:number|null=null;
@@ -258,6 +258,27 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   holdingEvent='engage_holding_'+(++holdingN);
   // Marked sent before sending, so a response.created that arrives at once is matched to this request.
   holdingSent=true;if(!send(holdingResponse(line,holdingEvent)))holdingSent=false;};
+  // The forced instant reply for this turn (a strict hit, or a meaning hit that arrived in time): Live's own reply and
+  // any lookup it asked for are cancelled, and the approved words are said, from clips when they are all recorded.
+  const playInstant=(hit:any,text:string)=>{
+      turnForced=true;disarm();lookups=[];firstAudio=0;instantAudio=true;instantResponse='';instantStarted=now();
+      // Build six speed: the approved words from their pre-recorded clips, played in the browser without a model round.
+      // Live's own reply for this turn is cancelled and cleared, and the words are added to Live's conversation as its
+      // own reply, so it knows what was said. When any segment is not recorded, the reply is forced through Live as before.
+      const said=String(hit.said||hit.answer);let local=false;
+      if(localInstant){cancelHolding(true);for(const id of turnLive)dropped.add(id);capped(dropped);
+       try{local=localInstant(said);}catch{local=false;}
+       if(local){localTurn=true;localSaid=said;localTurnAt=speechStopped;instantAudio=false;endLocalPlaying();localPlaying=true;localPlayingTimer=setTimeout(()=>endLocalPlaying('listening'),LOCAL_PLAYING_LIMIT_MS);localPlayingTimer.unref?.();send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
+        send({type:'conversation.item.create',item:{type:'message',role:'assistant',content:[{type:'output_text',text:said}]}});
+        const at=now();firstAudio=at;lastAudio=at;if(speechStopped)keep(samples.instant,at-speechStopped);onState('speaking');}}
+      const sent=local||force(said,'instant');if(!sent)instantAudio=false;
+      const saved=visitorSaved,timings={answer_ready_ms:speechStopped?Math.max(0,instantStarted-speechStopped):0,response_class:'instant',answer_source:'instant'};
+      const reply=saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
+       if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});return reply;});
+      // A reply played from clips has no model response to follow: if the browser reports it was cut off (the visitor
+      // talked over it), localInstantCut() marks the saved reply as for a cancelled forced reply.
+      if(local){pendingInstant=null;localPending={id:'local',reply};}else{pendingInstant={id:'',reply};if(!sent){cancelInstant(pendingInstant);pendingInstant=null;}}
+  };
  // outOfBand: the words are already in Live's conversation (an instant reply whose clips could not play), so the
  // forced reply is said without adding them a second time.
  const force=(instructions:string,kind:'instant'|'guard',outOfBand=false)=>{
@@ -342,24 +363,18 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      let hit=decision?null:instant?.(text)||null;
      if(hit?.answer){const skip=turnSpoke||turnAnswered?'already_speaking':toolsRunning>0?'lookup_running':'';if(skip){instantSkipped=skip;hit=null;}}
      else if(hit?.skipped)instantSkipped=String(hit.skipped);
-     if(hit?.answer){
-      turnForced=true;disarm();lookups=[];firstAudio=0;instantAudio=true;instantResponse='';instantStarted=now();
-      // Build six speed: the approved words from their pre-recorded clips, played in the browser without a model round.
-      // Live's own reply for this turn is cancelled and cleared, and the words are added to Live's conversation as its
-      // own reply, so it knows what was said. When any segment is not recorded, the reply is forced through Live as before.
-      const said=String(hit.said||hit.answer);let local=false;
-      if(localInstant){cancelHolding(true);for(const id of turnLive)dropped.add(id);capped(dropped);
-       try{local=localInstant(said);}catch{local=false;}
-       if(local){localTurn=true;localSaid=said;localTurnAt=speechStopped;instantAudio=false;endLocalPlaying();localPlaying=true;localPlayingTimer=setTimeout(()=>endLocalPlaying('listening'),LOCAL_PLAYING_LIMIT_MS);localPlayingTimer.unref?.();send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
-        send({type:'conversation.item.create',item:{type:'message',role:'assistant',content:[{type:'output_text',text:said}]}});
-        const at=now();firstAudio=at;lastAudio=at;if(speechStopped)keep(samples.instant,at-speechStopped);onState('speaking');}}
-      const sent=local||force(said,'instant');if(!sent)instantAudio=false;
-      const saved=visitorSaved,timings={answer_ready_ms:speechStopped?Math.max(0,instantStarted-speechStopped):0,response_class:'instant',answer_source:'instant'};
-      const reply=saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
-       if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});return reply;});
-      // A reply played from clips has no model response to follow: if the browser reports it was cut off (the visitor
-      // talked over it), localInstantCut() marks the saved reply as for a cancelled forced reply.
-      if(local){pendingInstant=null;localPending={id:'local',reply};}else{pendingInstant={id:'',reply};if(!sent){cancelInstant(pendingInstant);pendingInstant=null;}}
+     if(hit?.answer)playInstant(hit,text);
+     // 6.1.1: no strict match, so the words are matched on meaning while Live starts its own reply (instantLater). A
+     // confident match is the answer, said as an instant hit is, if it arrives while this is still the current turn and
+     // Live has not started speaking or a lookup is not running; otherwise Live's reply stands and the skip is recorded.
+     else if(!decision&&!hit&&!instantSkipped&&instantLater){
+      const turnAt=speechStopped;
+      void Promise.resolve().then(()=>instantLater(text)).then(later=>{
+       if(closed||!later?.answer||speechStopped!==turnAt||question!==text||turnForced)return;
+       const skip=turnSpoke||turnAnswered?'already_speaking':toolsRunning>0?'lookup_running':'';
+       if(skip){instantSkipped=skip;return;}
+       playInstant(later,text);
+      }).catch(()=>{});
      }
      if(decision){
       turnForced=true;disarm();lookups=[];

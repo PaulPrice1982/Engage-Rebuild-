@@ -220,7 +220,11 @@ export async function warmCandidates(workspaceId:string,fingerprint:string,load:
  cache.set(workspaceId,{fingerprint,questions,at:now});
  return questions;
 }
-export const clearWarmCandidates=()=>cache.clear();
+// 6.1.1: the meaning-match index (meaning-match.ts) is cleared with the warm candidates, so a test or a reset that
+// clears one clears both.
+const clearHooks=new Set<()=>void>();
+export const onWarmCandidatesCleared=(hook:()=>void)=>{clearHooks.add(hook);};
+export const clearWarmCandidates=()=>{cache.clear();for(const hook of clearHooks)try{hook();}catch{}};
 // RC2.1 speed: the background warm-up has just collected the same list, so it is held at once and the first visitor
 // after a publish does not wait for it to be read again. The fingerprint must be read before the list is collected, so
 // a list can only ever be held under evidence as old as itself or older (an older fingerprint is simply never asked for).
@@ -228,4 +232,42 @@ export function primeWarmCandidates(workspaceId:string,fingerprint:string,questi
  if(!workspaceId||!fingerprint||!Array.isArray(questions))return;
  if(!cache.has(workspaceId)&&cache.size>=CACHE_LIMIT)cache.delete(cache.keys().next().value as string);
  cache.set(workspaceId,{fingerprint,questions,at:now});
+}
+
+// 6.1.1 meaning match (meaning-match.ts). When none of the strict tiers above finds a reply, the visitor's message is
+// compared by meaning (embeddings) with every instant reply question and alias and every published Conversation Web
+// trigger. The embedding score decides which question is closest; these checks decide whether it may be used. Every
+// strict safeguard is kept, and two more stop an extra or missing topic from taking the wrong answer:
+//  - the visitor's message must be a question (statements carry the visitor's own circumstances), with no digit or @,
+//    no word pointing back to something said earlier, and at least one content word;
+//  - the saved question must be a question too, with no digit or @, and the same negation;
+//  - fact words (months, weekdays, colours, sizes, numbers) must be the same, and proper names must appear on both sides;
+//  - extra topic: every content word the visitor adds must already be covered by the matched reply or step (any of
+//    its questions, its aliases or its answer). "How much are your bridesmaid dresses?" does not take the reply for
+//    "How much do dresses cost?" unless that reply's own wording mentions bridesmaids;
+//  - missing topic: a content word of the saved question that the visitor did not use must not be a word the business
+//    uses in another reply or step (it is what tells those answers apart), and at most one may be missing. "How much
+//    are your dresses?" never takes "How much are bridesmaid dresses?".
+// The sector words (bridal, wedding, bride for a bridal business) are ignored on both sides, as in paraphraseQuestion.
+export function meaningEligible(message:string){
+ const text=String(message||'').replace(/\s+/g,' ').trim();
+ if(!text||text.length>300||/[\d@]/.test(text)||!questionLike(text,{greeting:true})||BACK_REFERENCE.test(text))return false;
+ return matchWords(text).size>0;
+}
+export function topicWords(text:string,context:Set<string>=new Set()){return paraphraseWords(text,context);}
+export function meaningGuard(message:string,candidate:string,{context=new Set<string>(),covered=new Set<string>(),shared=new Map<string,number>()}:
+ {context?:Set<string>,covered?:Set<string>,shared?:Map<string,number>}={}):string{
+ const text=String(message||''),phrase=String(candidate||'');
+ if(!meaningEligible(text))return 'message';
+ if(/[\d@]/.test(phrase)||!questionLike(phrase))return 'candidate';
+ if(NEGATION.test(text)!==NEGATION.test(phrase))return 'negation';
+ const a=factWords(text),b=factWords(phrase);
+ if(!sameSet(a.facts,b.facts))return 'facts';
+ const nameWords=new Set([...context].map(word=>word.toLowerCase())),wordsA=lowerWords(text),wordsB=lowerWords(phrase);
+ if(![...a.names].every(n=>nameWords.has(n)||wordsB.has(n))||![...b.names].every(n=>nameWords.has(n)||wordsA.has(n)))return 'names';
+ const asked=paraphraseWords(text,context),saved=paraphraseWords(phrase,context);
+ for(const word of asked)if(!saved.has(word)&&!covered.has(word))return 'extra_topic';
+ const missing=[...saved].filter(word=>!asked.has(word));
+ if(missing.length>1||missing.some(word=>(shared.get(word)||0)>1))return 'missing_topic';
+ return '';
 }

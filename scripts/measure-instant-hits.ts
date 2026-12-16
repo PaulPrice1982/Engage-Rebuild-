@@ -12,6 +12,10 @@ import {normaliseQuestion} from '../server/shared/answer-cache.ts';
 import {warmQuestions,CORE_QUESTIONS} from '../server/shared/answer-warm.ts';
 import {similarQuestion} from '../server/shared/instant-match.ts';
 import {matchInstantReply} from '../server/shared/answer-first.ts';
+import {matchWebTrigger} from '../server/shared/web-answer.ts';
+import {chooseMeaning,meaningCandidates,MEANING_MODEL,meaningSettings,type MeaningCandidate} from '../server/shared/meaning-match.ts';
+import {matchWords,businessContext} from '../server/shared/instant-match.ts';
+import {createHash} from 'node:crypto';
 
 const preset=JSON.parse(readFileSync(new URL('../server/content/bridal-preset.json',import.meta.url),'utf8'));
 export const BRIDAL_PHRASES:string[]=preset.instant_replies.flatMap((reply:any)=>reply.examples);
@@ -157,7 +161,83 @@ export function measureConfirmed(probes=PROBES){
   hitRate:answerable.length?Math.round(1000*hits.length/answerable.length)/10:0,wrong:rows.filter(row=>row.wrong)};
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+// 6.1.1 meaning match: precision and recall on the labelled set (tests/fixtures/meaning-match-set.json), before (strict
+// only, as in 6.1) and after (strict, then meaning). A hit is right when its target is one the probe accepts; any hit
+// on a must-not-match probe, or on a target the probe does not accept, is wrong. precision = right / all hits;
+// recall = right hits / should-match probes. vectors: text to embedding (real, or the word double below).
+export const MEANING_SET=JSON.parse(readFileSync(new URL('../tests/fixtures/meaning-match-set.json',import.meta.url),'utf8'));
+const unit=(v:number[])=>{const n=Math.sqrt(v.reduce((s,x)=>s+x*x,0))||1;return v.map(x=>x/n);};
+// A deterministic stand-in for embeddings (tests, and a run with no key): the instant matcher's content words, hashed
+// into 256 dimensions. It knows no synonyms beyond matchWords', so it says nothing about the real threshold.
+export function wordDouble(text:string){
+ const v=new Array(256).fill(0);
+ for(const word of matchWords(text)){const h=createHash('sha256').update(word).digest();v[h[0]]+=1;v[h[1]]+=0.5;}
+ return unit(v);
+}
+export function meaningWorld(set=MEANING_SET){
+ const workspace={id:'ws-meaning',business_name:'Bridal boutique',sector:'bridal',instant_replies:set.replies.map((r:any)=>({question:r.question,aliases:r.aliases,answer:r.answer,status:'edited'}))};
+ const nodes=set.web.map((w:any)=>({id:w.target,phrases:w.phrases,variants:[{id:'v1',text:w.response,evidence:[]}]}));
+ const graph={nodes,routes:set.web.map((w:any)=>({id:'r-'+w.target,entry:w.target,label:w.target}))};
+ const byQuestion=new Map(set.replies.map((r:any)=>[r.question,r.target]));
+ const candidates:MeaningCandidate[]=meaningCandidates(workspace.instant_replies,set.web.map((w:any)=>({node:nodes.find((n:any)=>n.id===w.target),phrases:w.phrases})))
+  .map(c=>c.source==='instant'?{...c,target:String(byQuestion.get(c.wording[0]))}:{...c,target:c.target.slice(4)});
+ const strict=(text:string)=>{const i=matchInstantReply(workspace,text);if(i)return String(byQuestion.get(i.reply.question));const w=matchWebTrigger(graph,text,workspace);return w?String(w.node.id):'';};
+ return {workspace,graph,candidates,strict,context:businessContext(workspace)};
+}
+export function meaningTexts(set=MEANING_SET){
+ const world=meaningWorld(set);
+ return [...new Set([...world.candidates.map(c=>c.phrase),...set.should_match.map((m:any)=>m[0]),...set.must_not_match])];
+}
+export function measureMeaning({set=MEANING_SET,vectors,threshold,margin}:{set?:any,vectors:Map<string,number[]>,threshold:number,margin:number}){
+ const world=meaningWorld(set);
+ const probes:[string,string[]][]= [...set.should_match,...set.must_not_match.map((t:string)=>[t,[]])];
+ const rows=probes.map(([text,accept])=>{
+  const before=world.strict(text);
+  let after=before,how=before?'strict':'',score=0,reason='';
+  if(!before){
+   const v=vectors.get(text);
+   const scored=v?world.candidates.map(candidate=>{const c=vectors.get(candidate.phrase)!;let d=0;for(let i=0;i<v.length;i++)d+=v[i]*c[i];return {candidate,score:d};}):[];
+   const chosen=chooseMeaning(text,scored,{context:world.context,threshold,margin});
+   if(chosen.hit){after=chosen.hit.target;how='meaning';score=chosen.hit.score;}else reason=chosen.reason;
+  }
+  return {text,accept,before,after,how,score,reason};
+ });
+ const tally=(field:'before'|'after')=>{
+  const hits=rows.filter(r=>r[field]),right=hits.filter(r=>r.accept.includes(r[field]));
+  const should=rows.filter(r=>r.accept.length);
+  return {hits:hits.length,right:right.length,wrong:hits.length-right.length,precision:hits.length?Math.round(1000*right.length/hits.length)/10:100,recall:should.length?Math.round(1000*right.length/should.length)/10:0};
+ };
+ return {rows,before:tally('before'),after:tally('after')};
+}
+async function realVectors(texts:string[]){
+ const {openAI}=await import('../server/shared/ai.ts');
+ const out=new Map<string,number[]>();
+ for(let at=0;at<texts.length;at+=200){
+  const batch=texts.slice(at,at+200);
+  const body:any=await (await openAI('embeddings',{method:'POST',body:JSON.stringify({model:MEANING_MODEL,input:batch})})).json();
+  [...body.data].sort((a:any,b:any)=>a.index-b.index).forEach((row:any,i:number)=>out.set(batch[i],unit(row.embedding)));
+ }
+ return out;
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href&&process.argv.includes('--meaning')){
+ // --meaning: before and after on the labelled set, with real embeddings when OPENAI_API_KEY is set (--double forces
+ // the word double), a sweep of thresholds and margins, and the rows at the current settings (ENGAGE_MEANING_*).
+ const texts=meaningTexts();
+ const real=!!process.env.OPENAI_API_KEY&&!process.argv.includes('--double');
+ const started=performance.now();
+ const vectors=real?await realVectors(texts):new Map(texts.map(t=>[t,wordDouble(t)]));
+ console.log(JSON.stringify({embeddings:real?MEANING_MODEL:'word double (not real embeddings)',texts:texts.length,ms:Math.round(performance.now()-started)}));
+ const settings=meaningSettings();
+ const at=measureMeaning({vectors,threshold:settings.threshold,margin:settings.margin});
+ console.log('settings',JSON.stringify({threshold:settings.threshold,margin:settings.margin}),'before',JSON.stringify(at.before),'after',JSON.stringify(at.after));
+ console.log('sweep: threshold margin precision recall wrong');
+ for(const threshold of [0.45,0.5,0.55,0.6,0.65,0.7,0.75,0.8])for(const margin of [0,0.02,0.04,0.06,0.08]){
+  const r=measureMeaning({vectors,threshold,margin}).after;console.log(threshold,margin,r.precision,r.recall,r.wrong);
+ }
+ for(const row of at.rows)if(row.how==='meaning'||(row.accept.length&&!row.after)||(row.after&&!row.accept.includes(row.after)))
+  console.log(row.after&&!row.accept.includes(row.after)?'WRONG':row.how==='meaning'?'MEANING':'MISS',JSON.stringify(row.text),'->',row.after||'('+row.reason+')',row.score||'');
+}else if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const set=process.argv.includes('--held-out')?HELD_OUT:PROBES;
  const result=process.argv.includes('--confirmed')?measureConfirmed(set):measure(set);
  console.log(JSON.stringify({candidates:BRIDAL_CANDIDATES.length,probes:result.probes,answerable:result.answerable,hits:result.hits,exact:result.exact,near:result.near,hitRate:result.hitRate,wrong:result.wrong.length},null,1));

@@ -1269,3 +1269,170 @@ test('v0.83 none matched: a Live answer that used no instant reply, no Conversat
  assert.equal(trace.answer_source,'model','none matched: not instant, conversation_web or knowledge');
  assert.equal(calls.search,0);
 })));
+// 6.1.1 matching on meaning (meaning-match.ts). Paul (owner): where information is in instant replies or the
+// Conversation Web, the assistant must find it, in that order, before knowledge. The strict match is unchanged and runs
+// first; only when it misses is the visitor's message compared by meaning. These tests use a deterministic stand-in for
+// the embeddings (topicEmbedder below), never the network; the threshold itself is tuned with
+// scripts/measure-instant-hits.ts --meaning against real embeddings.
+import {useMeaningEmbedder,chooseMeaning,meaningSettings,primeMeaningIndex,meaningIndexBuilding,findMeaning,meaningCandidates,clearMeaningIndex,MEANING_DEFAULTS} from '../../server/shared/meaning-match.ts';
+import {meaningGuard,meaningEligible,clearWarmCandidates} from '../../server/shared/instant-match.ts';
+import {measureMeaning,meaningTexts,wordDouble} from '../../scripts/measure-instant-hits.ts';
+import {webTriggerSteps} from '../../server/shared/web-answer.ts';
+
+// One dimension per topic, found by a word in the text, so "Can you alter my dress?" and "Do you do alterations?" score
+// 1 and unrelated wording scores 0. Every call is counted.
+const TOPICS:[RegExp,number][]=[[/alter/i,0],[/hours|open|close/i,1],[/park/i,2],[/veil|accessor/i,3]];
+function topicEmbedder(log:{calls:number,texts:string[]}={calls:0,texts:[]},delayMs=0){
+ return async(texts:string[])=>{log.calls++;log.texts.push(...texts);if(delayMs)await new Promise(r=>setTimeout(r,delayMs));
+  return texts.map(t=>{const v=new Array(16).fill(0);const hit=TOPICS.find(([re])=>re.test(t));v[hit?hit[1]:8+(t.length%8)]=1;return v;});};
+}
+async function withMeaning(embed:any,work:()=>Promise<void>){
+ clearWarmCandidates();useMeaningEmbedder(embed);
+ try{await work();}finally{useMeaningEmbedder(null);clearMeaningIndex();}
+}
+const ALTER_REPLY={question:'Do you do alterations?',answer:'Yes, our seamstress alters every dress, including dresses bought elsewhere.',status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'};
+const ALTER_KNOWLEDGE='Alterations: our seamstress alters every dress, including dresses bought elsewhere. Opening hours: Monday to Saturday, 9am to 5pm.';
+
+test('6.1.1 meaning guards: every strict safeguard still applies, and an extra or missing topic never takes the answer',()=>{
+ const context=new Set(['bridal']);
+ const covered=new Set(['price','dress']);const shared=new Map([['bridesmaid',2],['dress',5],['price',3]]);
+ // The RC2.1 error stays fixed whatever the score: bridesmaid is not covered by the dress price reply.
+ assert.equal(meaningGuard('How much are your bridesmaid dresses?','How much do dresses cost?',{context,covered,shared}),'extra_topic');
+ // ...and the reverse: a broader question never takes the narrower reply, as bridesmaid tells two answers apart.
+ assert.equal(meaningGuard('How much are your dresses?','How much are bridesmaid dresses?',{context,covered:new Set(['price','dress','bridesmaid']),shared}),'missing_topic');
+ assert.equal(meaningGuard('Are you open on Saturdays?','Are you open on Sundays?',{covered:new Set(['hours','saturday','sunday'])}),'facts');
+ assert.equal(meaningGuard('Do you not do alterations?','Do you do alterations?',{covered:new Set(['alteration'])}),'negation');
+ assert.equal(meaningGuard('Do you stock Pronovias?','Which designers do you stock?',{covered:new Set(['designer','sell','pronovias'])}),'names');
+ for(const message of ['I need my dress altered','Can you alter it?','Can I come in on 14 June?','Email me at someone@example.invalid?'])
+  assert.equal(meaningEligible(message),false,message);
+ assert.equal(meaningGuard('Can you alter my dress?','I need a dress altered',{covered:new Set(['alteration','dress'])}),'candidate','a statement trigger is never matched on meaning');
+ // The headline case passes: dress is in the reply's own wording.
+ assert.equal(meaningGuard('Can you alter my dress?','Do you do alterations?',{covered:new Set(['alteration','dress','seamstress'])}),'');
+});
+
+test('6.1.1 choice: threshold, a clear margin over a different answer, and the instant reply wins a shared question',()=>{
+ const c=(phrase:string,source:'instant'|'web',target:string,wording=[phrase,'']):any=>({phrase,source,target,wording});
+ const alterI=c('Do you do alterations?','instant','instant:a',['Do you do alterations?','We alter every dress.']);
+ const alterW=c('Do you do alterations?','web','web:a',['Do you do alterations?','Our seamstress alters every dress.']);
+ const hours=c('What are your opening hours?','instant','instant:h');
+ const settings={threshold:0.8,margin:0.05};
+ assert.equal(chooseMeaning('Can you alter my dress?',[{candidate:alterI,score:0.79},{candidate:hours,score:0.2}],settings).reason,'below_threshold');
+ assert.equal(chooseMeaning('Can you alter my dress?',[{candidate:alterI,score:0.9},{candidate:hours,score:0.88}],settings).reason,'ambiguous','a near tie goes to knowledge');
+ const both=chooseMeaning('Can you alter my dress?',[{candidate:alterW,score:0.91},{candidate:alterI,score:0.9},{candidate:hours,score:0.3}],settings);
+ assert.equal(both.hit?.source,'instant','the same question in both: the instant reply wins');assert.equal(both.hit?.score,0.9);
+ const webOnly=chooseMeaning('Can you alter my dress?',[{candidate:alterW,score:0.91},{candidate:hours,score:0.3}],settings);
+ assert.equal(webOnly.hit?.source,'web');assert.equal(webOnly.hit?.margin,0.61);
+ // Settings: cautious defaults, changeable on the server, nonsense ignored.
+ assert.deepEqual(meaningSettings({}),MEANING_DEFAULTS);
+ assert.deepEqual(meaningSettings({ENGAGE_MEANING_THRESHOLD:'0.72',ENGAGE_MEANING_MARGIN:'0.03',ENGAGE_MEANING_TIMEOUT_MS:'300'}),{threshold:0.72,margin:0.03,timeoutMs:300});
+ assert.deepEqual(meaningSettings({ENGAGE_MEANING_THRESHOLD:'2',ENGAGE_MEANING_MARGIN:'x'}),MEANING_DEFAULTS);
+});
+
+test('6.1.1 labelled set (TDR bridal replies and journeys): the meaning tier adds hits and no wrong answers',()=>{
+ // The word double is not real embeddings; this proves the guards and the plumbing on the set, not the threshold.
+ const vectors=new Map(meaningTexts().map(t=>[t,wordDouble(t)]));
+ const result=measureMeaning({vectors,threshold:MEANING_DEFAULTS.threshold,margin:MEANING_DEFAULTS.margin});
+ assert.ok(result.after.right>result.before.right,'more questions reach instant replies and the web');
+ assert.equal(result.after.wrong,result.before.wrong,'no wrong answer is added by the meaning tier');
+ for(const row of result.rows.filter(r=>r.how==='meaning'))assert.ok(row.accept.includes(row.after),row.text+' -> '+row.after);
+ const bridesmaid=result.rows.find(r=>r.text==='How much are your bridesmaid dresses?')!;
+ assert.equal(bridesmaid.after,'','the RC2.1 case still goes to knowledge');
+});
+
+test('6.1.1 text: "Can you alter my dress?" reaches the reply saved for "Do you do alterations?", recorded as a meaning match',()=>withLive(()=>withMeaning(topicEmbedder(),async()=>{
+ const calls={search:0,live:0};clearAnswerFirstCache();
+ const ctx=await fixture({workspaceExtra:{instant_replies:[ALTER_REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:ALTER_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
+ throwingLive(calls);
+ primeMeaningIndex('ws-synthetic',[ALTER_REPLY.question]);await meaningIndexBuilding('ws-synthetic');
+ const out=await ask(ctx,'Can you alter my dress?');
+ assert.equal(out.status,200);assert.equal(out.data.answer,ALTER_REPLY.answer);
+ assert.equal(calls.live,0,'no model call');assert.equal(calls.search,0,'no knowledge search');
+ const trace=agentTraces(ctx).at(-1);
+ assert.equal(trace.engine,'instant');assert.equal(trace.match,'meaning');assert.equal(trace.match_score,1);
+ const stored=ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
+ assert.equal(replySourceView(stored).area,'Instant Replies');assert.match(replySourceView(stored).record,/Do you do alterations\? \(matched on meaning, 1\)/);
+})));
+
+test('6.1.1 text: the strict match still answers first, and no meaning lookup is made for it',()=>withLive(()=>withMeaning(topicEmbedder(),async()=>{
+ const log={calls:0,texts:[] as string[]};useMeaningEmbedder(topicEmbedder(log));
+ const calls={search:0,live:0};clearAnswerFirstCache();
+ const ctx=await fixture({workspaceExtra:{instant_replies:[ALTER_REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:ALTER_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
+ throwingLive(calls);
+ await ask(ctx,'Do you offer alterations?');
+ assert.equal(agentTraces(ctx).at(-1).match,'similar');assert.equal(log.calls,0,'no embedding request');
+})));
+
+test('6.1.1 fallback: no embeddings (error, slow, switched off or not ready) means strict only, exactly as in 6.1',()=>withLive(async()=>{
+ const failing=async()=>{throw Error('embeddings unavailable');};
+ for(const [name,embed,env] of [['error',failing,{}],['slow',topicEmbedder(undefined,700),{}],['off',topicEmbedder(),{ENGAGE_MEANING_MATCH:'off'}]] as any[]){
+  const saved={...process.env};Object.assign(process.env,env);
+  try{await withMeaning(embed,async()=>{
+   const calls={search:0,live:0};clearAnswerFirstCache();
+   const ctx=await fixture({workspaceExtra:{instant_replies:[ALTER_REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:ALTER_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
+   knowledgeLive(calls);
+   const started=performance.now();const out=await ask(ctx,'Can you alter my dress?');
+   assert.equal(out.status,200,name);assert.notEqual(agentTraces(ctx).at(-1).engine,'instant',name+': the normal path answers');
+   assert.ok(performance.now()-started<2000,name+': bounded wait');
+  });}finally{for(const key of Object.keys(env))if(saved[key]===undefined)delete process.env[key];else process.env[key]=saved[key];}
+ }
+ // Not ready: the first message after a change starts the background build and is answered by the strict path.
+ await withMeaning(topicEmbedder(undefined,50),async()=>{
+  const candidates=meaningCandidates([ALTER_REPLY]);
+  assert.equal(await findMeaning({workspaceId:'ws-cold',message:'Can you alter my dress?',candidates,settings:{threshold:0.65,margin:0.05,timeoutMs:20}}),null);
+  await meaningIndexBuilding('ws-cold');
+  assert.equal((await findMeaning({workspaceId:'ws-cold',message:'Can you alter my dress?',candidates}))?.phrase,'Do you do alterations?','ready on the next message');
+  // An edited reply changes the fingerprint, so its new wording is embedded again.
+  assert.equal(primeMeaningIndex('ws-cold',['Do you do alterations and repairs?']),false);
+ });
+}));
+
+test('6.1.1 order (text): a Conversation Web trigger is reached on meaning too, and an instant reply with the same question wins',()=>withWeb(async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{await withMeaning(topicEmbedder(),async()=>{
+  const calls={search:0,live:0};
+  const ctx=await webFixture(calls);
+  await saveAndPublish(ctx,WEB_GRAPH);
+  primeMeaningIndex('ws-synthetic',[WEB_TRIGGER]);await meaningIndexBuilding('ws-synthetic');
+  const out=await ask(ctx,'Can you alter my dress?');
+  assert.equal(out.data.answer,WEB_RESPONSE);
+  const trace=agentTraces(ctx).at(-1);assert.equal(trace.engine,'conversation_web');assert.equal(trace.match,'meaning');assert.equal(trace.match_score,1);
+  assert.match(ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1).reply_source.record,/\(matched on meaning, 1\)/);
+  // Both hold the question: the instant reply wins.
+  const both=await webFixture(calls,[{...ALTER_REPLY,question:WEB_TRIGGER}]);
+  await saveAndPublish(both,WEB_GRAPH);
+  const first=await ask(both,'Can you alter my dress?');
+  assert.equal(first.data.answer,ALTER_REPLY.answer);assert.equal(agentTraces(both).at(-1).engine,'instant');
+  // The candidates are every live reply question and every web trigger.
+  const web=await publishedWeb(ctx.service,{...ctx.workspace,id:'ws-synthetic'});
+  if(web)assert.deepEqual(webTriggerSteps(web.graph).flatMap((s:any)=>s.phrases),[WEB_TRIGGER]);
+ });}finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('6.1.1 voice: a meaning match that arrives before Live speaks is THE answer; after Live has started, Live\'s reply stands',async()=>{
+ const workspace={id:'ws-voice',instant_replies:[ALTER_REPLY]};
+ const approved=[{question:ALTER_REPLY.question,answer:ALTER_REPLY.answer}];
+ await withMeaning(topicEmbedder(),async()=>{
+  primeMeaningIndex('ws-voice',[ALTER_REPLY.question]);await meaningIndexBuilding('ws-voice');
+  const live:any=liveTools({service:{entities:{}},workspace,conversation:{id:'conv-v'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+  const hooks:any=voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-v'},store:()=>({})});
+  assert.equal(hooks.instant('can you alter my dress'),null,'the strict check misses');
+  const later=await hooks.instantLater('can you alter my dress');
+  assert.equal(later.answer,ALTER_REPLY.answer);assert.equal(later.how,'meaning');assert.match(later.record,/matched on meaning/);
+  // In the brain: forced as an instant hit, and Live's own reply is cancelled.
+  const run=async(liveSpeaksFirst:boolean)=>{
+   const sent:any[]=[],saved:any[]=[];let resolve:any;const pending=new Promise(r=>resolve=r);
+   const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>({results:[]}),saveVisitor:async(t:string)=>({id:'v',content:t}),saveAgent:async()=>({messageId:'a'}),onTurn:()=>{},
+    instant:hooks.instant,instantLater:()=>pending as any,saveInstant:async(t:any)=>{saved.push(t);return {messageId:'i'};}});
+   await brain.handle({type:'input_audio_buffer.speech_stopped'});
+   await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'can you alter my dress'});
+   if(liveSpeaksFirst)await brain.handle({type:'output_audio_buffer.started'});
+   resolve(later);await new Promise(r=>setTimeout(r,10));
+   return {sent,saved};
+  };
+  const quick=await run(false);
+  assert.ok(creates(quick.sent).some((e:any)=>e.response.instructions.includes(JSON.stringify(ALTER_REPLY.answer))),'the approved words are said');
+  assert.equal(quick.saved.length,1);assert.equal(quick.saved[0].instant.how,'meaning');
+  const slow=await run(true);
+  assert.equal(creates(slow.sent).length,0,'nothing is said over Live');assert.equal(slow.saved.length,0);
+ });
+});
