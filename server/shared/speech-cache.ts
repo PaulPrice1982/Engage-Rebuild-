@@ -21,7 +21,7 @@ import {CONTINUATION_OPENING} from './mode-switch.ts';
 import {validateVariant} from './conversation-web.ts';
 import {tenantAI,validateAI} from './ai.ts';
 import {BRIDAL_REALTIME_MODEL} from './speech-engine.ts';
-import {instantReplies} from './instant-replies.ts';
+import {instantReplies,ownerWritten} from './instant-replies.ts';
 import {supportedNow} from './answer-first.ts';
 import {localHoldingLines} from './holding-lines.mjs';
 
@@ -177,9 +177,10 @@ export function approvedSpeech(workspace:any,{opening='',callback=null,questions
  for(const fact of priceFacts((chunks||[]).map((chunk:any)=>({quote:String(chunk?.content||''),sourceId:chunk?.source_id||''}))))push(fact.wording);
  // Instant first (2026.12.09): the business's accepted instant replies, so an instant reply is heard as soon as it is
  // chosen. Added last, so nothing recorded before is pushed out by the cap. Only replies whose figures and claim words
- // are still in approved knowledge (supportedNow), as at answer time.
+ // are still in approved knowledge (supportedNow), as at answer time; 6.1.1: a reply the business wrote itself is
+ // approved as written (ownerWritten), as at answer time.
  const knowledge=(chunks||[]).map((chunk:any)=>String(chunk?.content||'')).join('\n');
- for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&supportedNow(reply.answer,knowledge))push(reply.answer);
+ for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&(ownerWritten(reply)||supportedNow(reply.answer,knowledge)))push(reply.answer);
  return out;
 }
 
@@ -191,7 +192,7 @@ export function liveCallSpeech(workspace:any,{opening='',chunks=[]}:{opening?:st
  for(const text of localHoldingLines())push(text);
  push(opening);
  const knowledge=(chunks||[]).map((chunk:any)=>String(chunk?.content||'')).join('\n');
- for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&supportedNow(reply.answer,knowledge))push(reply.answer);
+ for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&(ownerWritten(reply)||supportedNow(reply.answer,knowledge)))push(reply.answer);
  return out;
 }
 

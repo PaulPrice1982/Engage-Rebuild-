@@ -864,7 +864,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
 {const instantCalls=[];let live=true;
  const items=[
   {question:'What are your opening hours?',status:'automatic',kept:true,kept_answer:'We are open Tuesday to Saturday.',business_answer:'',confirmed_answer:'',needs_check:[]},
-  {question:'How much does it cost?',status:'edited',kept:false,kept_answer:'',business_answer:'Gowns start at £1,450.',confirmed_answer:'',needs_check:['£1450']},
+  {question:'How much does it cost?',status:'edited',kept:false,kept_answer:'',business_answer:'Gowns start at £1,450.',confirmed_answer:'',needs_check:['£1450'],aliases:['What are your prices?','How much is a gown?'],updated_at:'2026-12-10T09:00:00.000Z'},
   {question:'Where are you based?',status:'removed',kept:false,kept_answer:'',business_answer:'',confirmed_answer:'',needs_check:[]},
  ];
  const instant=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>{instantCalls.push({name,body});
@@ -890,6 +890,30 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  editor.props.onChange({target:{value:'Open Tuesday to Saturday, ten until five.'}});view=instant.render(ip);
  await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();
  check(instantCalls.at(-1).body.action==='edit'&&instantCalls.at(-1).body.answer==='Open Tuesday to Saturday, ten until five.','Save sends the business’s own reply');
+// 6.1.1 (product owner, 16/12/2026): Edit shows every field Add instant reply has, filled in with the reply as it is now,
+// and Save sends all of them with the version the page showed.
+ view=instant.render(ip);
+ nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
+ const editRegion=nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?');
+ const fieldOf=label=>nodes(editRegion).find(n=>n.props['aria-label']===label);
+ check(words(editRegion).includes('Question')&&words(editRegion).includes('Answer')&&words(editRegion).includes('Other ways visitors ask this (optional, one per line)'),'Edit shows the question, the answer and the other ways visitors ask it, as Add does');
+ check(fieldOf('Question for How much does it cost?').type==='Input'&&fieldOf('Question for How much does it cost?').props.value==='How much does it cost?','Edit fills in the current question');
+ check(fieldOf('Your reply to How much does it cost?').props.value==='Gowns start at £1,450.','Edit fills in the current answer');
+ check(fieldOf('Other ways visitors ask How much does it cost?').props.value==='What are your prices?\nHow much is a gown?','Edit fills in the other wordings, one per line');
+ check(words(editRegion).includes('used exactly as you write it'),'Edit says the business\u2019s own answer is used as written (6.1.1 decision)');
+ fieldOf('Question for How much does it cost?').props.onChange({target:{value:'How much is a wedding dress?'}});view=instant.render(ip);
+ nodes(view).find(n=>n.props['aria-label']==='Other ways visitors ask How much does it cost?').props.onChange({target:{value:'What are your prices?\n\n  How much are your gowns?  '}});view=instant.render(ip);
+ await nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();
+ {const sent=instantCalls.at(-1).body;
+  check(sent.action==='edit'&&sent.question==='How much does it cost?'&&sent.newQuestion==='How much is a wedding dress?'&&sent.answer==='Gowns start at £1,450.'&&JSON.stringify(sent.aliases)==='["What are your prices?","How much are your gowns?"]','Save sends the new question, the answer and the other wordings for the same reply');
+  check(sent.expectedUpdatedAt==='2026-12-10T09:00:00.000Z','Save still sends the version the page showed, so a colleague’s edit is never overwritten');}
+ view=instant.render(ip);
+ check(words(view).includes('Your reply is saved under the new question.')&&!nodes(view).some(n=>n.props['aria-label']==='Edit instant reply How much does it cost?'),'a saved change closes Edit and says the reply is under the new question');
+ nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
+ {const region=nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?');const q=nodes(region).find(n=>n.props['aria-label']==='Question for How much does it cost?');
+  q.props.onChange({target:{value:'Hi'}});view=instant.render(ip);
+  check(nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Save').props.disabled===true,'Save waits for a question of at least three characters, as Add does');
+  nodes(nodes(view).find(n=>n.props['aria-label']==='Edit instant reply How much does it cost?')).find(n=>n.type==='Button'&&words(n)==='Cancel').props.onClick();}
  view=instant.render(ip);
  await nodes(row('Where are you based?')).find(n=>n.type==='Button'&&words(n).endsWith('Restore')).props.onClick();
  check(instantCalls.at(-1).body.action==='restore','a removed question can be restored');

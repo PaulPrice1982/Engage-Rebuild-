@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Ban, EyeOff, Eye, FileText, Info, Loader2, Pencil, Plus, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import RowMenu from '@/components/portal/RowMenu';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
@@ -22,6 +23,9 @@ export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 // and shows a preview before saving (components/InstantReplyTools.jsx).
 // First look (08/12): the information card opens the approved diagram of how an instant reply is answered
 // (components/instant/InstantReplyFlow.jsx).
+// 6.1.1: Edit shows every field Add instant reply has, filled in with the reply as it is now: the question, the answer
+// and the other ways visitors ask it. Saving changes all three at once (manageInstantReplies 'edit' with newQuestion and
+// aliases); a changed question is the same reply under new wording.
 const STATUS = {
   automatic: 'Automatic · live',
   confirmed: 'Reviewed',
@@ -36,12 +40,13 @@ const readError = (error) => error?.response?.data?.error || error?.data?.error 
 const when = (value) => { const date = value ? new Date(value) : null; return date && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('en-GB') : ''; };
 const by = (item) => [item.updated_by && 'by ' + item.updated_by, when(item.updated_at) && 'on ' + when(item.updated_at)].filter(Boolean).join(' ');
 
-// Where the reply comes from, shown when a row is opened with Review.
+// Where the reply comes from, shown when a row is opened with Review. 6.1.1 (product owner, 16/12/2026): a reply the
+// business wrote counts as approved and is used as written, as for Conversation Web.
 function sourceOf(item, reply) {
   if (item.status === 'removed') return 'You chose not to answer this question instantly' + (by(item) ? ' (' + by(item) + ')' : '') + '. It is answered in the normal way from your approved knowledge.';
-  if (item.status === 'edited' && item.source === 'manual') return 'Added by you with Add instant reply' + (by(item) ? ', ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
-  if (item.status === 'edited' && item.source === 'import') return 'Imported from your CSV file' + (by(item) ? ', ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
-  if (item.status === 'edited') return 'Your own wording' + (by(item) ? ', saved ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
+  if (item.status === 'edited' && item.source === 'manual') return 'Added by you with Add instant reply' + (by(item) ? ', ' + by(item) : '') + '. It is used as written, because you wrote it.';
+  if (item.status === 'edited' && item.source === 'import') return 'Imported from your CSV file' + (by(item) ? ', ' + by(item) : '') + '. It is used as written, because you wrote it.';
+  if (item.status === 'edited') return 'Your own wording' + (by(item) ? ', saved ' + by(item) : '') + '. It is used as written, because you wrote it.';
   if (item.status === 'confirmed') return 'Prepared by your assistant from your approved knowledge and marked as reviewed' + (by(item) ? ' ' + by(item) : '') + '.';
   return reply ? 'Prepared by your assistant from your approved knowledge. The assistant answers in its own words until you mark it as reviewed. Mark as reviewed to use it word for word.'
     : 'No instant reply is ready yet, so this question is answered in the normal way from your approved knowledge.';
@@ -67,6 +72,8 @@ export default function InstantRepliesPanel({ workspace }) {
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState('');
+  const [draftQuestion, setDraftQuestion] = useState('');
+  const [draftAliases, setDraftAliases] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState([]);
@@ -132,10 +139,27 @@ export default function InstantRepliesPanel({ workspace }) {
     if (await act('refresh', {}, '')) await load().catch(() => {});
   };
 
+  const startEdit = (item, reply) => {
+    setEditing(item.question);
+    setDraftQuestion(item.question);
+    setDraft(reply || '');
+    setDraftAliases((item.aliases || []).join('\n'));
+  };
   const save = async (question) => {
     // expectedUpdatedAt: the version this page showed, so a colleague's edit to the same reply is never overwritten.
     const shown = (state?.items || []).find((item) => item.question === question);
-    if (await act('edit', { question, answer: draft, expectedUpdatedAt: String(shown?.updated_at || '') }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
+    const newQuestion = draftQuestion.replace(/\s+/g, ' ').trim();
+    const aliases = draftAliases.split('\n').map((line) => line.trim()).filter(Boolean);
+    const renamed = newQuestion !== question;
+    if (await act('edit', { question, newQuestion, answer: draft, aliases, expectedUpdatedAt: String(shown?.updated_at || '') },
+      renamed ? 'Your reply is saved under the new question. Visitors who ask it, or ask it one of the other ways you listed, now get your wording.' : 'Your reply is saved. Visitors who ask this now get your wording.')) {
+      setEditing(null);
+      // The reply's row is now listed under its new question; selections and open reviews follow it.
+      if (renamed) {
+        setSelected((current) => current.map((q) => q === question ? newQuestion : q));
+        setExpanded((current) => current.map((q) => q === question ? newQuestion : q));
+      }
+    }
   };
 
   if (error && !state) return <p role="alert" className="ep-error">{error}</p>;
@@ -210,7 +234,7 @@ export default function InstantRepliesPanel({ workspace }) {
           <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity} />
 
           {showInfo && <div className="ep-info"><Info aria-hidden="true" /><div className="ep-info-body"><strong>How instant replies work</strong>
-            <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Any prices or figures in your own wording must already be in your approved knowledge.</p>
+            <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Your own wording is used exactly as you write it, so check any prices or figures in it are right.</p>
             <button type="button" className="ep-iflow-toggle" aria-expanded={showFlow} aria-controls="ep-iflow" onClick={() => setShowFlow(!showFlow)}>{showFlow ? 'Hide the diagram' : 'See how it works'}</button>
             {showFlow && <div id="ep-iflow"><InstantReplyFlow /></div>}</div>
             <button type="button" className="ep-dismiss" aria-label="Hide how instant replies work" onClick={() => setShowInfo(false)}>×</button></div>}
@@ -260,7 +284,7 @@ export default function InstantRepliesPanel({ workspace }) {
                         )}
                         {!!item.needs_check?.length && (
                           <p className="ep-row-note">
-                            {item.needs_check.join(', ')} is no longer in your approved knowledge, so this reply is not being used. Update the reply or your knowledge.
+                            {item.needs_check.join(', ')} is no longer in your approved knowledge, so this reply is not being used. Edit it to use your own wording, or update your knowledge.
                           </p>
                         )}
                         <HitsLine count={hitsOf(item)} />
@@ -271,7 +295,7 @@ export default function InstantRepliesPanel({ workspace }) {
                           <div className="ep-controls">
                             <Button size="sm" variant="outline" aria-expanded={open} disabled={working} onClick={() => toggleReview(item.question)}>{open ? <EyeOff className="mr-1 h-3.5 w-3.5" /> : <Eye className="mr-1 h-3.5 w-3.5" />}Review</Button>
                             {item.status !== 'removed' && (
-                              <Button size="sm" variant="outline" disabled={working} onClick={() => { setEditing(item.question); setDraft(reply || ''); }}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
+                              <Button size="sm" variant="outline" disabled={working} onClick={() => startEdit(item, reply)}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
                             )}
                             {item.status === 'removed' ? (
                               <Button size="sm" variant="outline" disabled={working} onClick={() => act('restore', { question: item.question }, 'This question is answered instantly again.')}><Undo2 className="mr-1 h-3.5 w-3.5" />Restore</Button>
@@ -298,10 +322,19 @@ export default function InstantRepliesPanel({ workspace }) {
                         </div>
                       )}
                       {isEditing && (
-                        <div className="ep-row-edit space-y-2">
-                          <Textarea aria-label={'Your reply to ' + item.question} rows={4} value={draft} onChange={(event) => setDraft(event.target.value)} />
+                        <div className="ep-row-edit space-y-2" role="region" aria-label={'Edit instant reply ' + item.question}>
+                          <label className="block text-sm font-medium">Question
+                            <Input aria-label={'Question for ' + item.question} maxLength={300} value={draftQuestion} onChange={(event) => setDraftQuestion(event.target.value)} />
+                          </label>
+                          <label className="block text-sm font-medium">Answer
+                            <Textarea aria-label={'Your reply to ' + item.question} rows={4} maxLength={1200} value={draft} onChange={(event) => setDraft(event.target.value)} />
+                          </label>
+                          <label className="block text-sm font-medium">Other ways visitors ask this (optional, one per line)
+                            <Textarea aria-label={'Other ways visitors ask ' + item.question} rows={2} value={draftAliases} onChange={(event) => setDraftAliases(event.target.value)} />
+                          </label>
+                          <p className="text-xs text-muted-foreground">Your changes are live as soon as you save, in chat and voice. Your answer is used exactly as you write it, so check any price or figure in it is right.</p>
                           <div className="flex gap-2">
-                            <Button size="sm" disabled={working || !draft.trim()} onClick={() => save(item.question)}>Save</Button>
+                            <Button size="sm" disabled={working || draftQuestion.trim().length < 3 || draft.trim().length < 2} onClick={() => save(item.question)}>Save</Button>
                             <Button size="sm" variant="ghost" disabled={working} onClick={() => setEditing(null)}>Cancel</Button>
                           </div>
                         </div>

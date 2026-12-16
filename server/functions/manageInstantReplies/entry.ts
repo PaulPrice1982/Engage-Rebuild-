@@ -5,19 +5,26 @@
 // v0.7: 'add' saves a reply the business writes itself (live at once); 'import' queues a CSV of questions and answers as
 // a background job whose preview 'import_status' reads and 'import_save' applies (shared/instant-reply-import.ts).
 //
-// Read-only use of the pre-answer list (answer-warm.ts) and the kept answers (answer-cache.ts). Only the calling
-// workspace's data is read or changed. Nothing about questions or answers is logged.
+// 6.1.1: 'edit' changes every field Add sets: the question, the answer and the other ways visitors ask it. A changed
+// question is the same reply under new wording (setInstantReply renameFrom): its status, history and other wordings are
+// kept, nothing is left under the old wording, and wording that belongs to another reply is refused (renameConflict).
+// After every change the kept answers stored under wordings the reply no longer has are removed and its recordings are
+// refreshed (refreshReplySpeech), so neither typed chat nor voice can give the old reply for the old wording.
+//
+// Read-only use of the pre-answer list (answer-warm.ts); the kept answers (answer-cache.ts) are read, and removed only
+// for wordings an edited reply has given up. Only the calling workspace's data is read or changed. Nothing about
+// questions or answers is logged.
 import {requestUser} from '../../shared/pilot.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import { collectWarmQuestions, warmEnabled, warmOrigin } from '../../shared/answer-warm.ts';
-import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence } from '../../shared/answer-cache.ts';
+import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence, track } from '../../shared/answer-cache.ts';
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
-import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
-import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
+import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, renameConflict, ownerWritten, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { scheduleAnswerWarm, schedulePrewarm } from '../../shared/speech-prewarm.ts';
 import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
 import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck, openQuickReplyProposal, acceptWrittenReply } from '../../shared/proposals.ts';
-import { replyProblem, evidenceMessage, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
+import { replyProblem, ownWordingNote, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
 import { recordStaffAudit } from '../../shared/staff-audit.ts';
 
 const ANSWER_PREVIEW = 2000;
@@ -48,16 +55,21 @@ async function listItems(service, workspace) {
   const [questions, kept, text] = await Promise.all([collectWarmQuestions(service, workspace), keptAnswers(service, workspace), approvedText(service, workspace)]);
   const decisions = instantReplies(workspace);
   const byKey = new Map(decisions.map((row) => [normaliseQuestion(row.question), row]));
+  // 6.1.1: a pre-answer question that is the old wording of a reply whose question was changed on Edit is that same
+  // reply, so it is not listed a second time.
+  const renamed = new Set(decisions.flatMap((row) => (row.previous_questions || []).map((q) => normaliseQuestion(q))));
   const seen = new Set();
   const items = [];
   // Questions the business has decided on stay listed even if they leave the pre-answer list, so they can be restored.
   for (const question of [...questions, ...decisions.map((row) => row.question)]) {
     const key = normaliseQuestion(question);
-    if (!key || seen.has(key)) continue;
+    if (!key || seen.has(key) || (renamed.has(key) && !byKey.has(key))) continue;
     seen.add(key);
     const decision = byKey.get(key);
     const entry = kept.get(questionDigest(workspace.id, key));
-    const unsupported = decision?.status === 'edited' ? unsupportedFigures(decision.answer, text) : [];
+    // 6.1.1: only a reply the assistant drafted (marked as reviewed) is held back when a figure in it leaves approved
+    // knowledge; a reply the business wrote is used as written, so it is never flagged.
+    const unsupported = decision && decision.status !== 'removed' && !ownerWritten(decision) ? unsupportedFigures(decision.answer, text) : [];
     items.push({
       question,
       status: decision?.status || 'automatic',
@@ -76,6 +88,39 @@ async function listItems(service, workspace) {
 }
 
 const canWarm = (workspace) => warmEnabled() && !!workspace?.embed_key && !!warmOrigin(workspace);
+
+// Other wordings as the page sends them (a list, or one per line): spaces tidied, the question itself and repeats
+// left out, at most 10. Shared by Add and Edit.
+const cleanAliases = (value, question) => [...new Set((Array.isArray(value) ? value : String(value || '').split(/\r?\n/)).map((a) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, INSTANT_REPLY_LIMITS.question)).filter((a) => normaliseQuestion(a) && normaliseQuestion(a) !== normaliseQuestion(question)))].slice(0, 10);
+
+// 6.1.1: after an instant reply changes, nothing recorded for its old wording is used again.
+//  - Kept answers (answer-cache.ts) are stored by question wording. Those under a wording the reply has given up (its
+//    old question, or another wording taken out) are removed, so the old reply is never served or pre-recorded for it.
+//  - The workspace's recordings are refreshed in the background (speech-prewarm.ts schedulePrewarm, without clearing
+//    the other kept answers): the new answer is recorded, and audio for wording no longer approved, including the old
+//    answer and any spoken kept answer for the old wording, is deleted.
+// Matching itself needs no refresh: every turn reads the replies from the workspace, which the configuration cache
+// re-reads as soon as the workspace is saved (runtime/config-cache.ts), in typed chat and in a voice call.
+async function forgetWordings(workspaceId, wordings) {
+  const store = answerCacheOptions().answerCache;
+  const digests = new Set(wordings.map((text) => normaliseQuestion(text)).filter(Boolean).map((key) => questionDigest(workspaceId, key)));
+  if (!store || !digests.size) return 0;
+  let removed = 0;
+  for (const name of await store.list(workspaceId).catch(() => [])) {
+    const bytes = await store.read(workspaceId, name).catch(() => null);
+    let entry = null;
+    try { entry = bytes ? JSON.parse(bytes.toString('utf8')) : null; } catch { entry = null; }
+    if (entry && digests.has(String(entry.question))) { await store.remove(workspaceId, name).catch(() => {}); removed++; }
+  }
+  return removed;
+}
+function refreshReplySpeech(service, workspace, droppedWordings = []) {
+  if (droppedWordings.length) track(forgetWordings(workspace.id, droppedWordings).catch(() => { console.error('Kept answers for an old instant reply wording could not be removed.'); }));
+  // A stand-in speech module (tests) may not provide schedulePrewarm.
+  if (typeof schedulePrewarm === 'function') {
+    try { schedulePrewarm(service, workspace, { invalidate: false }); } catch { console.error('Speech prewarm could not be scheduled after an instant reply change.'); }
+  }
+}
 
 export default async function (req) {
   try {
@@ -126,9 +171,11 @@ export default async function (req) {
       const answer = String(body.answer || '').trim();
       const problem = replyProblem(question, answer);
       if (problem) return Response.json({ error: problem }, { status: 400 });
-      const aliases = [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases || '').split(/\r?\n/)).map((a) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, INSTANT_REPLY_LIMITS.question)).filter((a) => normaliseQuestion(a) && normaliseQuestion(a) !== normaliseQuestion(question)))].slice(0, 10);
+      const aliases = cleanAliases(body.aliases, question);
+      // 6.1.1 (product owner, 16/12/2026): the business's own wording counts as approved, as for Conversation Web. A price,
+      // figure or claim that is not in approved knowledge no longer stops the save; the message says so, to check it.
       const check = claimCheck(answer, await approvedText(service, workspace));
-      if (!check.ok) return Response.json({ error: evidenceMessage(check), unsupported: [...check.figures, ...check.claims] }, { status: 400 });
+      const note = check.ok ? '' : ownWordingNote(check);
       // Checked and written under the instant-replies lock against the list as it is now (withInstantRepliesLock).
       const added = await withInstantRepliesLock(service, workspace, async (latest) => {
         const current = instantReplies(latest);
@@ -146,7 +193,8 @@ export default async function (req) {
       if (added.refused) return added.refused;
       const { instant_replies } = added;
       if (user.role === 'admin') await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_add', after: { question }, reason: 'Instant reply added for the customer' }).catch(() => {});
-      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.', items: await listItems(service, { ...added.latest, instant_replies }) });
+      refreshReplySpeech(service, workspace);
+      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.' + (note ? ' ' + note : ''), ...(note ? { unsupported: [...check.figures, ...check.claims] } : {}), items: await listItems(service, { ...added.latest, instant_replies }) });
     }
 
     // v0.7: a CSV of questions and answers. The file is checked here for type and size only, then read in a background
@@ -190,6 +238,7 @@ export default async function (req) {
       });
       if (outcome.already) return Response.json({ error: 'This file has already been saved.' }, { status: 409 });
       const applied = outcome.applied;
+      if (applied.saved) refreshReplySpeech(service, workspace);
       if (user.role === 'admin' && applied.saved) await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_import', after: { saved: applied.saved, job: job.id }, reason: 'Instant replies imported for the customer from a CSV file' }).catch(() => {});
       const message = applied.saved === 1 ? '1 instant reply saved. It is live for visitors now.' : applied.saved + ' instant replies saved. They are live for visitors now.';
       return Response.json({ ok: true, saved: applied.saved, held: applied.held, message: message + (applied.held.length ? ' ' + applied.held.length + ' could not be saved; the reason is shown on each.' : ''), items: await listItems(service, { ...outcome.latest, instant_replies: applied.saved ? applied.replies : instantReplies(outcome.latest) }) });
@@ -210,6 +259,8 @@ export default async function (req) {
     if (!item) return Response.json({ error: 'That question is not on your instant replies list. Refresh the page and try again.' }, { status: 404 });
 
     let change;
+    // 6.1.1 Edit: the wording the reply will have and the wordings it gives up (removed from the kept answers after).
+    let wording = item.question, dropped = [];
     if (body.action === 'confirm') {
       if (!item.kept) return Response.json({ error: 'There is no instant reply to confirm yet. Press Refresh, or write your own reply instead.' }, { status: 400 });
       change = { status: 'confirmed', answer: item.kept_answer };
@@ -217,14 +268,32 @@ export default async function (req) {
       const answer = String(body.answer || '').trim();
       if (answer.length < 2) return Response.json({ error: 'Write the reply you want visitors to receive.' }, { status: 400 });
       if (answer.length > INSTANT_REPLY_LIMITS.answer) return Response.json({ error: 'Keep the reply under ' + INSTANT_REPLY_LIMITS.answer + ' characters.' }, { status: 400 });
-      // Evidence rule: every figure in the reply must already be in approved knowledge.
-      const unsupported = unsupportedFigures(answer, await approvedText(service, workspace));
-      if (unsupported.length) {
-        return Response.json({ error: 'Your reply mentions ' + unsupported.join(', ') + ', which is not in your approved knowledge. Add it to your knowledge and approve it first, or take the figure out of the reply.', unsupported }, { status: 400 });
+      // 6.1.1 (product owner, 16/12/2026): the business's own wording counts as approved, as for Conversation Web, so a
+      // figure that is not in approved knowledge no longer stops the save (it used to be refused here). A reviewed reply
+      // the assistant drafted keeps its status only while its answer is unchanged, and is still checked at answer time.
+      // 6.1.1: Edit shows every field Add has. newQuestion is the question as the business has now worded it, and aliases
+      // the other ways visitors ask it; a page that sends neither changes only the answer, as before.
+      if (body.newQuestion !== undefined) {
+        wording = String(body.newQuestion || '').replace(/\s+/g, ' ').trim();
+        const problem = replyProblem(wording, answer);
+        if (problem) return Response.json({ error: problem }, { status: 400 });
       }
-      // A reply the business wrote keeps its other wordings and where it came from when its answer is changed.
+      const newKey = normaliseQuestion(wording);
       const before = instantReplies(workspace).find((row) => normaliseQuestion(row.question) === key);
-      change = { status: 'edited', answer, ...(before?.aliases?.length ? { aliases: before.aliases } : {}), ...(before?.source ? { source: before.source } : {}) };
+      const aliases = body.aliases !== undefined ? cleanAliases(body.aliases, wording) : (before?.aliases || []).filter((a) => normaliseQuestion(a) !== newKey);
+      // Another reply the business decided on already has this question or one of these wordings.
+      const conflict = renameConflict(workspace, item.question, wording, aliases);
+      if (conflict) return Response.json({ error: conflict }, { status: 409 });
+      // A question the assistant has prepared a reply for on this list is another reply too.
+      const taken = newKey !== key && items.find((row) => normaliseQuestion(row.question) === newKey);
+      if (taken) return Response.json({ error: 'You already have an instant reply for "' + taken.question + '". Edit that reply instead, or choose different wording for this question.', existing: taken.question }, { status: 409 });
+      // Status: a reviewed reply whose answer is unchanged stays reviewed, with the evidence it was reviewed against;
+      // a new answer is the business's own wording. Its other wordings, the suggestion it came from and how it reached the
+      // list are kept (setInstantReply renameFrom).
+      const same = !!before && before.answer === answer;
+      change = { status: same && before.status === 'confirmed' ? 'confirmed' : 'edited', answer, aliases, renameFrom: item.question, ...(same ? {} : { evidence: undefined, fingerprint: undefined }) };
+      const keep = new Set([newKey, ...aliases.map((a) => normaliseQuestion(a))]);
+      dropped = [item.question, ...(before?.aliases || [])].filter((text) => !keep.has(normaliseQuestion(text)));
     } else if (body.action === 'remove') {
       change = { status: 'removed', answer: '' };
     } else {
@@ -239,12 +308,20 @@ export default async function (req) {
       if (typeof body.expectedUpdatedAt === 'string' && String(instantReplyFor(current, item.question)?.updated_at || '') !== body.expectedUpdatedAt) {
         return { conflict: current };
       }
-      const instant_replies = setInstantReply(current, item.question, { ...change, actor: String(user.email || ''), now });
-      await service.entities.Workspace.update(workspace.id, { instant_replies });
+      // A question or wording someone else gave another reply in the meantime is refused here, against the list as it is now.
+      if (body.action === 'edit') {
+        const clash = renameConflict(current, item.question, wording, change.aliases || []);
+        if (clash) return { refused: clash, current };
+      }
+      const instant_replies = setInstantReply(current, wording, { ...change, actor: String(user.email || ''), now });
+      await service.entities.Workspace.update(workspace.id, { instant_replies, ...(body.action === 'edit' ? { instant_reply_version: (Number(current.instant_reply_version) || 0) + 1 } : {}) });
       return { updated: { ...current, instant_replies } };
     });
     if (outcome.conflict) return Response.json({ error: 'Someone else changed this reply while you were editing. Your change was not saved. The list now shows their version; make your change again if it is still needed.', items: await listItems(service, outcome.conflict) }, { status: 409 });
-    return Response.json({ ok: true, items: await listItems(service, outcome.updated) });
+    if (outcome.refused) return Response.json({ error: outcome.refused, items: await listItems(service, outcome.current) }, { status: 409 });
+    refreshReplySpeech(service, outcome.updated, dropped);
+    const renamedTo = normaliseQuestion(wording) !== key ? wording : '';
+    return Response.json({ ok: true, ...(renamedTo ? { question: renamedTo } : {}), items: await listItems(service, outcome.updated) });
   } catch {
     return Response.json({ error: 'Instant replies could not be updated. Please try again.' }, { status: 500 });
   }
