@@ -2126,3 +2126,73 @@ console.log('9 small talk staff rule checks passed.');
  }
  console.log(leadChecks+' leads list checks passed.');
 }
+// Build 6.1 (Paul's feedback 16/12/2026: "extremely complex", "too many steps", features that duplicate each other): the
+// Conversation Web editor reads each flow as Trigger, then Preferred response, then optional follow-on steps, and
+// Build with AI drafts a flow from a short description for the business to check, edit and save. Synthetic data only.
+{
+ const uiMount=await import('./helpers/ui-mount.mjs');
+ const sf=await import('../src/lib/simpleFlow.js');
+ let flowChecks=0;const fcheck=(value,label)=>{assert.ok(value,label);flowChecks++;};
+ const icons=Object.fromEntries(['Button','Loader2','Sparkles','ArrowUp','ArrowDown','Trash2','Plus','LinesTextarea'].map(n=>[n,n]));
+ const libs={NEXT_ACTIONS:sf.NEXT_ACTIONS,SIMPLE_LIMITS:sf.SIMPLE_LIMITS,figureNote:sf.figureNote,flowProblems:sf.flowProblems};
+ const editor=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','SimpleFlowEditor',{...icons,...libs});
+ // An existing flow, saved before this build, with two follow-on steps.
+ const graph={routes:[{id:'r1',label:'Bringing guests',entry:'a'}],nodes:[{id:'a',purpose:'Start',phrases:['Can I bring my mum?','How many guests?'],variants:[{id:'v1',text:'Of course, guests are welcome.',evidence:[]}]},
+  {id:'b',purpose:'When is your wedding?',variants:[{id:'v1',text:'When is your wedding?',evidence:[]}]},{id:'c',purpose:'Offer',variants:[{id:'v1',text:'Shall I find you a time?',evidence:[]}],outcome:'calendar'}],
+  edges:[{id:'e1',from:'a',to:'b',priority:0,on:'visitor_input'},{id:'e2',from:'b',to:'c',priority:0,on:'visitor_input'}]};
+ let changed=null;const props=()=>({flow:sf.readFlow(graph,'a'),onChange:next=>{changed=next;},sources:[{id:'s1',title:'Prices'}]});
+ let tree=editor.render(props());
+ const sections=uiMount.nodes(tree).filter(n=>n.type==='section').map(n=>n.props['aria-label']);
+ fcheck(sections.join()==='Trigger,Preferred response,Follow-on steps','the editor reads in conversation order: Trigger, then Preferred response, then Follow-on steps');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='LinesTextarea').props.list.join('|')==='Can I bring my mum?|How many guests?','the trigger shows what a visitor might say, one per line');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.value==='Of course, guests are welcome.','the preferred response shows the saved wording');
+ const stepBoxes=uiMount.nodes(tree).filter(n=>n.type==='textarea'&&/^Follow-on step/.test(n.props['aria-label']||''));
+ fcheck(stepBoxes.map(n=>n.props.value).join('|')==='When is your wedding?|Shall I find you a time?','the follow-on steps follow, in order');
+ fcheck(uiMount.nodes(tree).find(n=>n.type?.name==='NextStepSelect'&&n.props.label==='Next step after step 2').props.value==='calendar','each step shows its next step (Offer an appointment)');
+ fcheck(!/Step name|Skip this step once we know|The assistant asks for|Evidence source|Exact quote/.test(uiMount.words(tree)),'the simple editor holds no flowchart-only controls (they are under More options)');
+ uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.onChange({target:{value:'Of course! You can bring up to four guests.'}});
+ fcheck(changed.response.text==='Of course! You can bring up to four guests.'&&changed.steps.length===2,'editing the preferred response changes only that');
+ const after=sf.writeFlow(graph,changed);
+ fcheck(after.nodes.find(n=>n.id==='a').variants[0].text==='Of course! You can bring up to four guests.'&&JSON.stringify(after.edges)===JSON.stringify(graph.edges),'and is written back into the same saved graph');
+ uiMount.byText(tree,'Add a follow-on step').props.onClick();
+ fcheck(changed.steps.length===3&&changed.steps[2].text==='','Add a follow-on step adds an empty step at the end');
+ uiMount.byText(tree,'Remove step 1').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c','Remove takes that step out');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Move step 2 up').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c,b','steps can be reordered');
+ // A figure needs its exact sentence from approved knowledge; the source fields appear only then.
+ tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
+ const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
+ const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
+ fcheck(/A price or figure is only said if it is in your approved knowledge/.test(uiMount.words(source))&&uiMount.nodes(source).some(n=>n.props['aria-label']==='Exact sentence for the preferred response'),'a figure asks for the approved sentence that contains it');
+ fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
+ // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.
+ const branched={...graph,edges:[...graph.edges,{id:'e3',from:'a',to:'c',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]}]};
+ let advanced=0;tree=editor.render({flow:sf.readFlow(branched,'a'),onChange(){},onAdvanced:()=>advanced++});
+ fcheck(/This flow has branches, with 2 later steps/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>/^Follow-on step \d/.test(n.props?.['aria-label']||'')),'a branched flow loads, with its later steps left to the flowchart');
+ uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Open the flowchart').props.onClick();fcheck(advanced===1,'Open the flowchart goes to More options');
+ // Build with AI: describe, review and edit, save. Nothing is saved before Save to my draft.
+ const wizard=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FlowWizard',{...icons,...libs,WIZARD_GOAL_OPTIONS:[{value:'answer',label:'Just get a helpful answer'},{value:'appointment',label:'Book an appointment'}]});
+ const drafts=[],saves=[];let refuse=true;
+ const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
+ const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async flow=>{saves.push(flow);return true;}};
+ let w=wizard.render(wprops);
+ const form=()=>uiMount.nodes(w).find(n=>n.type==='form');
+ fcheck(/Step 1 of 2/.test(uiMount.words(w))&&['What do visitors ask or say?','What would you like the visitor to do next?','Tone','Anything to avoid?'].every(label=>uiMount.nodes(w).some(n=>n.props['aria-label']===label)),'step 1 asks what visitors say, what they should do next, the tone and anything to avoid');
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(!drafts.length&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/Describe what visitors ask/.test(uiMount.words(n))),'an empty description is explained and nothing is sent');
+ uiMount.nodes(w).find(n=>n.props['aria-label']==='What do visitors ask or say?').props.onChange({target:{value:'Brides ask whether they can bring family to the appointment.'}});w=wizard.render(wprops);
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(drafts.length===1&&drafts[0].goal==='appointment'&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/could not be drafted just now\. Nothing was saved/.test(uiMount.words(n)))&&form(),'a failed draft gives a clear reason and stays on step 1 with the answers kept');
+ refuse=false;await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ const review=uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor');
+ fcheck(/Step 2 of 2/.test(uiMount.words(w))&&review?.props.flow===drafted&&review.props.isNew&&/Step 1 mentions £500/.test(uiMount.words(w))&&!saves.length,'the draft opens for review and inline editing with its warnings; nothing is saved yet');
+ review.props.onChange({...drafted,response:{text:'',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();w=wizard.render(wprops);
+ fcheck(!saves.length&&/Finish the items above/.test(uiMount.words(w)),'a flow without a preferred response is not saved');
+ uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor').props.onChange({...drafted,response:{text:'Of course! Bring whoever you like.',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();
+ fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.','Save to my draft saves the edited flow, only when pressed');
+ fcheck(!/Publish/.test(uiMount.words(w))&&/visitors only see it after you publish/.test(uiMount.words(w)),'the wizard never publishes: visitors only see the flow after Publish');
+ console.log(flowChecks+' simple flow editor and Build with AI checks passed.');
+}

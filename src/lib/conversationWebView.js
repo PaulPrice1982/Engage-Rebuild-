@@ -69,7 +69,7 @@ export function journeySummary(job){
  if(job.status!=='completed')return job.error||'The conversations could not be turned into journeys. Nothing was changed; try again.';
  const result=job.result||{},journeys=result.journeys||[],skipped=result.skipped||[];
  const steps=journeys.reduce((n,j)=>n+(j.steps||0),0),conversations=result.counts?.conversations||0;
- const text=conversations+' conversation'+(conversations===1?'':'s')+' read. '+(journeys.length?journeys.length+' journey'+(journeys.length===1?'':'s')+' with '+steps+' step'+(steps===1?'':'s')+' added to your draft as Not published. Review each one on the Flow tab, then publish.':'No journeys were added.');
+ const text=conversations+' conversation'+(conversations===1?'':'s')+' read. '+(journeys.length?journeys.length+' journey'+(journeys.length===1?'':'s')+' with '+steps+' step'+(steps===1?'':'s')+' added to your draft as Not published. Open each one in the Conversation Web list to check it, then publish.':'No journeys were added.');
  return skipped.length?text+' '+skipped.length+' left out: '+skipped[0].reason:text;
 }
 export async function fileToBase64(file){

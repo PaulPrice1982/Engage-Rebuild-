@@ -16,6 +16,8 @@ import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 import {enqueueJob,publicJob} from '../../shared/jobs.ts';
 import {instantReplies} from '../../shared/instant-replies.ts';
 import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal,activeReplyIds} from '../../shared/proposals.ts';
+import {generateEvidence} from '../../shared/ai.ts';
+import {wizardInput,knowledgeFor,wizardPrompt,normaliseDraft,WIZARD_SCHEMA} from '../../shared/flow-wizard.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 
@@ -40,6 +42,23 @@ export default async function(req:Request){
   if(auth.error)return fail(auth.error,auth.status);
   const workspace=auth.workspace,email=String(user?.email||''),separation=workspace.conversation_web_separation===true;
   if(!tenantCapability(workspace,'conversation_web_v1'))return fail('The Conversation Web is not enabled for this business.',404);
+  // Build 6.1 Build with AI: one flow drafted from the business's description and approved knowledge, for review. The
+  // model call runs outside the draft lock and nothing is written: the business saves the reviewed flow with 'save'.
+  if(body.action==='draft_flow'){
+   if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
+   const checked=wizardInput(body);if('error' in checked)return fail(String(checked.error),400);
+   const ev=await evidence(service,workspace.id);
+   const bySource=ev.sources.map((s:any)=>({id:s.id,title:String(s.title||'Approved knowledge'),text:[String(s.content||''),...ev.chunks.filter((c:any)=>c.source_id===s.id).map((c:any)=>String(c.content||''))].join('\n').trim()}));
+   const knowledge=knowledgeFor(bySource,checked.input.situation);
+   let raw:any;
+   try{
+    raw=await generateEvidence(service,workspace,{add_context_from_internet:false,prompt:wizardPrompt({businessName:String(workspace.business_name||''),sector:String(workspace.sector||workspace.business_sector||''),input:checked.input,knowledge}),response_json_schema:WIZARD_SCHEMA,max_output_tokens:1600,timeoutMs:60_000});
+    if(typeof raw==='string')raw=JSON.parse(raw);
+   }catch{return fail('The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.',502);}
+   const drafted=normaliseDraft(raw,{knowledge,sources:ev.sources,chunks:ev.chunks,goal:checked.input.goal});
+   if(!drafted.flow.response.text&&!drafted.flow.triggers.length)return fail('The flow could not be drafted from that description. Nothing was saved. Add a little more detail and try again.',502);
+   return Response.json({...drafted,knowledge:knowledge.length,saved:false});
+  }
   return await atomic('conversation-web-draft:'+workspace.id,async()=>{
    const {record,imports}=await listImports(service,workspace,email);
    const {graph,revision}=draftGraph(record);

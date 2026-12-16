@@ -1,13 +1,15 @@
 import {useEffect,useRef,useState} from 'react';
-import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,X} from 'lucide-react';
+import {Loader2,Save,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,X,ChevronDown,ChevronRight} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
-import {describeChange,linesToList,listToLines,withNode,fileToBase64,newRequestId} from '@/lib/conversationWebView';
+import {describeChange,linesToList,listToLines,withNode} from '@/lib/conversationWebView';
 import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel,replyLinks,linkReply,unlinkReply,activeReply} from '@/lib/conversationFlow';
 import {routeRows,hasNoConversations,routeForAdded} from '@/lib/conversationWebList';
+import {readFlow,writeFlow,addFlow} from '@/lib/simpleFlow';
 import ConversationFlowDesigner,{StepTypeChanger} from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
+import SimpleFlowEditor,{FlowWizard} from './SimpleFlowEditor';
 // A one-item-per-line box that keeps the text exactly as typed (spaces, a new empty line) while editing and passes the
 // tidied list up. Rebuilding the text from the trimmed list on every keystroke deleted any space typed at the end of a
 // line, so phrases such as "can I book" could not be typed (bug reported 07/12/2026).
@@ -20,7 +22,6 @@ export function LinesTextarea({list,onList,...props}){
 import ConversationWebList,{AddConversationForm} from './ConversationWebList';
 import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
-import UploadJobs from '@/components/knowledge/UploadJobs';
 import {useRangeSelection} from '@/hooks/useRangeSelection';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 
@@ -29,17 +30,23 @@ import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 // conversation_web_v1 capability.
 // page: the Conversation Web menu page, one place (first-look review 08/12/2026). The list of conversations
 // (ConversationWebList) stays on screen; the add form, this editor and the upload steps open inside it, under the info
-// banner, with a Close button instead of a separate screen. Suggested flows come first: the first button, the first
-// Quick action, and the panel opens by itself when the workspace has no conversations yet. Choosing a suggestion opens
-// it in the editor as a draft to save. Without page (Enquiry setup) the editor shows as before.
+// banner, with a Close button instead of a separate screen. Suggested flows come first: the first button, and the panel
+// opens by itself when the workspace has no conversations yet. Choosing a suggestion opens it in the editor as a draft
+// to save. Without page (Enquiry setup) the editor shows as before.
+// Build 6.1 (Paul's feedback 16/12/2026, "too complex, too many steps, features that duplicate each other"): on the
+// page, opening a conversation shows the simple editor first (SimpleFlowEditor: trigger, preferred response, optional
+// follow-on steps). The flowchart, branches and conditions, transcripts, tests and history sit behind one More options
+// button. Build with AI (FlowWizard) drafts a flow from a short description for the business to check, edit and save.
+// The saved shape is the same Conversation Web graph (src/lib/simpleFlow.js), so existing and imported flows load and
+// run unchanged.
 export default function ConversationWebPanel({workspace,page=false}){
  const {toast}=useToast();
- const [progress,setProgress]=useState(''),[generateCount,setGenerateCount]=useState(10),[tone,setTone]=useState('');
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
- const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10),[jobsKey,setJobsKey]=useState(0);
- // screen: what is open inside the page ('list' nothing, 'add', 'editor' or 'setup'); opened: the route being edited.
+ // screen: what is open inside the page ('list' nothing, 'add', 'wizard', 'editor' or 'setup'); opened: the route being
+ // edited; advanced: More options is open under the simple editor.
+ const [screen,setScreen]=useState('list'),[advanced,setAdvanced]=useState(false);
  const [opened,setOpened]=useState(''),[addError,setAddError]=useState('');
  // Build five: Shift-click ticks a range of a transcript's proposed changes. Keys are import id plus item id.
  const range=useRangeSelection({selected:Object.keys(chosen).filter(key=>chosen[key]),setSelected:keys=>setChosen(Object.fromEntries(keys.map(key=>[key,true]))),resetKey:mode,prune:false});
@@ -57,34 +64,8 @@ export default function ConversationWebPanel({workspace,page=false}){
  const live=view.history.find(item=>item.status==='published');
  const liveGraph=view.live||null;
  const update=patch=>setDraft(withNode(draft,selected,patch));
- const upload=async file=>{if(!file)return;await run(async()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',fileName:file.name,contentBase64:await fileToBase64(file)}),'Transcript checked and redacted');};
- // Spec v3.2 D2: uploaded conversations (several files, or one file holding many) become step-by-step draft journeys,
- // one per conversation type. The files are saved with a background job and the screen follows its progress.
- const uploadMany=async files=>{
-  const list=[...(files||[])];if(!list.length)return;
-  setProgress('Reading '+list.length+' file'+(list.length===1?'':'s')+'…');
-  try{
-   const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
-   setProgress('Uploading…');
-   // v0.7 uploads: the answer only means the files are stored and queued. The journeys are reported as added only
-   // when the server says the job has finished (Uploads list below, shared with every page of this workspace), so
-   // leaving the page and coming back shows the true state. The request id makes a resend return the same job.
-   const started=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload,rarePercent,requestId:newRequestId()}));
-   const data=started?.data??started;if(!data?.job)return;
-   toast({title:data.same_content?'These conversations are already being turned into journeys. Progress shows under Uploads.':'Uploaded, processing. The journeys are added to your draft when the server has finished; progress shows under Uploads. You can leave this page.'});
-   setJobsKey(k=>k+1);
-  }finally{setProgress('');}
- };
- // Engage writes example conversations from this business's approved knowledge, for review like an upload.
- const generate=async()=>{
-  setProgress('Writing '+generateCount+' conversations from your approved knowledge. This can take a minute…');
-  try{
-   const result=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'generate',count:generateCount,tone}),'Conversations written from your approved knowledge');
-   const report=(result?.data??result)?.generated;if(report?.failed)toast({title:report.written+' of '+report.requested+' conversations written. Try again for the rest.'});
-  }finally{setProgress('');}
- };
- const adoptable=job=>(job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>job.id+item.id);
  const selectRoutes=(job,value)=>setChosen(previous=>({...previous,...Object.fromEntries((job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>[job.id+item.id,value]))}));
+ const adoptable=job=>(job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>job.id+item.id);
 
  // docked: worker A's SuggestionsDrawer docks beside the list instead of overlaying it. Passed by spread so this builds
  // against the drawer before and after that change.
@@ -93,18 +74,22 @@ export default function ConversationWebPanel({workspace,page=false}){
    onDrafted={out=>{void load().then(data=>{
    // Approve into draft saved it on the server; on the page the new conversation then opens in the editor.
    const route=routeForAdded(data?.graph,(out?.results||[]).find(item=>item.outcome==='drafted')?.added?.nodes);
-   if(page&&route){setSelected(route.entry);setOpened(route.entry);setMode('map');setScreen('editor');}
+   if(page&&route){setSelected(route.entry);setOpened(route.entry);setMode('map');setAdvanced(false);setScreen('editor');}
   });}} {...dockProps} onPreview={(graph,id,out)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);
-   if(page){const entry=String(out?.entry||'');setSelected(entry);setOpened(entry);setMode('map');setScreen('editor');}
+   if(page){const entry=String(out?.entry||'');setSelected(entry);setOpened(entry);setMode('map');setAdvanced(false);setScreen('editor');}
    toast({title:'Suggested flow opened in the editor as a draft. Press Save draft to keep it.'});}}/>;
  const routeName=(draft?.routes||[]).find(route=>route.entry===(page?opened:selected))?.label||'';
  const closePanel=()=>{setScreen('list');setAddError('');};
+ // The simple view of the open conversation (page only). Every edit is written straight back into the draft graph.
+ const flow=page&&opened?readFlow(draft,opened):null;
+ const showAdvanced=!page||!flow||advanced;
+ const tabs={map:'Flowchart',imports:'Transcripts',simulate:'Test',history:'History'};
  const editor=<section aria-label={page?'Conversation Web editor':'Conversation Web'} className={page?'ep-cw-card ep-cw-editor space-y-6':'space-y-6 border-t border-border pt-6'}>
   {!page&&drawer}
   {page&&<div className="ep-cw-head"><h2>{routeName?'Editing: '+routeName:'Editing your draft'}</h2><button type="button" className="ep-btn" onClick={closePanel}><X aria-hidden="true"/>Close editor</button></div>}
   {fromProposals.length>0&&<p role="status" className="rounded-md border border-amber-500 p-3 text-sm">Showing {fromProposals.length} suggested flow{fromProposals.length===1?'':'s'} in the editor. Nothing is saved until you press Save draft.</p>}
   <div className="flex flex-wrap items-start justify-between gap-4">
-   <div>{/* On its own page the page title already says Conversation Web (one heading per title). */}{!page&&<h2 className="text-xl font-semibold">Conversation Web</h2>}<p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
+   <div>{/* On its own page the page title already says Conversation Web (one heading per title), and the list's note gives the revision. */}{!page&&<h2 className="text-xl font-semibold">Conversation Web</h2>}<p className="mt-1 text-sm text-muted-foreground">{page?'':'Routes the assistant can follow. Draft revision '+view.revision+(live?' · live version '+live.version:'')+'. '}Changes only reach visitors after you publish.</p></div>
    <div className="flex flex-wrap gap-2">
     {/* On the page Suggested flows is already the first button of the header actions row. */}{!page&&<Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>}
     <Button type="button" variant="outline" disabled={busy} onClick={async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);}}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
@@ -114,13 +99,13 @@ export default function ConversationWebPanel({workspace,page=false}){
   </div>
   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
   {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
-  <div role="tablist" className="flex gap-2 text-sm">{['map','list','imports','simulate','history'].map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{({map:'Flow',list:'All steps',imports:'Transcripts',simulate:'Test',history:'History'})[id]}</button>)}</div>
+  {flow&&<SimpleFlowEditor flow={flow} sources={view.sources} disabled={busy} onChange={next=>setDraft(writeFlow(draft,next))} onAdvanced={()=>{setMode('map');setAdvanced(true);}}/>}
+  {flow&&<button type="button" className="ep-btn" aria-expanded={advanced} aria-controls="cw-more-options" onClick={()=>setAdvanced(open=>!open)}>{advanced?<ChevronDown aria-hidden="true"/>:<ChevronRight aria-hidden="true"/>}More options</button>}
+  {showAdvanced&&<div id="cw-more-options" role="group" aria-label="More options" className="space-y-4">
+  {flow&&<p className="text-xs text-muted-foreground">For branches and conditions, details to ask for, instant replies at a step, transcripts, tests and earlier versions.</p>}
+  <div role="tablist" className="flex gap-2 text-sm">{Object.keys(tabs).map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{tabs[id]}</button>)}</div>
   {mode==='map'&&<ConversationFlowDesigner graph={draft} selected={selected} onSelect={setSelected} onChange={setDraft} highlight={testedPath(simulation)} disabled={busy} replies={view.replies}/>}
-  {(mode==='map'||mode==='list')&&<div className={mode==='map'?'grid gap-4':'grid gap-4 md:grid-cols-2'}>
-   {mode==='list'&&<div aria-label="Routes" className="space-y-3 text-sm">
-    {(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span>: {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
-    <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
-   </div>}
+  {mode==='map'&&<div className="grid gap-4">
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
     <StepTypeChanger graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
     <label className="block">Step name (what is happening at this step)<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
@@ -142,25 +127,17 @@ export default function ConversationWebPanel({workspace,page=false}){
     {node.journey&&<p className="text-xs text-muted-foreground">Built from uploaded conversations: seen in {node.journey.conversations} of {node.journey.of} “{node.journey.type}” conversation{node.journey.of===1?'':'s'}{node.journey.variations?', with '+node.journey.variations+' rare variation'+(node.journey.variations===1?'':'s')+' kept as examples':''}.{(node.follow_up_concepts||[]).length?' The business then asked for: '+node.follow_up_concepts.map(conceptLabel).join(', ')+'.':''}</p>}
     {(node.needs_facts||[]).length>0&&<div role="note" className="rounded border border-amber-500 p-2"><p className="font-medium">Needs a fact</p><p className="text-xs text-muted-foreground">In the uploaded conversations the reply at this step relied on something your approved knowledge does not contain. Nothing from the conversations is used as a fact: add it under Knowledge, or leave it and the assistant will say it will check.</p><ul className="list-disc pl-5 text-xs">{node.needs_facts.map(item=><li key={item}>{item}</li>)}</ul></div>}
     {(node.examples||[]).length>0&&<div><p className="font-medium">Example wording from transcripts</p><p className="text-xs text-muted-foreground">Examples show tone only. They are never sent to visitors.</p><ul className="list-disc pl-5">{node.examples.map((example,i)=><li key={i}>{example.text}</li>)}</ul></div>}
-   </fieldset>:<p className="text-sm text-muted-foreground">Choose a step to review or edit it.</p>}
+   </fieldset>:<p className="text-sm text-muted-foreground">Choose a step on the flowchart to edit its details.</p>}
   </div>}
+  {/* Build 6.1: uploading and creating example conversations happen in one place, Upload example conversations on the
+      page; this tab keeps the review of what each upload proposes. */}
   {mode==='imports'&&<div className="space-y-4 text-sm">
    <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
-   <section className="space-y-2 rounded border p-3" aria-label="Build journeys from conversations"><p className="font-medium">Build step-by-step journeys from your conversations</p>
-    <p className="text-xs text-muted-foreground">Each type of conversation becomes one journey: every kind of thing visitors say is a step, arrows follow the order the conversations happen, and real branches keep their condition. Conversations of the same type are merged. Everything is added to your draft as Not published.</p>
-    <div className="flex flex-wrap items-center gap-3"><label className={'inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2 '+(busy||progress?'pointer-events-none opacity-50':'')}><Upload className="h-4 w-4"/>Upload conversations (.txt, .srt, .vtt, .docx, .xlsx, .xls or .csv; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx,.xls,.csv" disabled={busy||!!progress} onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>
-     <label className="flex items-center gap-1 text-xs">Keep variations seen in fewer than<input aria-label="Rare variation percentage" type="number" min={1} max={50} className="w-14 rounded border bg-background px-1 py-0.5" value={rarePercent} onChange={e=>setRarePercent(Math.min(50,Math.max(1,Number(e.target.value)||10)))}/>% of a type's conversations as examples, not branches</label></div>
-    {progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}
-    <UploadJobs workspace={workspace} types={['journey_import']} title="Conversations being turned into journeys" refreshKey={jobsKey} onFinished={()=>{void load();}}/></section>
-   <section className="rounded border p-3" aria-label="Create from approved knowledge"><p className="font-medium">Create from your approved knowledge</p>
-    <p className="mt-1 text-xs text-muted-foreground">Engage writes realistic example conversations using only your approved products, services, brochures and FAQs, then proposes routes for you to adopt or leave out. Anything your knowledge does not cover is listed as a fact needed, never invented. Nothing is published until you choose to.</p>
-    <div className="mt-2 flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Conversations<select aria-label="Number of conversations" className="rounded border bg-background px-2 py-1.5 text-sm" value={generateCount} disabled={busy} onChange={e=>setGenerateCount(Number(e.target.value))}>{[10,20,30].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
-     <label className="grid min-w-[220px] flex-1 gap-1 text-xs">Tone (optional)<input aria-label="Tone" maxLength={300} className="rounded border bg-background px-2 py-1.5 text-sm" placeholder="For example: warm, reassuring, exceptional personal service" value={tone} disabled={busy} onChange={e=>setTone(e.target.value)}/></label>
-     <Button type="button" size="sm" disabled={busy} onClick={generate}>Create conversations</Button></div></section>
-   <p className="text-xs text-muted-foreground">Upload scripts written elsewhere too: choose several files, one file with many conversations separated by --- or a heading such as "Conversation 12", or a spreadsheet with ID, Character and Dialogue columns (and optionally an instant replies sheet with example and response columns). Use "Customer:" and "Consultant:" (or "Staff:") at the start of each line. To say which conversations are the same type, use a Scenario group (or Type) column in a spreadsheet, or a line such as "Type: Booking enquiry" in a text or Word file; without one, conversations are grouped by what the visitor first asks. Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
+   <p className="text-xs text-muted-foreground">To add example conversations, use Upload example conversations on the Conversation Web page. What each upload proposes is listed here to adopt or leave out. Personal details are removed before anything is saved, transcripts never become approved knowledge, and nothing is published automatically.</p>
+   {!view.imports.length&&<p className="text-xs text-muted-foreground">No transcripts to review.</p>}
    {view.imports.map(job=><div key={job.id} className="rounded border p-3">
     <p className="font-medium">{job.file_name} · {job.status}{job.conversations>1?' · '+job.conversations+' conversations':''}{job.generated&&<span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs">Written from your approved knowledge</span>}</p>
-    {(job.proposal?.items||[]).some(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id))&&<p className="mt-1 text-xs">Tick the changes to adopt; anything left unticked is declined. After adding them, change any wording in Map or List before publishing. <button type="button" className="underline" onClick={()=>selectRoutes(job,true)}>Select all</button> · <button type="button" className="underline" onClick={()=>selectRoutes(job,false)}>Clear</button></p>}
+    {(job.proposal?.items||[]).some(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id))&&<p className="mt-1 text-xs">Tick the changes to adopt; anything left unticked is declined. After adding them, change any wording in the editor before publishing. <button type="button" className="underline" onClick={()=>selectRoutes(job,true)}>Select all</button> · <button type="button" className="underline" onClick={()=>selectRoutes(job,false)}>Clear</button></p>}
     <p className="text-xs text-muted-foreground">Removed: {Object.entries(job.redaction?.counts||{}).map(([kind,count])=>count+' '+kind).join(', ')||'nothing'} · Flags: {(job.flags||[]).map(f=>f.kind.replaceAll('_',' ')).join(', ')||'none'}</p>
     <ul className="mt-2 space-y-1">{(job.proposal?.items||[]).map(item=><li key={item.id} className="flex items-start gap-2">
      {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} {...range.input(job.id+item.id,adoptable(job))}/>}
@@ -175,27 +152,29 @@ export default function ConversationWebPanel({workspace,page=false}){
    <label className="block">Visitor messages to test (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={script} onChange={e=>setScript(e.target.value)}/></label>
    <Button type="button" variant="outline" disabled={busy||!script.trim()} onClick={async()=>setSimulation(await run(()=>call('simulate',{messages:linesToList(script)})))}><PlayCircle className="mr-1.5 h-4 w-4"/>Run test</Button>
    <p className="text-xs text-muted-foreground">Tests never book, email or create leads. Actions are shown as simulated.</p>
-   {simulation?.steps?.length>0&&<Button type="button" size="sm" variant="outline" onClick={()=>setMode('map')}>Show this path on the flow</Button>}
+   {simulation?.steps?.length>0&&<Button type="button" size="sm" variant="outline" onClick={()=>setMode('map')}>Show this path on the flowchart</Button>}
    {simulation?.steps?.map((step,i)=><div key={i} className="rounded border p-2"><p><span className="font-medium">Visitor:</span> {step.message}</p><p className="text-muted-foreground">Route {step.route||'none'} · step {step.node||'none'} · {step.response_status.replaceAll('_',' ')}</p>{step.response&&<p><span className="font-medium">Response:</span> {step.response.text}</p>}{step.tools.map(tool=><p key={tool.tool} className="text-xs">Simulated action: {tool.tool.replaceAll('_',' ')} (nothing sent)</p>)}</div>)}
   </div>}
-  {mode==='history'&&<ul className="space-y-2 text-sm">{view.history.map(item=><li key={item.version} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
+  {mode==='history'&&<div className="space-y-2 text-sm">
+   <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
+   <ul className="space-y-2">{view.history.map(item=><li key={item.version} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
    <span>Version {item.version} · {item.status==='published'?'live':'earlier'} · {item.hasWeb?'Conversation Web '+(item.publication?.digest||'').slice(0,8):'no Conversation Web'}{item.publication?.approved_by?' · approved by '+item.publication.approved_by:''}</span>
    {item.hasWeb&&item.status!=='published'&&<Button type="button" variant="outline" className="h-7" disabled={busy} onClick={()=>run(()=>call('rollback',{version:item.version}),'Earlier Conversation Web restored')}><RotateCcw className="mr-1 h-3 w-3"/>Restore</Button>}
    {item.hasWeb&&item.status==='published'&&<Button type="button" variant="outline" className="h-7" disabled={busy} onClick={()=>run(()=>call('withdraw'),'Conversation Web withdrawn')}>Withdraw</Button>}
-  </li>)}</ul>}
+  </li>)}</ul></div>}
+  </div>}
  </section>;
  if(!page)return editor;
  const empty={routes:[],nodes:[],edges:[]};
  const dirty=JSON.stringify(draft)!==JSON.stringify(view.graph||empty);
- const openEditor=(entry,nextMode)=>{setSelected(entry||'');setOpened(entry||'');setMode(nextMode);setAddError('');setScreen('editor');};
- // Add a conversation: a real draft route through the editor's own addRoute, saved at the revision seen. If someone
- // else saved in the meantime (409), the latest draft is read and the route added to that once, so nothing of theirs
- // is lost. If the editor holds unsaved changes the route is added there instead, so saving never happens behind the
- // business's back. Resolves true once saved (or added to the open editor).
- const createConversation=async(label,phrase)=>{
-  const build=graph=>{const {graph:next,id}=addRoute(graph||empty,label);return {graph:phrase?withNode(next,id,{phrases:[phrase]}):next,id};};
-  setAddError('');
-  if(dirty){const {graph:next,id}=build(draft);setDraft(next);openEditor(id,'map');toast({title:'Conversation added in the editor. Press Save draft to keep it.'});return true;}
+ const openEditor=(entry,nextMode,more=nextMode!=='map')=>{setSelected(entry||'');setOpened(entry||'');setMode(nextMode);setAdvanced(more);setAddError('');setScreen('editor');};
+ // Add a new conversation to the draft, saved at the revision seen. build(graph) returns {graph,id} with id the new
+ // first step. If someone else saved in the meantime (409), the latest draft is read and the conversation added to that
+ // once, so nothing of theirs is lost. If the editor holds unsaved changes the conversation is added there instead, so
+ // saving never happens behind the business's back. Resolves true once saved (or added to the open editor); a refusal
+ // is thrown with the server's reason.
+ const addToDraft=async(build,saved)=>{
+  if(dirty){const {graph:next,id}=build(draft);setDraft(next);openEditor(id,'map');toast({title:'Added in the editor. Press Save draft to keep it.'});return true;}
   setBusy(true);setError('');
   try{
    let current=view;
@@ -206,22 +185,32 @@ export default function ConversationWebPanel({workspace,page=false}){
      if(err?.response?.status===409&&attempt===0){const latest=await call('get');setView(latest);setDraft(latest.graph||empty);current=latest;continue;}
      throw err;
     }
-    toast({title:'Conversation added to your draft'});
+    toast({title:saved});
     await load();openEditor(id,'map');return true;
    }
-  }catch(err){const data=err?.response?.data;setAddError([data?.error,...(data?.errors||[])].filter(Boolean).join(' ')||'The conversation could not be saved. Please try again.');return false;}
-  finally{setBusy(false);}
+  }finally{setBusy(false);}
  };
+ // Add a conversation: a real draft route through the editor's own addRoute.
+ const createConversation=async(label,phrase)=>{
+  setAddError('');
+  try{return await addToDraft(graph=>{const {graph:next,id}=addRoute(graph||empty,label);return {graph:phrase?withNode(next,id,{phrases:[phrase]}):next,id};},'Conversation added to your draft');}
+  catch(err){const data=err?.response?.data;setAddError([data?.error,...(data?.errors||[])].filter(Boolean).join(' ')||'The conversation could not be saved. Please try again.');return false;}
+ };
+ // Build with AI: the server drafts (nothing saved); the business's reviewed flow is saved like any other conversation.
+ const draftFlow=answers=>call('draft_flow',answers);
+ const saveWizardFlow=flowToSave=>addToDraft(graph=>{const {graph:next,entry}=addFlow(graph||empty,flowToSave);return {graph:next,id:entry};},'Flow saved to your draft. Visitors see it after you publish.');
  const rows=routeRows(draft,liveGraph);
  const setup=<section aria-label="Upload example conversations" className="ep-cw-card space-y-4">
   <div className="ep-cw-head"><h2>Upload example conversations</h2><button type="button" className="ep-btn" onClick={()=>{closePanel();void load();}}><X aria-hidden="true"/>Close</button></div>
   <UploadAndGoPanel workspace={workspace}/>
  </section>;
- const panel=screen==='add'?<AddConversationForm rows={rows} busy={busy} error={addError} onCreate={createConversation} onCancel={closePanel}/>:screen==='editor'?editor:screen==='setup'?setup:null;
+ const panel=screen==='add'?<AddConversationForm rows={rows} busy={busy} error={addError} onCreate={createConversation} onCancel={closePanel}/>
+  :screen==='wizard'?<FlowWizard busy={busy} sources={view.sources} onDraft={draftFlow} onSave={saveWizardFlow} onCancel={closePanel}/>
+  :screen==='editor'?editor:screen==='setup'?setup:null;
  const list=<ConversationWebList workspace={workspace} rows={rows} revision={view.revision} liveVersion={live?.version} busy={busy} dirty={dirty&&screen!=='editor'}
-  suggestOpen={suggest} onSuggest={()=>setSuggest(open=>!open)} onAdd={()=>{setAddError('');setScreen('add');}} knowledgeHref={knowledgeHref()}
+  suggestOpen={suggest} onSuggest={()=>setSuggest(open=>!open)} onAdd={()=>{setAddError('');setScreen('add');}} onBuild={()=>setScreen('wizard')} knowledgeHref={knowledgeHref()}
   panel={panel&&<div ref={panelRef} className="ep-cw-panel">{panel}</div>} openEntry={screen==='editor'?opened:''}
-  onOpen={row=>openEditor(row.entry,'map')} onSimulate={row=>{setScript(row.phrase);setSimulation(null);openEditor(row.entry,'simulate');}} onSteps={row=>openEditor(row.entry,'list')}
+  onOpen={row=>openEditor(row.entry,'map')} onSimulate={row=>{setScript(row.phrase);setSimulation(null);openEditor(row.entry,'simulate');}} onSteps={row=>openEditor(row.entry,'map',true)}
   onTranscripts={()=>openEditor(opened,'imports')} onHistory={()=>openEditor(opened,'history')} onUpload={()=>setScreen('setup')} onTest={()=>openEditor(opened,'simulate')}/>;
  return <div className={'ep-screen'+(suggest?' ep-has-panel':'')}>
   <div className="min-w-0">

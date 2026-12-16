@@ -453,7 +453,9 @@ test('help says how the three options work, in plain UK English',async()=>{
  const articles=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
  // Build six (15/12/2026): how-visitors-book and conversations were reviewed again for the assistant pace and for
  // sources being shown only to the business, so their review date is pinned to that day; the others are unchanged.
- const reviewed:Record<string,string>={'how-visitors-book':'2026-12-15',conversations:'2026-12-15'};
+ // Build 6.1 (16/12/2026): how-visitors-book, flowchart-step-types and design-your-conversations were reviewed again for
+ // the simple Conversation Web editor (the Flow tab is now the Flowchart under More options), so their date is that day.
+ const reviewed:Record<string,string>={'how-visitors-book':'2026-12-16',conversations:'2026-12-15','flowchart-step-types':'2026-12-16','design-your-conversations':'2026-12-16'};
  const body=(key:string)=>{const article=articles.find((a:any)=>a.key===key);assert.ok(article,key);assert.equal(article.reviewed_at,reviewed[key]||'2026-12-09',key);return article.body as string;};
  const book=body('how-visitors-book');
  for(const text of ['one setting with three options','collect details with a form (your team confirms)','Save booking link','must start https://','Nothing about the visitor is added to the address',VOICE_LINK_LINE,'never reads out the address','Booking link opened'])assert.ok(book.includes(text),text);
