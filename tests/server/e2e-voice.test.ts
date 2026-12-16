@@ -807,3 +807,33 @@ test('6.1.1 phone vs tablet: the tablet call is as 6.1; on the phone a tap is dr
  assert.doesNotMatch(JSON.stringify(debug),/veil|appointment|sorry/i,'no words in the readout');
  await c.stop();
 });
+
+// v0.103 (re-audit D and E): a phone's resume after a noise keeps the session's full, current instructions; after two
+// resumes the phone's stop is ignored and the answer plays on.
+test('6.1.1 v0.103 phone: the resume after a noise carries the full session instructions; a third noise does not cut the answer',async()=>{
+ const {RESUME_AFTER_NOISE_INSTRUCTIONS}=await import('../../server/shared/phone-voice.ts');
+ const workspace=await plainWorkspace({});
+ const c=await startCall(visitor(workspace.embed_key),{device:{form:'mobile',output:'speaker',class:'mobile',formFactor:'phone'},voiceDebug:true});assert.equal(c.started.status,200);
+ const current=()=>{const updates=c.sent().filter((e:any)=>e.type==='session.update'&&typeof e.session?.instructions==='string');return updates.length?updates.at(-1).session.instructions:c.provider.session.instructions;};
+ assert.ok(String(c.provider.session.instructions||'').length>200,'the business instructions are in the session');
+ let n=0;const noise=async()=>{n++;const id='noise'+n,base=n*10000;
+  c.event({type:'response.created',response:{id:'ans'+n}});c.event({type:'output_audio_buffer.started',response_id:'ans'+n});
+  c.event({type:'input_audio_buffer.speech_started',item_id:id,audio_start_ms:base});
+  const r=await c.status({voiceConfirmed:true});
+  c.event({type:'input_audio_buffer.speech_stopped',item_id:id,audio_end_ms:base+1400});c.event({type:'input_audio_buffer.committed',item_id:id});
+  c.event({type:'conversation.item.input_audio_transcription.completed',item_id:id,transcript:''});
+  await until(()=>c.sent().some((e:any)=>e.type==='conversation.item.delete'&&e.item_id===id),2000,'the noise removed');return r;};
+ await noise();
+ const resumes=()=>c.sent().filter((e:any)=>e.type==='response.create'&&e.response?.metadata?.kind==='resume');
+ await until(()=>resumes().length===1,2000,'the first resume');
+ assert.equal(resumes()[0].response.instructions,current()+'\n\n'+RESUME_AFTER_NOISE_INSTRUCTIONS,'the full current instructions, then the resume line');
+ c.event({type:'output_audio_buffer.cleared'});
+ await noise();await until(()=>resumes().length===2,2000,'the second resume');c.event({type:'output_audio_buffer.cleared'});
+ const cancels=()=>c.sent().filter((e:any)=>e.type==='response.cancel').length;assert.equal(cancels(),2);
+ const third=await noise();
+ assert.equal(third.data.voiceStopIgnored,true,'the phone is told to play the answer on');
+ await sleep(300);assert.equal(cancels(),2,'no third cut');assert.equal(resumes().length,2,'no third resume');
+ const debug=(await c.status({voiceDebug:true})).data.voiceDecisions.map((d:any)=>d.outcome+'/'+d.reason);
+ assert.deepEqual(debug.slice(-2),['ignored/resume_limit','dropped/no_words']);
+ await c.stop();
+});

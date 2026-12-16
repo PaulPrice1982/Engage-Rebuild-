@@ -36,6 +36,18 @@ export const MIN_SPEECH_MS=300;
 export const FAILED_TRANSCRIPT_MIN_MS=700;
 // A stopped answer is followed by a reply even without words only when the voice lasted this long (v0.101).
 export const BARGE_REPLY_MIN_MS=700;
+// v0.102 (re-audit): a segment whose transcript has not arrived this long after the end of speech is treated as failed,
+// so a lost transcription event cannot hold the turn (and the brain) for ever.
+export const TRANSCRIPT_RELEASE_MS=3000;
+// v0.103 (re-audit E): after this many resumes in one answer, or within RESUME_WINDOW_MS, the phone's voice check no
+// longer stops the answer until it ends; the transcript alone decides, so a TV or a child cannot cut it again and again.
+export const MAX_RESUMES=2;
+export const RESUME_WINDOW_MS=20000;
+// v0.102 (re-audit): the phone's microphone heard something loud enough to stop the answer (a door, a clap, a bark), but
+// no words came. The answer is picked up again instead of leaving silence.
+// v0.103 (re-audit D): response.instructions replaces the session's instructions for that response, so the caller
+// passes resumeInstructions: the session's current instructions with this line added, never this line alone.
+export const RESUME_AFTER_NOISE_INSTRUCTIONS='You were interrupted by a noise, not by the visitor. Do not mention the noise. Briefly pick up your last answer from about where you stopped, without starting it again from the beginning.';
 const SHORT_ANSWERS=new Set(['yes','yeah','yep','yup','no','nope','ok','okay','sure','stop','wait','hello','hi','hey','pardon','sorry','what']);
 // Fillers and noises on their own are not a turn. Transcribers often write a noise as a bracketed tag ("[coughs]",
 // "(tapping)", "*click*"), which is removed first.
@@ -84,18 +96,60 @@ export function isPhoneDevice(device:any){
 // the visitor talked over it, and a reply is asked for. A segment that is not confirmed is removed from the
 // conversation (conversation.item.delete) and never reaches the brain, so nothing the brain does for a turn (the
 // holding line, "listening", saving) happens for a tap. Every other event passes straight through.
-export type GateDecision={item:string,outcome:'reply'|'barge_in'|'dropped',reason:string,speechMs:number|null};
-export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=MIN_SPEECH_MS,now=Date.now,onDecision=(_d:GateDecision)=>{}}:{
- deliver:(event:any)=>void,send:(event:any)=>void,prefixMs:number,silenceMs:number,minMs?:number,now?:()=>number,onDecision?:(decision:GateDecision)=>void}){
- type Held={key:string,events:any[],startedAt:number,stoppedAt?:number,audioStart?:number,audioEnd?:number,confirmed:boolean,bargedIn:boolean};
- const items=new Map<string,Held>();let current='',anon=0,audioPlaying=false;const active=new Set<string>();
+export type GateDecision={item:string,outcome:'reply'|'barge_in'|'dropped'|'resumed',reason:string,speechMs:number|null};
+export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=MIN_SPEECH_MS,now=Date.now,onDecision=(_d:GateDecision)=>{},
+ resumeInstructions=()=>RESUME_AFTER_NOISE_INSTRUCTIONS,releaseMs=TRANSCRIPT_RELEASE_MS,setTimer=(fn:()=>void,ms:number)=>{const t:any=setTimeout(fn,ms);t?.unref?.();return t;},clearTimer=(t:any)=>clearTimeout(t)}:{
+ deliver:(event:any)=>void,send:(event:any)=>void,prefixMs:number,silenceMs:number,minMs?:number,now?:()=>number,onDecision?:(decision:GateDecision)=>void,
+ resumeInstructions?:()=>string,releaseMs?:number,setTimer?:(fn:()=>void,ms:number)=>any,clearTimer?:(timer:any)=>void}){
+ type Held={key:string,itemId:string,events:any[],startedAt:number,stoppedAt?:number,audioStart?:number,audioEnd?:number,confirmed:boolean,bargedIn:boolean,timer?:any};
+ const items=new Map<string,Held>();let current='',anon=0,audioPlaying=false,closed=false;const active=new Set<string>();
+ // Segments released by the timer: a transcript that arrives for one later is ignored, so it is never answered twice.
+ const released=new Set<string>();
+ // v0.103 (re-audit E): resumes in the answer now playing (streak, cleared when an answer plays to its end) and their times.
+ const resumes:number[]=[];let streak=0,lastDone='';
+ const limited=()=>streak>=MAX_RESUMES||resumes.filter(at=>now()-at<RESUME_WINDOW_MS).length>=MAX_RESUMES;
  const busy=()=>audioPlaying||active.size>0;
  const keyOf=(event:any)=>String(event?.item_id||'');
  const flush=(item:Held)=>{const events=item.events;item.events=[];for(const event of events)deliver(event);};
  const stopAnswer=()=>{send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});};
- const forget=(key:string)=>{items.delete(key);if(current===key)current='';};
+ const disarm=(item:Held|undefined)=>{if(item?.timer!==undefined){clearTimer(item.timer);item.timer=undefined;}};
+ const drop=(key:string)=>{disarm(items.get(key));items.delete(key);};
+ const forget=(key:string)=>{drop(key);if(current===key)current='';};
+ const remove=(item:Held)=>{item.events=[];if(item.itemId)send({type:'conversation.item.delete',item_id:item.itemId});};
+ // v0.102 (re-audit): stopped by the phone's microphone, but no words. The noise is removed and the answer picked up.
+ const resume=(item:Held,ms:number|null,reason:string)=>{remove(item);
+  resumes.push(now());if(resumes.length>MAX_RESUMES*2)resumes.shift();streak++;
+  send({type:'response.create',response:{metadata:{kind:'resume'},instructions:resumeInstructions()}});
+  onDecision({item:item.key,outcome:'resumed',reason,speechMs:ms});};
+ // The decision for one finished segment. event is the transcript event (completed or failed), or null when the
+ // release timer ran out with neither.
+ const decide=(key:string,item:Held,event:any|null)=>{
+  forget(key);
+  const timedOut=event===null,failed=timedOut||String(event.type).endsWith('.failed'),text=timedOut?'':String(event.transcript||'');
+  const ms=speechDuration(item,{prefixMs,silenceMs});
+  const ok=failed?ms!==null&&ms>=FAILED_TRANSCRIPT_MIN_MS:confirmedSpeech(text,ms,{minMs,voiceConfirmed:item.confirmed});
+  const pass=()=>{if(event)deliver(event);};
+  if(item.confirmed){
+   // The visitor's voice already stopped the answer: the turn goes on, and the reply follows even when the words
+   // were lost, so the call does not fall silent.
+   // v0.101 (audit): the widget is in an iframe, so a scroll of the host page is not seen by the touch guard. When the
+   // stopped answer turns out to have been short and wordless (ms under BARGE_REPLY_MIN_MS), no reply is asked for.
+   if(ok||(item.bargedIn&&ms!==null&&ms>=BARGE_REPLY_MIN_MS)){flush(item);send({type:'response.create'});pass();onDecision({item:key,outcome:'barge_in',reason:ok?'words':timedOut?'timeout':'voice',speechMs:ms});return;}
+   // v0.102 (re-audit): the answer was stopped for what turned out to be a noise: pick it up again, never dead air.
+   if(item.bargedIn){resume(item,ms,timedOut?'timeout':'noise');return;}
+   // No words came and nothing was stopped: noise after all. The brain only heard that speech started.
+   remove(item);onDecision({item:key,outcome:'dropped',reason:timedOut?'timeout':'no_words',speechMs:ms});return;}
+  if(!ok){remove(item);
+   onDecision({item:key,outcome:'dropped',reason:timedOut?'timeout':failed?'transcription_failed':!realWords(text)?'no_words':'too_short',speechMs:ms});return;}
+  // Real words: the visitor talked over the answer (stop it), or spoke after it. The reply is asked for before the
+  // transcript reaches the brain, as the voice service did itself, so an instant or guarded reply replaces it.
+  const over=busy();if(over)stopAnswer();
+  flush(item);send({type:'response.create'});pass();
+  onDecision({item:key,outcome:over?'barge_in':'reply',reason:timedOut?'timeout':'words',speechMs:ms});};
  const hold=(event:any)=>{const key=keyOf(event)||current;const item=key?items.get(key):undefined;if(!item)return false;
-  if(event.type==='input_audio_buffer.speech_stopped'){item.stoppedAt=now();if(Number.isFinite(event.audio_end_ms))item.audioEnd=Number(event.audio_end_ms);event={...event,engage_stopped_at:item.stoppedAt};}
+  if(event.type==='input_audio_buffer.speech_stopped'){item.stoppedAt=now();if(Number.isFinite(event.audio_end_ms))item.audioEnd=Number(event.audio_end_ms);event={...event,engage_stopped_at:item.stoppedAt};
+   // v0.102 (re-audit): released as failed if no transcript arrives in time.
+   disarm(item);item.timer=setTimer(()=>{item.timer=undefined;if(closed||items.get(key)!==item)return;released.add(key);if(released.size>16)released.delete(released.values().next().value as string);decide(key,item,null);},releaseMs);}
   // The end of speech always waits for the decision, even after the visitor's voice stopped the answer, so a holding
   // line is never armed for a turn that gets no reply.
   item.events.push(event);return true;};
@@ -104,46 +158,37 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
    const type=String(event?.type||'');
    switch(type){
     case 'input_audio_buffer.speech_started':{const key=keyOf(event)||'_speech_'+(++anon);current=key;
-     items.set(key,{key,events:[event],startedAt:now(),...(Number.isFinite(event.audio_start_ms)?{audioStart:Number(event.audio_start_ms)}:{}),confirmed:false,bargedIn:false});
-     while(items.size>8)items.delete(items.keys().next().value as string);return;}
+     items.set(key,{key,itemId:String(event.item_id||''),events:[event],startedAt:now(),...(Number.isFinite(event.audio_start_ms)?{audioStart:Number(event.audio_start_ms)}:{}),confirmed:false,bargedIn:false});
+     while(items.size>8)drop(items.keys().next().value as string);return;}
     case 'input_audio_buffer.speech_stopped':case 'input_audio_buffer.committed':if(hold(event))return;break;
     case 'conversation.item.input_audio_transcription.completed':case 'conversation.item.input_audio_transcription.failed':{
      const key=keyOf(event)||current,item=key?items.get(key):undefined;
+     // v0.102 (re-audit): already released by the timer; this late transcript is not answered a second time.
+     if(!item&&released.has(key)){released.delete(key);return;}
      // v0.101 (audit): a segment no longer held (more than eight at once) still gets its reply when it has real words,
      // so the turn is never silent.
      if(!item){if(!type.endsWith('.failed')&&confirmedSpeech(String(event.transcript||''),null)){send({type:'response.create'});deliver(event);onDecision({item:key,outcome:'reply',reason:'words',speechMs:null});return;}break;}
-     forget(key);
-     const failed=type.endsWith('.failed'),ms=speechDuration(item,{prefixMs,silenceMs});
-     const ok=failed?ms!==null&&ms>=FAILED_TRANSCRIPT_MIN_MS:confirmedSpeech(String(event.transcript||''),ms,{minMs,voiceConfirmed:item.confirmed});
-     if(item.confirmed){
-      // The visitor's voice already stopped the answer: the turn goes on, and the reply follows even when the words
-      // were lost, so the call does not fall silent.
-      // v0.101 (audit): the widget is in an iframe, so a scroll of the host page is not seen by the touch guard. When the
-      // stopped answer turns out to have been short and wordless (ms under BARGE_REPLY_MIN_MS), nothing is asked for.
-      if(ok||(item.bargedIn&&ms!==null&&ms>=BARGE_REPLY_MIN_MS)){flush(item);send({type:'response.create'});deliver(event);onDecision({item:key,outcome:'barge_in',reason:ok?'words':'voice',speechMs:ms});return;}
-      // No words came (and nothing was stopped, or only briefly): noise after all. The brain only heard that speech started.
-      item.events=[];if(event.item_id)send({type:'conversation.item.delete',item_id:String(event.item_id)});
-      onDecision({item:key,outcome:'dropped',reason:'no_words',speechMs:ms});return;}
-     if(!ok){item.events=[];if(event.item_id)send({type:'conversation.item.delete',item_id:String(event.item_id)});
-      onDecision({item:key,outcome:'dropped',reason:failed?'transcription_failed':!realWords(String(event.transcript||''))?'no_words':'too_short',speechMs:ms});return;}
-     // Real words: the visitor talked over the answer (stop it), or spoke after it. The reply is asked for before the
-     // transcript reaches the brain, as the voice service did itself, so an instant or guarded reply replaces it.
-     const over=busy();if(over)stopAnswer();
-     flush(item);send({type:'response.create'});deliver(event);
-     onDecision({item:key,outcome:over?'barge_in':'reply',reason:'words',speechMs:ms});return;}
+     if(!item.itemId&&event.item_id)item.itemId=String(event.item_id);
+     decide(key,item,event);return;}
     // A reply in progress (Live's own, or a forced instant or guarded reply). Holding lines are out of band and the
     // brain stops them itself when the visitor speaks.
     case 'response.created':{const id=String(event.response?.id||'');if(id&&event.response?.metadata?.kind!=='holding')active.add(id);if(active.size>8)active.delete(active.values().next().value as string);break;}
-    case 'response.done':active.delete(String(event.response?.id||''));break;
+    case 'response.done':active.delete(String(event.response?.id||''));if(event.response?.metadata?.kind!=='holding')lastDone=String(event.response?.status||'');break;
     case 'output_audio_buffer.started':audioPlaying=true;break;
-    case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':audioPlaying=false;break;
+    // An answer that finished and played to its end clears the resume streak.
+    case 'output_audio_buffer.stopped':audioPlaying=false;if(lastDone==='completed')streak=0;break;
+    case 'output_audio_buffer.cleared':audioPlaying=false;break;
    }
    deliver(event);
   },
   // The phone's browser heard sustained voice (not a touch) while the assistant was speaking: the answer stops now
   // and the brain is told the visitor is speaking, without waiting for the transcript. Returns whether it acted.
-  confirmVoice(){const item=current?items.get(current):undefined;if(!item||item.confirmed)return false;
+  confirmVoice(){const item=current?items.get(current):undefined;if(!item||item.confirmed||limited())return false;
    item.confirmed=true;item.bargedIn=busy();if(item.bargedIn)stopAnswer();if(item.events.length)deliver(item.events.shift());return true;},
   get pending(){return items.size;},
+  // v0.103 (re-audit E): the voice check is being ignored after repeated resumes.
+  get limited(){return limited();},
+  // v0.102 (re-audit): the call ended; no release timer may fire after it.
+  close(){closed=true;for(const item of items.values())disarm(item);items.clear();},
  };
 }

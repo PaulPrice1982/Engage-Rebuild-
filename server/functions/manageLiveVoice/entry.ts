@@ -58,14 +58,15 @@ export default async function(req){
     if(body.holdingLoaded===true&&entry.live&&!entry.holdingFailed&&(entry.holdingClips||[]).length)entry.clipsDelivered=true;
     // Build 6.1.1: a phone's browser heard sustained voice (not a touch or scroll) over the answer. Acted on only while
     // the call's confirm gate holds a speech segment (phones only); anywhere else it does nothing.
-    if(body.voiceConfirmed===true&&entry.live&&!entry.closed)entry.voiceConfirmedNow?.();
+    // v0.103: 'ignored' after repeated resumes; the phone then unmutes and lets the answer play on.
+    if(body.voiceConfirmed===true&&entry.live&&!entry.closed&&entry.voiceConfirmedNow?.()==='ignored')body.voiceStopIgnored=true;
     const offerClips=body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length>0;
     const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration())||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==generation())
      ||(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0))||offerClips;
     if(waitMs&&entry.wait&&!fresh()){await entry.wait(waitMs);body.waited=true;}
    }
    // Build 6.1.1: the ?voicedebug=1 readout asks for the phone gate's recent decisions (outcome, reason, speech length).
-   const debug=body.action==='status'&&entry.live&&body.voiceDebug===true?{voiceDecisions:(entry.voiceDecisions||[]).slice(-20)}:{};
+   const debug={...(body.action==='status'&&entry.live&&body.voiceDebug===true?{voiceDecisions:(entry.voiceDecisions||[]).slice(-20)}:{}),...(body.voiceStopIgnored===true?{voiceStopIgnored:true}:{})};
    const local=body.action==='status'&&entry.live?{...debug,...(body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length?{holdingClips:entry.holdingClips}:{}),...(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0)?{holdingCue:entry.holdingCue}:{})}:{};
    return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:generation(),audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration()),...local});
   }

@@ -417,3 +417,39 @@ test('6.1.1 v0.101 (audit): a lost touch end cannot latch the guard; leaving the
  assert.equal(made,1);assert.equal(meter.state,'running');assert.ok(Math.abs(meter.level()-0.1)<1e-6);
  meter.dispose();assert.deepEqual(nodes,['source','analyser']);assert.equal(made,1,'the shared context is not closed');
 });
+
+// v0.102 (re-audit): a "Thank you" the server drops as noise is not captioned on a phone; any tap during the call resumes audio.
+import {phoneCaption,likelyHallucination as clientHallucination,resumeAudioOnTap,HALLUCINATION_MIN_MS as CLIENT_HALLUCINATION_MS} from '../../src/lib/phoneVoice.js';
+import {likelyHallucination as serverHallucination,confirmedSpeech as serverConfirmed,HALLUCINATION_MIN_MS as SERVER_HALLUCINATION_MS} from '../../server/shared/phone-voice.ts';
+test('6.1.1 v0.102 (re-audit): the phone caption follows the server noise rule; a tap during the call resumes the shared audio',async()=>{
+ assert.equal(CLIENT_HALLUCINATION_MS,SERVER_HALLUCINATION_MS);
+ const samples=['Thank you.','you','Thanks for watching!','Bye-bye.','Okay.','Yes','No','Thank you, that is lovely','(tapping)','What about a size 16?','so','The','Oh'];
+ for(const text of samples){assert.equal(clientHallucination(text),serverHallucination(text),text);
+  for(const ms of [null,400,900])for(const voiceConfirmed of [false,true])
+   if(serverHallucination(text))assert.equal(phoneCaption(text,{ms,voiceConfirmed}),serverConfirmed(text,ms,{voiceConfirmed}),text+' '+ms+' '+voiceConfirmed);}
+ const listeners={};let unlocked=0;const target={addEventListener(name,fn){listeners[name]=fn;},removeEventListener(name){delete listeners[name];}};
+ const dispose=resumeAudioOnTap({target,unlock:()=>{unlocked++;}});
+ listeners.pointerdown();listeners.touchend();assert.equal(unlocked,2,'every tap resumes it');
+ dispose();assert.deepEqual(Object.keys(listeners),[],'removed when the call ends');
+ // Wired into a phone call: set up with the call, removed on close; a quick TV "Thank you" gets no caption.
+ const p=phoneFixture({level:()=>0.002});let wired=0,removed=0;p.deps.resumeAudioOnTap=()=>{wired++;return ()=>{removed++;};};
+ const connection=await connectLiveVoice(p.options,p.deps);assert.equal(wired,1);
+ p.send({type:'session.created'});p.send({type:'input_audio_buffer.speech_started'});p.send({type:'input_audio_buffer.speech_stopped'});
+ p.send({type:'conversation.item.input_audio_transcription.completed',item_id:'tv',transcript:'Thank you.'});
+ assert.equal(p.state.captions.some(c=>c[0]==='You'),false,'no caption for a TV "Thank you"');
+ p.send({type:'input_audio_buffer.speech_started'});p.send({type:'input_audio_buffer.speech_stopped'});
+ p.send({type:'conversation.item.input_audio_transcription.completed',item_id:'ok',transcript:'Okay.'});
+ assert.ok(p.state.captions.some(c=>c[0]==='You'&&c[1]==='Okay.'),'a quick "okay" is still captioned');
+ connection.close();assert.equal(removed,1);
+});
+
+test('6.1.1 v0.103 (re-audit E): when the server ignores the stop after repeated resumes, the phone unmutes and the answer plays on',async()=>{
+ const p=phoneFixture();const original=p.options.invoke;
+ p.options.invoke=async(name,body)=>{if(body.action==='status'&&body.voiceConfirmed===true){p.state.calls.push({name,body});return {data:{turns:[],voiceStopIgnored:true}};}return original(name,body);};
+ const connection=await connectLiveVoice(p.options,p.deps);
+ p.send({type:'session.created'});p.send({type:'output_audio_buffer.started'});
+ p.send({type:'input_audio_buffer.speech_started'});await tick(600);
+ assert.equal(p.confirmations(),1);
+ assert.equal(p.state.player.muted,false,'unmuted again: the answer plays on');assert.equal(p.state.phases.at(-1),'speaking');
+ connection.close();
+});

@@ -7,7 +7,10 @@ import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
 import {callDuration,CLIENT_MARGIN_MS,VOICE_TIME_UP_TEXT} from './voiceLimits.js';
-import {createTouchGuard,createMicLevel,createVoiceCheck,createVoiceDebug,realWords} from './phoneVoice.js';
+import {createTouchGuard,createMicLevel,createVoiceCheck,createVoiceDebug,phoneCaption,resumeAudioOnTap} from './phoneVoice.js';
+// v0.102: the phone profile's end-of-turn silence (server/shared/phone-voice.ts), taken off the time between the speech
+// events to estimate how long the visitor spoke, for the caption rule.
+const PHONE_SILENCE_MS=650;
 // CH05: status requests wait server-side for new audio; this is only the pause after an empty answer.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250,HANDOVER_SETTLE_MS=4000;
@@ -95,7 +98,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  // Build 6.1.1: the phone voice profile (phoneVoice.js), on only when the server says this call confirms speech (a phone
  // on its own loudspeaker). debug: the ?voicedebug=1 readout, off unless the page address asks for it.
  const debug=realtime?(dependencies.createVoiceDebug||createVoiceDebug)():{enabled:false,log(){},close(){}};
- let phoneMode=false,touchGuard=null,micLevel=null,voiceCheck=null,floorTimer=null,bargeMuted=false,decisionAfter=0;
+ let phoneMode=false,touchGuard=null,micLevel=null,voiceCheck=null,floorTimer=null,bargeMuted=false,decisionAfter=0,tapResume=null,segment={startedAt:0,stoppedAt:0,confirmed:false};
  const hooks=voiceHooks(dependencies);if(debug.enabled){const clipHook=hooks.clip;hooks.clip=(kind,state,reason='')=>{debug.log('clip '+kind+' '+state+(reason?' ('+reason+')':''));clipHook(kind,state,reason);};}
  let holdingClips=null,holdingPlayer=null,makeHoldingPlayer=null,cueAfter=0,visitorSpeaking=false,nativePlaying=false;
  // holdingFailed: a holding clip could not be played (missing, undecodable or blocked). The server is told at once and
@@ -139,7 +142,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;stopClips('replaced');}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;answerBegun=true;stopHolding('reply');if(clip.kind==='instant'){localInstantSeqs.add(clip.seq);if(localInstantSeqs.size>64)localInstantSeqs.delete(localInstantSeqs.values().next().value);}clips?.enqueue(clip);}};
  const close=()=>{
   if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);detachVisibility();
-  clearInterval(floorTimer);touchGuard?.dispose();micLevel?.dispose();debug.log('call ended');
+  clearInterval(floorTimer);touchGuard?.dispose();tapResume?.();micLevel?.dispose();debug.log('call ended');
   signal?.removeEventListener('abort',close);
   stream?.getTracks().forEach(track=>track.stop());onset?.dispose();if(holdingPlayer?.playing)hooks.clip('holding','interrupted','closed');if(clips?.playing)hooks.clip('reply','interrupted','closed');holdingPlayer?.close();clips?.close();player?.pause();if(player)player.srcObject=null;hooks.state('idle');
   if(!realtime&&channel?.readyState==='open')channel.send(JSON.stringify({type:'session.close'}));
@@ -188,13 +191,14 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     // microphone is checked (not during a touch or scroll); sustained voice stops the answer at once (confirmVoice).
     // Otherwise the server decides from the transcript: real words get a reply, a tap or noise is dropped.
     if(event.type==='input_audio_buffer.speech_started'){debug.log('speech started');
-     if(phoneMode){visitorSpeaking=true;if(nativePlaying||clips?.playing||holdingPlayer?.playing){if(voiceCheck)voiceCheck.start();else debug.log('no microphone check: waiting for words');}}
+     if(phoneMode){segment={startedAt:Date.now(),stoppedAt:0,confirmed:false};visitorSpeaking=true;if(nativePlaying||clips?.playing||holdingPlayer?.playing){if(voiceCheck)voiceCheck.start();else debug.log('no microphone check: waiting for words');}}
      else{visitorSpeaking=true;newWait();stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}}
-    if(event.type==='input_audio_buffer.speech_stopped'){debug.log('speech stopped');visitorSpeaking=false;bargeIn?.speechStopped();voiceCheck?.stop();}
+    if(event.type==='input_audio_buffer.speech_stopped'){debug.log('speech stopped');if(phoneMode)segment.stoppedAt=Date.now();visitorSpeaking=false;bargeIn?.speechStopped();voiceCheck?.stop();}
     if(phoneMode&&event.type==='conversation.item.deleted')debug.log('noise ignored: no reply, no interruption');
     if(debug.enabled&&event.type==='output_audio_buffer.cleared')debug.log('answer audio cleared');
     if(debug.enabled&&event.type==='response.done'&&event.response?.status==='cancelled')debug.log('reply cancelled');
-    if(phoneMode&&event.type==='conversation.item.input_audio_transcription.completed'&&!realWords(event.transcript)){partialTranscripts.delete(event.item_id);return;}
+    // v0.102 (re-audit): the same rule as the server, so a "Thank you" it drops as noise is not captioned either.
+    if(phoneMode&&event.type==='conversation.item.input_audio_transcription.completed'&&!phoneCaption(event.transcript,{voiceConfirmed:segment.confirmed,ms:segment.stoppedAt?Math.max(0,segment.stoppedAt-segment.startedAt-PHONE_SILENCE_MS):null})){partialTranscripts.delete(event.item_id);debug.log('noise not captioned');return;}
     if(phoneMode&&event.type==='conversation.item.input_audio_transcription.completed'){debug.log('words heard');newWait();stopHolding('visitor');onVisitorSpeech?.();}
     if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta&&!phoneMode){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
@@ -246,9 +250,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // Build 6.1.1: the phone profile. The answer stops at once on this phone (muted here, and the server told) when the
   // microphone check confirms voice over it; the server then cancels the reply and clears its audio.
   if(realtime&&result.confirmSpeech===true){phoneMode=true;
-   const confirmVoice=()=>{if(closed||!lease)return;debug.log('voice over the answer: stopping it '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
-    void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).catch(()=>{});};
+   const confirmVoice=()=>{if(closed||!lease)return;segment.confirmed=true;debug.log('voice over the answer: stopping it '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
+    // v0.103 (re-audit E): after repeated resumes the server ignores the stop; the answer is unmuted and plays on.
+    void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).then(response=>{if(response?.data?.voiceStopIgnored===true&&bargeMuted&&!closed){bargeMuted=false;if(player)player.muted=false;playing=true;onState('speaking');debug.log('repeated noise: the answer plays on');}}).catch(()=>{});};
    touchGuard=(dependencies.createTouchGuard||createTouchGuard)({target:dependencies.touchTarget||globalThis});
+   // v0.102 (re-audit): any tap during the call resumes the shared audio context if the phone suspended it.
+   tapResume=(dependencies.resumeAudioOnTap||resumeAudioOnTap)({target:dependencies.touchTarget||globalThis});
    micLevel=(dependencies.createMicLevel||createMicLevel)(stream,dependencies);
    voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:confirmVoice,onIgnore:reason=>debug.log('not an interruption ('+reason+') '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}))}):null;
    if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);debug.log('microphone check '+(micLevel?'on, audio '+micLevel.state:'unavailable: waiting for words'));}
