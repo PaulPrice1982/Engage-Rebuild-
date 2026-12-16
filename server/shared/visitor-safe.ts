@@ -5,7 +5,9 @@
 // conversation view reads them for audit. The Test trace (testTrace, sent only to a signed-in owner trying their own
 // assistant) keeps them: a response's sources are moved into its testTrace before the rest is cleaned.
 export const SOURCE_KEYS=new Set(['sources','source','source_title','source_titles','sourceTitle','sourceTitles','source_id','source_ids','sourceId','sourceIds',
- 'source_url','sourceUrl','file_name','fileName','filename','chunk_id','chunk_ids','chunkId','chunkIds','excerpt_id','excerpt_ids','excerptId','evidence','citations','passages']);
+ 'source_url','sourceUrl','file_name','fileName','filename','chunk_id','chunk_ids','chunkId','chunkIds','excerpt_id','excerpt_ids','excerptId','evidence','citations','passages',
+ // Build 6.1: where a reply came from (message-source.mjs replySource) is for the business's Conversations view only.
+ 'reply_source','replySource']);
 const KEEP='testTrace';
 
 export function visitorSafe(value:any,depth=0):any{

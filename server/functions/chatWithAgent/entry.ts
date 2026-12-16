@@ -28,6 +28,7 @@ import {liveCorePack} from '../../shared/live-core.ts';
 import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
+import {replySource,webStepRecord} from '../../shared/message-source.mjs';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,CATALOGUE_RETRIEVAL,answerRecords,answerSchema,buildAnswerPrompt,catalogueQuestion,promptPassages} from '../../shared/answer-prompt.ts';
@@ -314,7 +315,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
-    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace,reply_source:replySource('instant',instant.question)});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
     if(sentStep)response.nextStep=sentStep.payload;
@@ -966,10 +967,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
    actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?(instantMatch?'instant_match':'answer_cache'):'generated',...(instantMatch?{instant_match_score:instantMatch}:{}),qualification:speculation,commercial:commercialCheck,
    timings:{answer_ready_ms:answerReadyMs,...(firstSentenceMs?{first_sentence_ms:firstSentenceMs}:{}),...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
-  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
+  // Build 6.1: where this reply came from, for the business's Conversations view only (never sent to the visitor).
+  const sourceOfReply=webTrace?.variant?replySource('web',webStepRecord(engagement?.meta?.conversation_web,webTrace)):sources.length?replySource('knowledge',sources):answerStatus==='out_of_scope'?replySource('guard'):replySource('general');
+  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,reply_source:sourceOfReply,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
-  if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
+  if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false,reply_source:replySource('question',bd.question.wording)});
   // Build six: the next-step message, exactly as written, as its own bubble after the answer. Only after an answer (or
   // a social reply), never with a question, a form, booking step or clarification in the same turn.
   // Build six (QA): a due message fires whether or not the knowledge answered (next-step-turn.ts nextStepAfter).

@@ -5,6 +5,7 @@
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
 import {approvedAnswerSaid} from './answer-first.ts';
 import {instantReplyDigest} from './usage-hits.ts';
+import {liveReplySource,replySource,webStepRecord} from './message-source.mjs';
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode} from './live-brain.ts';
 import {nextHoldingLine} from './holding-lines.mjs';
 import {liveTextTurn} from './live-text.ts';
@@ -498,7 +499,10 @@ export async function liveChatTurn(ctx:any){
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};
  if(pacedRemoved)(turnTrace as any).paced_question_removed=true;
- const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
+ // Build 6.1: where this reply came from, stored for the business's Conversations view only (never sent to the visitor).
+ const sourceOfReply=injection?(injection==='booking_without_form'?replySource('booking','Booking options'):replySource('guard')):plan.repeat?replySource('question',plan.repeat.wording)
+  :answerStatus!=='answered'?replySource('general'):liveReplySource({instantQuestion:answerSource==='instant'?saidApproved?.question:'',knowledge:answerSource==='knowledge'?[...live.sources]:[],cards:cardTurn.cards,booking:live.bd,web:plan.guidance?.step?webStepRecord(graph,plan.web||live.position):''});
+ const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,reply_source:sourceOfReply,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
  // Build six: the next-step message, exactly as the business wrote it, as its own bubble after the answer.
  const sentStep=nextStepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel:channel==='voice'?'voice':'text'}).catch(()=>null):null;
  const stepRecord=sentStep?nextStep:withoutSend(nextStep);

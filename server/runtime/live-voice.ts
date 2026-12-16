@@ -56,6 +56,7 @@ import {registerDetentActionTools,detentActionInstructions} from '../shared/dete
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid} from '../shared/answer-first.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
+import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
@@ -433,7 +434,7 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
   saveInstant:async({instant,text,message,timings}:any)=>{if(!message)return null;const said=String(instant.said||instant.answer);setLastReply(said);
    const current=workspace();
    const gap=Number(visitorAt())-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
-   const reply=await store('Message').create({conversation_id:conversation.id,workspace_id:current.id,owner_email:current.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',
+   const reply=await store('Message').create({conversation_id:conversation.id,workspace_id:current.id,owner_email:current.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',reply_source:replySource('instant',instant.question),
     turn_trace:{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});
    await lock('conversation:'+conversation.id,async()=>{const fresh=await store('Conversation').get(conversation.id);
     await store('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
@@ -669,6 +670,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // Cards from this turn's tools: checked again, stored on the message and shown on screen while the reply is spoken.
     const cardTurn=finishCardTurn(live,workspace);
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
+     // Build 6.1: where this spoken reply came from, for the business's Conversations view only.
+     reply_source:liveReplySource({instantQuestion:record.saidApproved?.question||'',knowledge:sources,cards:cardTurn.cards,booking:live.bd,web:lastVisitor.id&&live.voicePlan?.for===lastVisitor.id&&live.voicePlan.result?.step?webStepRecord(live.graph,live.position):''}),
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...record.trace,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
