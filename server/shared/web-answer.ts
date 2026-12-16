@@ -72,7 +72,8 @@ export function preferredResponse(node:any,approvedText:string,{turn=0}:{turn?:n
   if(ownerVariant(v))return validateVariant(v,{sources,chunks:[]}).valid;
   return validateVariant(v,{sources,chunks:[]}).valid&&supportedNow(String(v.text),approved);
  });
- if(valid.length){const v=valid[Math.abs(Number(turn)||0)%valid.length];return {text:text(v.text),variant:String(v.id||''),kind:'approved_response'};}
+ // 2026.12.16v0.86: the business's own wording is recorded as owner_response, so the turn trace shows who wrote it.
+ if(valid.length){const v=valid[Math.abs(Number(turn)||0)%valid.length];return {text:text(v.text),variant:String(v.id||''),kind:ownerVariant(v)?'owner_response':'approved_response'};}
  // An imported instant-reply row keeps its suggested response as an example; it is the business's preferred response.
  if(!variants.length&&String(node?.id||'').startsWith('reply-')){
   const example=(Array.isArray(node.examples)?node.examples:[]).map((e:any)=>text(e?.text)).find((t:string)=>t&&supportedNow(t,approved));
