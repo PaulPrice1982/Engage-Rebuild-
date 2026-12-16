@@ -28,10 +28,11 @@ export function UsageFilters({ month, onMonth, activity, onActivity }) {
           <div className="ep-explain-card">
             <button type="button" className="ep-panel-close" aria-label="Close" onClick={() => setExplain(false)} autoFocus><X size={16} /></button>
             <h2>How answers work together</h2>
+            <p>Every message, typed or spoken, is answered in this order:</p>
             <ol>
-              <li><b>Instant replies</b> answer a common question straight away, word for word, when the wording you approved still matches your knowledge.</li>
-              <li><b>Conversation Web</b> guides a visitor through a journey, such as booking an appointment, one step at a time.</li>
-              <li><b>Knowledge</b> is the approved material every answer is checked against. Nothing outside it is stated as fact.</li>
+              <li><b>Instant replies</b> come first. A common question is answered straight away, word for word, when the wording you approved still matches your knowledge.</li>
+              <li><b>Conversation Web</b> comes next. When a visitor says one of the things listed under What visitors say on a published step, the assistant answers with that step's response, in its own natural words, and then guides the visitor through the journey one step at a time.</li>
+              <li><b>Knowledge</b> answers everything else, and is the approved material every answer is checked against. Nothing outside it is stated as fact.</li>
             </ol>
             <p className="ep-small">Hits count how often each record was used in a visitor conversation in the chosen month.</p>
           </div>

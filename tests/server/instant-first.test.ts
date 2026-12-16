@@ -859,3 +859,158 @@ test('6.1.1 sources: a Conversation Web record never shows an internal route or 
  for(const [route,node] of [['pricing_route_x1','n_b2'],['nolabel_r9','gone_z7'],['missing_r0','']])
   assert.doesNotMatch(webStepRecord(graph,{route,node}),/pricing_route_x1|nolabel_r9|gone_z7|missing_r0|n_[abc]\d/,'no internal ID');
 });
+
+// 2026.12.16v0.7 hot-fix: the stated answer order is instant replies, then the Conversation Web (what visitors say and
+// the business's preferred response), then knowledge. Before the fix a saved and published web entry never reached a
+// live conversation: Live was given its wording as "tone and style only" and answered from knowledge, and a step whose
+// trigger has one content word ("Do you do alterations?") could never be entered by its words. Each check below fails
+// on the build before the fix. The entry is saved and published through the portal's own handler
+// (manageConversationWeb), and the visitor is answered by the real chat handler and the real voice hooks.
+import {loadSource} from './helpers/load-source.ts';
+import * as accessModule from '../../server/shared/access.ts';
+import {publishedWeb,checkedResponses,matchWebTrigger,preferredResponse} from '../../server/shared/web-answer.ts';
+import {selectRoute} from '../../server/shared/conversation-web.ts';
+import {liveTurnPlan,PREFERRED_LINE} from '../../server/shared/live-turn-plan.ts';
+import {parseConversations,redactTurns,proposeChanges,applyChangeSet} from '../../server/shared/transcript-import.ts';
+
+const WEB_TRIGGER='Do you do alterations?';
+const WEB_RESPONSE='Yes, our own seamstress handles every alteration here in the shop, so your dress fits perfectly on the day.';
+const WEB_KNOWLEDGE='Alterations: we offer alterations. Opening hours: Monday to Saturday, 9am to 5pm.';
+const WEB_GRAPH={routes:[{id:'alterations',label:'Alterations',entry:'alterations'}],
+ nodes:[{id:'alterations',purpose:'Answer questions about alterations.',phrases:[WEB_TRIGGER],follow_up_concepts:[],variants:[{id:'v1',text:WEB_RESPONSE,evidence:[]}]}],edges:[]};
+// The portal's own Conversation Web handler, on the same in-memory store as the chat handler.
+async function portalWeb(ctx:any){
+ const user={email:'owner@example.invalid',role:'admin'};
+ const client={asServiceRole:ctx.service,auth:{me:async()=>user}};
+ const {default:handler}=await loadSource('server/functions/manageConversationWeb/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>client},
+  '../../runtime/store.ts':{atomic:(_k:string,work:any)=>work()},'../../shared/pilot.ts':{requestUser:async()=>user},'../../shared/access.ts':accessModule});
+ return async(body:any)=>{const response=await handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspaceId:'ws-synthetic',...body})}));return {status:response.status,data:await response.json()};};
+}
+async function saveAndPublish(ctx:any,graph:any){
+ const web=await portalWeb(ctx);
+ const draft=await web({action:'get'});
+ const saved=await web({action:'save',graph,expectedRevision:draft.data.revision});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const published=await web({action:'publish',expectedRevision:saved.data.revision});
+ assert.equal(published.status,200,JSON.stringify(published.data));
+ return published.data.version;
+}
+// CH11: the environment must allow the Conversation Web (production lists conversation_web_v1); guided handoff stays off.
+async function withWeb(work:()=>Promise<void>){
+ const saved=process.env.ENGAGE_CAPABILITIES;process.env.ENGAGE_CAPABILITIES='conversation_web_v1';
+ try{await work();}finally{if(saved===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=saved;}
+}
+const webFixture=async(calls:any,replies:any[]=[])=>{clearAnswerFirstCache();
+ return fixture({workspaceExtra:{instant_replies:replies},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:WEB_KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});};
+
+// Live given the preferred response phrases it naturally (no lookup); one that ignored it would search knowledge.
+const NATURAL='Lovely question! Yes, our own seamstress handles every alteration here in the shop, so your dress fits perfectly on the day.';
+const webLive=(calls:any,seen:string[])=>useLiveTurn(async(args:any)=>{calls.live++;seen.push(String(args.instructions||''));
+ if(/preferred response for what the visitor just said/.test(String(args.instructions||'')))return {reply:NATURAL,calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};
+ const found:any=await args.tools('search_knowledge',{query:args.userText});
+ return {reply:'Yes, we offer alterations.',calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:5,total_ms:10}};});
+
+test('order (text, Live): a saved and published Conversation Web response comes before knowledge, phrased naturally by Live with no lookup',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0},seen:string[]=[];
+ const ctx=await webFixture(calls);webLive(calls,seen);
+ // A conversation already open before the entry is published uses it on its next message too.
+ const before=await ask(ctx,'Hello there');
+ await saveAndPublish(ctx,WEB_GRAPH);
+ const search0=calls.search;
+ for(const [message,conversation] of [[WEB_TRIGGER,null],['Do you offer alterations?',null],['do you do alterations',before.data]] as any[]){
+  const out=await ask(ctx,message,conversation?{conversationId:conversation.conversationId,sessionToken:conversation.sessionToken}:{});
+  assert.equal(out.status,200);
+  assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(WEB_RESPONSE)),message+': Live is given the preferred response as the answer');
+  assert.equal(out.data.answer,NATURAL,message+': the preferred response in Live\'s natural words, not the knowledge answer');
+  const trace=agentTraces(ctx).at(-1);
+  assert.equal(trace.engine,'live');assert.equal(trace.answer_source,'conversation_web');
+  assert.deepEqual(trace.conversationWeb,{route:'alterations',node:'alterations'},'counted for the Conversation Web route');
+  assert.equal(trace.instant_reply,undefined,'never counted as an instant reply');
+  assert.equal(messageSourceLabel(ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1)).includes('Instant Reply'),false);
+ }
+ assert.equal(calls.search,search0,'knowledge was not searched');
+ // The visitor is placed on the step, so the journey carries on from there.
+ assert.equal(readState(ctx.tables.Conversation.find((c:any)=>c.id===before.data.conversationId)).web.route,'alterations');
+ // A different question still goes to knowledge.
+ const other=await ask(ctx,'Do you install garden offices?');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'knowledge');assert.equal(other.data.answer,'Yes, we offer alterations.');
+})));
+
+test('order (text): an instant reply still wins over both the Conversation Web and knowledge',()=>withWeb(()=>withLive(async()=>{
+ const INSTANT='Yes, alterations are done in house by our seamstress.';
+ const calls={search:0,live:0};
+ const ctx=await webFixture(calls,[{question:WEB_TRIGGER,answer:INSTANT,status:'confirmed',updated_at:'2026-12-16',updated_by:'owner@example.invalid'}]);throwingLive(calls);
+ await saveAndPublish(ctx,WEB_GRAPH);
+ const out=await ask(ctx,WEB_TRIGGER);
+ assert.equal(out.data.answer,INSTANT);assert.equal(agentTraces(ctx).at(-1).engine,'instant');assert.equal(calls.live,0);assert.equal(calls.search,0);
+})));
+
+test('order (text, previous engine): the Conversation Web response comes before knowledge there too',()=>withWeb(async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const calls={search:0,live:0};
+  const ctx=await webFixture(calls);
+  await saveAndPublish(ctx,WEB_GRAPH);
+  const out=await ask(ctx,WEB_TRIGGER);
+  assert.equal(out.data.answer,WEB_RESPONSE);assert.equal(ctx.prompts.length,0,'no model call');assert.equal(agentTraces(ctx).at(-1).engine,'conversation_web');
+ }finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('imported entries: an uploaded instant-reply row (trigger and suggested response) is used once published; a figure not in knowledge never is',()=>withWeb(()=>withLive(async()=>{
+ const calls={search:0,live:0};
+ const seen:string[]=[];const ctx=await webFixture(calls);webLive(calls,seen);
+ // The same steps the upload job takes for an instant-reply sheet row (journey-import.ts runJourneyImport).
+ const parsed=parseConversations(['Customer: Do you sell veils?\nConsultant: Yes, we have a lovely range of veils to try with your dress.','Customer: How much is a tiara?\nConsultant: Tiaras are £95.'],'txt',{topics:['Veils','Tiaras']});
+ const redacted=redactTurns(parsed.turns);
+ const proposal=proposeChanges(redacted.turns,{graph:null,approvedText:WEB_KNOWLEDGE});
+ const applied=applyChangeSet({routes:[],nodes:[],edges:[]},proposal.items.filter((i:any)=>['add_route','extend_node'].includes(i.kind)&&String(i.node).startsWith('reply-')),{sourceIds:new Set(['source-1'])});
+ assert.ok(applied.valid,applied.errors.join('; '));
+ await saveAndPublish(ctx,applied.graph);
+ await ask(ctx,'Do you sell veils?');
+ assert.ok(seen.at(-1)!.includes(PREFERRED_LINE('Yes, we have a lovely range of veils to try with your dress.')),'the suggested response is given to Live as the answer');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');
+ await ask(ctx,'How much is a tiara?');
+ assert.ok(!/preferred response for what the visitor just said/.test(seen.at(-1)!),'£95 is not in approved knowledge, so it is never given from the import');
+ assert.equal(agentTraces(ctx).at(-1).answer_source,'knowledge');
+})));
+
+test('order (voice): an instant reply first, then the Conversation Web response, said word for word and recorded with its route',()=>withWeb(async()=>{
+ const calls={search:0,live:0};
+ const ctx=await webFixture(calls,[REPLY]);
+ await saveAndPublish(ctx,WEB_GRAPH);
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const book={web,checked:checkedResponses(web,await approvedTextFor(ctx.service,workspace.id))};
+ const tables:any={Message:[],Conversation:[{id:'conv-1',message_count:2}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const live=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>APPROVED,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work(),web:()=>book});
+ assert.equal(hooks.instant(QUESTION).answer,ANSWER,'the instant reply first');
+ const hit=hooks.instant('Do you offer alterations?');
+ assert.equal(hit.said,WEB_RESPONSE,'then the Conversation Web, word for word');
+ assert.equal(hooks.instant('Do you install garden offices?'),null,'anything else is left to Live and knowledge');
+ live.form={status:'open'};assert.equal(hooks.instant(WEB_TRIGGER)?.answer,undefined,'not while a form is on screen');live.form=null;
+ await hooks.saveInstant({instant:hit,text:'Do you offer alterations?',message:{id:'visitor-1'},timings:{answer_ready_ms:200,answer_source:'instant'}});
+ const trace=tables.Message[0].turn_trace;
+ assert.equal(trace.engine,'conversation_web');assert.equal(trace.channel,'voice');assert.equal(trace.timings.answer_source,'conversation_web');
+ assert.deepEqual(trace.conversationWeb,{route:'alterations',node:'alterations'});
+ assert.equal(readState(tables.Conversation[0]).web.route,'alterations','the visitor is on the step');
+ // With an instant reply for the same words, the instant reply wins in voice too.
+ const both=voiceInstantHooks({workspace:()=>({...workspace,instant_replies:[{...REPLY,question:WEB_TRIGGER,answer:ANSWER}]}),approved:()=>[{question:WEB_TRIGGER,answer:ANSWER}],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,web:()=>book});
+ assert.equal(both.instant(WEB_TRIGGER).answer,ANSWER);
+}));
+
+test('matching: a one-word trigger enters its route; Live is given the preferred response for a looser match, never a draft or an unchecked one',()=>{
+ // Before the fix a trigger with one content word ("alterations") could not enter its route by its words.
+ assert.equal(selectRoute(WEB_GRAPH,{message:'Do you do alterations for bridesmaids too?'})?.id,'alterations');
+ assert.equal(selectRoute(WEB_GRAPH,{message:'Tell me a joke'}),null);
+ assert.equal(matchWebTrigger(WEB_GRAPH,'Do you do alterations for bridesmaids too?'),null,'not the strict match: Live answers, with the preferred response');
+ const plan=liveTurnPlan({conversation:{},engagement:{questions:[]},graph:WEB_GRAPH,state:readState({}),position:{route:'',node:'',stack:[]},text:'Do you do alterations for bridesmaids too?',preferred:(node:any)=>preferredResponse(node,WEB_KNOWLEDGE)?.text||''});
+ assert.equal(plan.guidance.preferred_response,WEB_RESPONSE);assert.ok(plan.instructions.includes(WEB_RESPONSE));assert.ok(plan.instructions.includes(PREFERRED_LINE(WEB_RESPONSE)));
+ // A figure that is not in approved knowledge is never given, and an approved response's quote must still be there.
+ assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE),null);
+ assert.equal(preferredResponse({id:'x',variants:[{id:'v',text:'Alterations cost £150.',evidence:[{source_id:'source-1',quote:'Alterations cost £150.'}]}]},WEB_KNOWLEDGE+' Alterations cost £150.')?.text,'Alterations cost £150.');
+ // A booking step, or a visitor asking to book, is left to the booking path.
+ assert.equal(matchWebTrigger({...WEB_GRAPH,nodes:[{...WEB_GRAPH.nodes[0],outcome:'callback_request'}]},WEB_TRIGGER),null);
+});
