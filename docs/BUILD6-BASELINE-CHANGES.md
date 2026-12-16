@@ -117,6 +117,18 @@ one, the only differences are:
 - The three voice requests gain the show_links tool (cards off only).
 - No reply, no request count and no tool result changed. Requests with cards on are unchanged.
 
+### Build 6.1.1 (2026.12.16v0.74): release audit, the stop rules catch more
+
+The release audit of v0.68 found the stop rules caught too little. "Have you got" and "do you have|sell|stock", and the
+cost words (cost, expensive, fee, quote), are now specific requests; a question of the visitor's own, or a short "no",
+"nah", "nope", "not yet", "maybe later" or "later", ignores or declines the assistant's question (an open invitation
+such as "How can I help?" is answered by a question, not ignored); and any sentence ending in "?" counts as a question,
+not only the last. Only the Helpful first baseline moved, in one request:
+
+- bridal-new-question, request 2 ("Do you stock plus size wedding dresses?"): THIS TURN now says to do exactly what the
+  visitor asked and not to ask a question this turn (it allowed one short question). The reply is unchanged ("Yes, we
+  stock sizes 6 to 30."). Plain and Book actively baselines are unchanged.
+
 ## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
 
 QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by
@@ -211,5 +223,10 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
 
 - 2026.12.16v0.72 (6.1.1 page links): tests/server/e2e-voice.test.ts test 1 listed the four voice tools; a workspace
   with cards off now also has show_links, so the list was wrong for 6.1.1 and now has five (title says "its tools").
+
+- 2026.12.16v0.74 (release audit): tests/server/next-step-messages.test.ts used "Do you have lace dresses?" as a
+  message that is not a specific request in four places (6.1 follow-up kept, 6.1.1 specific request, never two in a
+  row, Live typed multi-turn). The audit made "do you have ..." a specific request, so those messages now read "I am
+  looking for a lace dress." The expectations are unchanged.
 
 No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts. The page link tests are in tests/server/chat-cards.test.ts and tests/server/e2e-voice.test.ts.

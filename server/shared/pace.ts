@@ -81,12 +81,23 @@ export const followUpHeld=(follow:any,gate:any)=>!!follow&&!!gate?.helpful&&(fol
 //    After interest the booking steps may ask what they need, but every other rule above still applies.
 // history: this conversation's earlier messages, oldest first, this visitor message excluded. Only the assistant's replies
 // count: anything said before the visitor's first message (the opening greeting) is ignored. Pure: no read, no model call.
-const SPECIFIC=/\b(?:send|show|share|give|email)\s+(?:me|us)\b|\blinks?\b|\b(?:photos?|pictures?|pics|images?)\b|\bwhere can i (?:see|find|buy|view)\b|\bcan i see\b|\bhow much\b|\bprices?\b|\bjust (?:the|send|show|give|tell)\b/i;
+// 2026.12.16v0.74 (release audit): cost words and "have you got" / "do you have|sell|stock" are specific requests too.
+const SPECIFIC=/\b(?:send|show|share|give|email)\s+(?:me|us)\b|\blinks?\b|\b(?:photos?|pictures?|pics|images?)\b|\bwhere can i (?:see|find|buy|view)\b|\bcan i see\b|\bhow much\b|\bprices?\b|\bcosts?\b|\bexpensive\b|\bfees?\b|\bquotes?\b|\bhave you got\b|\bdo you (?:have|sell|stock)\b|\bjust (?:the|send|show|give|tell)\b/i;
 const DECLINE=/\b(?:no,? thanks|no,? thank you|not now|rather not|prefer not|stop asking|too many questions|just answer|just tell me)\b/i;
 export const specificRequest=(text:any)=>SPECIFIC.test(String(text||'').replace(/[’]/g,"'"));
-const declines=(text:any)=>DECLINE.test(String(text||'').replace(/[’]/g,"'"))||!!nonAnswer(String(text||''));
+// 2026.12.16v0.74 (release audit): a short whole-message "nah", "nope", "no", "not yet", "maybe later" or "later" declines.
+const SHORT_DECLINE=/^\s*(?:nah|nope|no|not yet|maybe later|later)\s*[.!]*\s*$/i;
+const declines=(text:any)=>DECLINE.test(String(text||'').replace(/[’]/g,"'"))||SHORT_DECLINE.test(String(text||''))||!!nonAnswer(String(text||''));
+// The visitor's reply to a question the assistant asked ignores or declines it: a specific request, a refusal, or a
+// question of their own ("do you do alterations") in place of an answer.
+const sidesteps=(text:any)=>specificRequest(text)||declines(text)||questionLike(text,{greeting:true});
+// An open invitation ("How can I help?", "Anything else?") is answered by a question, not ignored by one.
+const INVITATION=/\b(?:how (?:can|may) i help|what can i (?:do|help)|how can we help|anything else|what would you like to know|what can i tell you)\b[^?]*\?/i;
+const askedSomething=(t:any)=>endsOnQuestion(t)&&!INVITATION.test(String(t||''));
 export const MAX_FOLLOW_UPS=3;
-export const endsOnQuestion=(t:any)=>/\?\s*["'”’)]?\s*$/.test(String(t||'').trim());
+// A reply that asks a question: any sentence ending in "?" (also before a closing quote or bracket), not only the last
+// ("When is it? Happy to help." counts). A "?" inside a web address is not a question.
+export const endsOnQuestion=(t:any)=>/\?["'”’)\]]*(?=\s|$)/.test(String(t||'').trim());
 // conversation (optional): the stored record. pace_ignored and pace_followups (pacePatch) keep the ignored rule and the
 // count beyond the few messages of history a turn reads.
 export function followUpAllowed({text,history=[],interest=false,conversation=null}:{text:string,history?:{role:string,content:string}[],interest?:boolean,conversation?:any}){
@@ -96,14 +107,14 @@ export function followUpAllowed({text,history=[],interest=false,conversation=nul
  const replies=first<0?[]:said.slice(first);
  const agent=replies.filter(m=>m.role==='agent');
  if(agent.length&&endsOnQuestion(agent.at(-1)!.content))return false;
- for(let i=0;i<replies.length-1;i++)if(replies[i].role==='agent'&&endsOnQuestion(replies[i].content)&&replies[i+1].role==='visitor'&&(specificRequest(replies[i+1].content)||declines(replies[i+1].content)))return false;
+ for(let i=0;i<replies.length-1;i++)if(replies[i].role==='agent'&&askedSomething(replies[i].content)&&replies[i+1].role==='visitor'&&sidesteps(replies[i+1].content))return false;
  if(!interest&&Math.max(agent.filter(m=>endsOnQuestion(m.content)).length,Number(conversation?.pace_followups)||0)>=MAX_FOLLOW_UPS)return false;
  return true;
 }
 // This visitor message ignores or declines the question the assistant's last reply ended on (recorded as pace_ignored).
 export function questionIgnored({text,history=[]}:{text:string,history?:{role:string,content:string}[]}){
  const last=[...history].reverse().find(m=>m&&m.role==='agent');
- return !!last&&endsOnQuestion(last.content)&&history.some(m=>m?.role==='visitor')&&(specificRequest(text)||declines(text));
+ return !!last&&askedSomething(last.content)&&history.some(m=>m?.role==='visitor')&&sidesteps(text);
 }
 
 // Build 6.1: what a good follow-up question is about in each sector (persona.ts SECTORS keys), for Helpful first.

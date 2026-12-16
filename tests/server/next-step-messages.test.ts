@@ -7,7 +7,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {blockedConversation,normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
-import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics,followUpAllowed,questionIgnored,specificRequest,MAX_FOLLOW_UPS} from '../../server/shared/pace.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics,followUpAllowed,questionIgnored,specificRequest,MAX_FOLLOW_UPS,endsOnQuestion} from '../../server/shared/pace.ts';
 import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
 import {liveTurnPlan,HELPFUL_FOLLOW_UP_LINE,HELPFUL_NO_QUESTION_LINE,HELPFUL_NO_STEP,HELPFUL_NO_STEP_NONE} from '../../server/shared/live-turn-plan.ts';
 import {buildInstructions,HELPFUL_FIRST_RULE,APPROVED_ANSWER_RETURN_HELPFUL,APPROVED_ANSWER_RETURN,cantHelpRule,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE,TOOLS} from '../../server/shared/live-brain.ts';
@@ -523,7 +523,8 @@ test('6.1 Live typed under Helpful first keeps its own follow-up question and st
    const seen:string[]=[];
    useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
    const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});
-   const body=await (await ctx.post(ctx.chat,{message:'Do you have lace dresses?',inputMode:'text'})).json();
+   // 2026.12.16v0.74 (release audit): "Do you have ..." is now a specific request, so this non-specific message is reworded.
+   const body=await (await ctx.post(ctx.chat,{message:'I am looking for a lace dress.',inputMode:'text'})).json();
    assert.equal(body.answer,expected,reply);
    assert.ok(seen.some(text=>text.includes(HELPFUL_FIRST_RULE)&&text.includes(HELPFUL_FOLLOW_UP_LINE)),'Live was told to ask a follow-up');
   }
@@ -767,14 +768,16 @@ const said=(...turns:string[])=>turns.map((content,i)=>({role:i%2?'agent':'visit
 test('6.1.1 a specific request (links, photos, prices) gets no question that turn',()=>{
  for(const text of ['Can you send me links to your A-line dresses?','Just the links please','Have you got photos of the lace gowns?','How much are they?','Show me your sale dresses'])
   {assert.equal(specificRequest(text),true,text);assert.equal(followUpAllowed({text}),false,text);}
- for(const text of ['Do you have lace dresses?','I am getting married next June','Hello'])assert.equal(followUpAllowed({text}),true,text);
+ // 2026.12.16v0.74 (release audit): "Do you have ..." is now a specific request, so this non-specific message is reworded.
+ for(const text of ['I am looking for a lace dress','I am getting married next June','Hello'])assert.equal(followUpAllowed({text}),true,text);
 });
 
 test('6.1.1 never two questions in a row: a reply that ended on a question is followed by one that does not',()=>{
  assert.equal(followUpAllowed({text:'Next June',history:said('Do you have lace dresses?','Yes, several. When is the wedding?')}),false);
  assert.equal(followUpAllowed({text:'Do you do veils?',history:said('Do you have lace dresses?','Yes, we have several lace styles.')}),true);
  // The opening greeting ("How can I help?") is not one of the assistant's questions.
- assert.equal(followUpAllowed({text:'Do you have lace dresses?',history:[{role:'agent',content:'Hello, how can I help?'}]}),true);
+ // 2026.12.16v0.74 (release audit): "Do you have ..." is now a specific request, so this message is reworded.
+ assert.equal(followUpAllowed({text:'I am looking for a lace dress.',history:[{role:'agent',content:'Hello, how can I help?'}]}),true);
 });
 
 test('6.1.1 once a question is ignored or declined, the assistant asks no more questions in that conversation',()=>{
@@ -826,7 +829,8 @@ test('6.1.1 Live typed: links request, ignored question and price question end o
   let body=await turn('Can you send me links to your A-line dresses?','Here are our A-line dresses. When is the big day?');
   assert.equal(body.answer,'Here are our A-line dresses.','A specific request: the trailing question is removed');
   assert.ok(seen.at(-1)!.includes(HELPFUL_NO_QUESTION_LINE));
-  body=await turn('Do you have lace dresses?','Yes, we have several lace styles. Who is helping you choose?');
+  // 2026.12.16v0.74 (release audit): "Do you have ..." is now a specific request, so this non-specific message is reworded.
+  body=await turn('I am looking for a lace dress.','Yes, we have several lace styles. Who is helping you choose?');
   assert.equal(body.answer,'Yes, we have several lace styles. Who is helping you choose?','A question that helps is kept');
   body=await turn('Just the links please','Of course, they are on your screen. What style do you love?');
   assert.equal(body.answer,'Of course, they are on your screen.','Ignored: no question');
@@ -901,4 +905,31 @@ test('6.1.1 can\'t help, voice: booking_options with reason cant_help puts the c
  assert.equal(blocked.method,'not_available');assert.notEqual(minor.bd?.state,'details_required');
  const {functionsOffInstructions}=await import('../../server/shared/voice-conversation-settings.ts');
  assert.match(functionsOffInstructions({functions_off:['booking_options']} as any),/When you cannot help with a question \(CAN'T HELP\), say only "Unfortunately, I can't help you with that question\." and do not offer a call or a form\./);
+});
+
+// 2026.12.16v0.74 (release audit of v0.68): the ignored, declined, specific-request and question rules caught too little.
+test('6.1.1 audit: a question of the visitor\'s own, or a short no, ignores the assistant\'s question; the next reply asks none',()=>{
+ const asked=said('Do you have lace dresses?','Yes, several. When is the wedding?');
+ for(const text of ['do you do alterations','What time do you open?','nah','Nope','no','not yet','Maybe later','later.'])assert.equal(questionIgnored({text,history:asked}),true,text);
+ assert.equal(questionIgnored({text:'Next June',history:asked}),false,'An answer is not ignoring it');
+ assert.equal(questionIgnored({text:'No, it is in June',history:asked}),false,'A longer reply that answers is not a decline');
+ assert.equal(questionIgnored({text:'How long is a fitting?',history:said('Hello','Hello, welcome. How can I help?')}),false,'A question answers an open invitation; it does not ignore it');
+ const offered=said('Do you have lace dresses?','Yes. Would you like to book a fitting?');
+ assert.equal(followUpAllowed({text:'Thanks',history:[...offered,{role:'visitor',content:'no'},{role:'agent',content:'No problem.'}]}),false,'"no" to an offer: no more questions');
+});
+
+test('6.1.1 audit: cost words and "have you got" / "do you have|sell|stock" are specific requests',()=>{
+ for(const text of ['what do your boho dresses cost','have you got any lace gowns','Do you have lace dresses?','Do you sell veils','do you stock Pronovias','Is it expensive?','What is the fee','Can I get a quote'])assert.equal(specificRequest(text),true,text);
+ for(const text of ['Hello','I am getting married in June','Do you do alterations'])assert.equal(specificRequest(text),false,text);
+});
+
+test('6.1.1 audit: any sentence ending in "?" is a question, also before a closing quote or bracket',()=>{
+ assert.equal(endsOnQuestion('When is it? Happy to help.'),true);
+ assert.equal(endsOnQuestion('You asked "is it lace?")'),true);
+ assert.equal(endsOnQuestion('She said "when is it?"'),true);
+ assert.equal(endsOnQuestion('See https://example.com/gowns?ref=x for more.'),false,'A "?" in a web address is not a question');
+ assert.equal(endsOnQuestion('Here are our gowns.'),false);
+ assert.equal(followUpAllowed({text:'June',history:said('Hi','When is it? Happy to help.')}),false,'Never two in a row, wherever the question is');
+ const three=said('Hi','What brings you in? Happy to help.','A dress','Any styles in mind? We have many.','Lace','When is the wedding? Lovely.','June','Lovely.');
+ assert.equal(followUpAllowed({text:'June',history:three}),false,'The cap counts questions in the middle of a reply');
 });
