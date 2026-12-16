@@ -200,6 +200,14 @@ export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
  return parts.length?'PLATFORM RULES (set by Detent for every business; they win over the business\'s own settings, script and examples):\n'+parts.join('\n'):'';
 }
 const DEFAULT_UNSUPPORTED='I don’t have that information.';
+// 2026.12.16v0.75 (release audit): the business's own "don't know" line, when it has set one, which the assistant says in
+// place of CANT_HELP_LINE; and whether a reply says it (whole, however long), so the server keeps it whole.
+export function businessCantHelpLine(behaviour:any,workspace:any){
+ const line=clean(behaviour?.unsupported||workspace?.assistant_behaviour?.unsupported,300);
+ return line&&line!==DEFAULT_UNSUPPORTED?line:'';
+}
+const plainWords=(text:any)=>String(text||'').toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ').trim();
+export const saysLine=(answer:any,line:string)=>!!line&&plainWords(answer).includes(plainWords(line));
 // 6.1.1 (product owner, 16/12/2026): when no instant reply, Conversation Web response, core knowledge or lookup answers
 // the visitor, the assistant says exactly CANT_HELP_LINE and the callback form is put on their screen (live-chat.ts
 // booking reason cant_help), with the offer of a call from the team as the only follow-up. A Detent platform rule that

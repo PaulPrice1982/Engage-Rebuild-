@@ -6,7 +6,7 @@
 import {approvedAnswerSaid,approvedTextFor} from './answer-first.ts';
 import {instantReplyDigest} from './usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from './message-source.mjs';
-import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE} from './live-brain.ts';
+import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode,CANT_HELP_LINE,CANT_HELP_OFFER,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from './live-brain.ts';
 import {nextHoldingLine} from './holding-lines.mjs';
 import {liveTextTurn} from './live-text.ts';
 import {recordModelUsage,realtimeTokens} from './usage.ts';
@@ -210,6 +210,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // callback form goes on their screen with the offer of a call from the team. A visitor who only wants answers, or
    // who has already sent the form, gets the can't-help line on its own.
    const cantHelp=args?.reason==='cant_help';self.cantHelp=cantHelp;
+   // What was on screen before, so a can't-help form can be taken away if the reply then answers after all (v0.75).
+   if(cantHelp){const before={form:self.form,formShown:self.formShown,bd:self.bd,keptBd:self.keptBd,requestType:self.requestType,formDirty:self.formDirty};
+    self.undoCantHelp=()=>{Object.assign(self,before);self.cantHelp=false;self.undoCantHelp=null;};}
    if(cantHelp&&(engagementMode(self.state)==='answer_only'||self.form?.status==='sent'))return {method:'not_now',tell_visitor:'Do not open a form or offer a call. Say nothing more after "'+CANT_HELP_LINE+'"'};
    if(!cantHelp&&informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
    if(!cantHelp&&engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
@@ -481,13 +484,17 @@ export async function liveChatTurn(ctx:any){
  // and no other question. If Live said the line without opening the form, the server opens it (booking_options reason
  // cant_help). Where no form may be opened (a visitor who only wants answers or has already sent it, a minor, or the
  // platform rule against a team follow-up) the line is given on its own.
+ // 2026.12.16v0.75 (release audit): the reply is cut to the line only when it actually says the line (or the business's
+ // own "don't know" line, kept whole). If Live opened the form with reason cant_help but then answered, its answer
+ // stands and the form it opened is taken away again.
  let cantHelpTurn=false;
- if(answerStatus==='answered'&&!plan.repeat&&!injection&&channel!=='voice'&&(live.cantHelp===true||saidCantHelp(answer))){
+ const ownLine=businessCantHelpLine(ctx.behaviour,workspace);
+ const saidLine=saidCantHelp(answer)?CANT_HELP_LINE:saysLine(answer,ownLine)?ownLine:'';
+ if(answerStatus==='answered'&&!plan.repeat&&!injection&&channel!=='voice'&&saidLine){
   cantHelpTurn=true;
   if(!live.cantHelp&&ctx.guardrails?.offerHandoffForMissingDetail!==false)await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
-  const first=saidCantHelp(answer)?CANT_HELP_LINE:(String(answer||'').trim().split(/(?<=[.!?])\s+/)[0]||CANT_HELP_LINE);
-  answer=first+(live.cantHelp&&live.formShown&&live.bd?.detailsRequired?' '+CANT_HELP_OFFER:'');
- }
+  answer=saidLine+(live.cantHelp&&live.formShown&&live.bd?.detailsRequired?' '+CANT_HELP_OFFER:'');
+ }else if(channel!=='voice'&&live.cantHelp)live.undoCantHelp?.();
  // Spec v3.2 D3: in typed chat with the callback form on screen, a reply never asks for name, email or phone, and
  // says the form line once, on the turn the form appears. String work only: it adds nothing to the reply time.
  if(!cantHelpTurn&&answerStatus==='answered'&&channel!=='voice'&&live.formShown){

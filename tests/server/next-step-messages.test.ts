@@ -933,3 +933,21 @@ test('6.1.1 audit: any sentence ending in "?" is a question, also before a closi
  const three=said('Hi','What brings you in? Happy to help.','A dress','Any styles in mind? We have many.','Lace','When is the wedding? Lovely.','June','Lovely.');
  assert.equal(followUpAllowed({text:'June',history:three}),false,'The cap counts questions in the middle of a reply');
 });
+
+// 2026.12.16v0.75 (release audit of v0.68): the business's own two-sentence "don't know" line is kept whole, and a reply
+// that answers after all is never cut to its first sentence; the can't-help form it opened is taken away again.
+test('6.1.1 audit: the business\'s own "don\'t know" line is kept whole, with the offer and the form',()=>withKey(async()=>{
+ const own='Sorry, that is not something we can help with. Our team knows the area well, though.';
+ const body=await cantHelpCase({message:'Do you do car hire?',reply:own+' Is there anything else?',workspaceExtra:{assistant_behaviour:{pace:'helpful_first',goal:'qualify_and_book',unsupported:own}}});
+ assert.equal(body.answer,own+' '+CANT_HELP_OFFER,'Both sentences of the business\'s line, then the offer');
+ assert.equal(body.bd?.state,'details_required');assert.equal(body.bd?.requestType,'callback');
+}));
+
+test('6.1.1 audit: Live opens the can\'t-help form but then answers: the answer stands and the form is taken away',()=>withKey(async()=>{
+ const answer='Yes, we do alterations in house. Most take a few weeks, and we will talk you through it at your fitting.';
+ useLiveTurn(async(args:any)=>{await args.tools('booking_options',{reason:'cant_help'});return {reply:answer,calls:[{name:'booking_options'}],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+ const ctx=await fixture({workspaceExtra:{sector:'bridal',assistant_pace:'book_actively'}});
+ const body=await (await ctx.post(ctx.chat,{message:'Do you do alterations?',inputMode:'text'})).json();
+ assert.equal(body.answer,answer,'Not cut to its first sentence');
+ assert.notEqual(body.bd?.state,'details_required','No can\'t-help form for a question that was answered');
+}));

@@ -63,7 +63,7 @@ import {liveReplySource,replySource,webStepRecord} from '../shared/message-sourc
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
-import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE} from '../shared/live-brain.ts';
+import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
@@ -711,12 +711,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(figureCut){text=[String(text||'').trim(),FIGURE_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
-    // 6.1.1 (release audit): Live said the can't-help line without calling booking_options with reason cant_help. The
+    // 6.1.1 (release audit): Live said the can't-help line (or the business's own "don't know" line, v0.75) without calling booking_options with reason cant_help. The
     // server opens the callback form itself and says the offer, so the visitor is never left without a way forward.
     // Not when booking is switched off for voice or the platform guardrail is off; a minor or an answer-only visitor
     // gets no form (booking_options refuses), and then nothing is added.
     let cantHelpOffered=false;
-    if(!interrupted&&saidCantHelp(text)&&!live.cantHelp&&guardrails?.offerHandoffForMissingDetail!==false&&voiceToolAllowed('booking_options',voiceConversation)){
+    if(!interrupted&&(saidCantHelp(text)||saysLine(text,businessCantHelpLine(behaviour,workspace)))&&!live.cantHelp&&guardrails?.offerHandoffForMissingDetail!==false&&voiceToolAllowed('booking_options',voiceConversation)){
      const offered:any=await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
      if(offered?.method==='callback_request'&&live.formShown){sendProvider(sayExactly(CANT_HELP_OFFER_VOICE));text=String(text||'').trim()+' '+CANT_HELP_OFFER_VOICE;lastAgentText=text;cantHelpOffered=true;}
     }
