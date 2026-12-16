@@ -586,6 +586,32 @@ test('RC2 voice: booking without the form carries on into the shop\'s booking st
  await c.stop();
 });
 
+// Build 6.2 (6.1 audit): with Booking and callback options switched off for voice (Conversation behaviour), a request to
+// book around the form gets the not-available line, as the setting promises: no booking times are previewed, no booking
+// step or form is opened and none of Live's tools run. A bridal workspace with a booking step is used, so the guard
+// would preview that step (the line and its form) if it ignored the setting.
+test('6.2 booking switched off for voice: booking without the form says booking is not available, with no times and no form',async()=>{
+ const {BOOK_AROUND_FORM_LINE}=await import('../../server/shared/guardrails.ts');
+ const {BOOKING_OFF_VOICE_LINE}=await import('../../server/shared/voice-conversation-settings.ts');
+ const seededOff=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_voice_off_'+randomUUID().slice(0,8)});
+ const workspace=await store.entity('Workspace').update(seededOff.workspace.id,{live_voice_conversation:{functions_off:['booking_options']}});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ c.speak('Can I book without the form?');c.respond([say('Of course, done.'),tool('booking_options',{})]);
+ const turn=await c.turn();
+ assert.equal(turn.reply.answer,BOOKING_OFF_VOICE_LINE,'the not-available line, not '+JSON.stringify(turn.reply.answer));
+ assert.ok(!String(turn.reply.answer).includes(BOOK_AROUND_FORM_LINE),'no booking step is offered');
+ assert.ok(!/\btimes?\b|\d{1,2}:\d{2}/i.test(String(turn.reply.answer)),'no booking times are said');
+ assert.ok(!turn.reply.bd,'no form or times are sent to the browser');
+ assert.equal(c.sent().filter((e:any)=>e.item?.type==='function_call_output').length,0,'none of Live\'s tools run');
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ assert.ok(!conversation.live_booking_at,'no booking offer is recorded');
+ const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').map((m:any)=>m.content);
+ assert.equal(stored.at(-1),BOOKING_OFF_VOICE_LINE,'the line said is the line stored');
+ assert.ok(!stored.some((t:string)=>/Of course, done/.test(t)));
+ await c.stop();
+});
+
 // RC2.1 item 2: Live's spoken transcript streams to the server ahead of the audio. While a form is on screen, a reply
 // that starts to ask for one of its fields is stopped there (cancel, clear the audio buffer, say the correction) before
 // the reply finishes, and the kept words plus the correction are stored. With no form open nothing is checked or cut.

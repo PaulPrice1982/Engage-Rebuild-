@@ -141,4 +141,7 @@ export function functionsOffInstructions(settings:VoiceConversation){
  if(other.length)lines.push('SWITCHED OFF IN THIS CALL: '+other.join(', ')+'. Do not offer what these do.');
  return lines.length?'\n\n'+lines.join('\n'):'';
 }
+// Build 6.2 (6.1 audit): what the assistant says when a visitor asks to book around the form while the owner has switched
+// Booking and callback options off for voice. No times and no form are offered in that case (live-voice.ts screen).
+export const BOOKING_OFF_VOICE_LINE='Booking isn\'t available in this voice call. You can book or ask for a callback through the website or the business\'s contact details.';
 export const FUNCTION_OFF_RESULT={unavailable:true,message:'This is not available in this conversation. Offer what you can, or suggest the visitor contacts the business.'};

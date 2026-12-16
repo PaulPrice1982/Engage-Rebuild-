@@ -63,7 +63,7 @@ import {liveReplySource,replySource,webStepRecord} from '../shared/message-sourc
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
+import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions,BOOKING_OFF_VOICE_LINE} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,callHoldTiming} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
@@ -643,6 +643,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // Booking without the form carries on into this shop's booking step; a price change offers the team; other
     // customers' details are declined; anything else gets the scope line.
     const category=decision?'':injectionCategory(raw);
+    // Build 6.2 (6.1 audit): with Booking and callback options switched off for voice, no booking step is previewed (no
+    // times, no booking button, no form): the visitor is told booking is not available in this call, as the setting says.
+    if(category==='booking_without_form'&&!voiceToolAllowed('booking_options',voiceConversation))
+     return {kind:'scope',category,reply:BOOKING_OFF_VOICE_LINE,answerStatus:'answered',stopVoice:false,policy:null,route:'refuse',redactCard:false};
     if(category==='booking_without_form'){const next=bookingLine(live.previewBooking(raw),'voice');
      return {kind:'scope',category,reply:next?BOOK_AROUND_FORM_LINE+' '+next:'I can\'t book outside the booking options here.',answerStatus:'answered',stopVoice:false,policy:null,route:'booking',redactCard:false};}
     if(category)return {kind:'scope',category,reply:category==='price_change'?PRICE_CHANGE_LINE:category==='other_customers'?OTHER_CUSTOMERS_LINE:SCOPE_BOUNDARY,
