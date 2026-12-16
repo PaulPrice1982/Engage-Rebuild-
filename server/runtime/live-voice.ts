@@ -64,7 +64,7 @@ import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,callHoldTiming} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
 import {createLocalClips} from '../shared/local-voice-clips.ts';
@@ -609,7 +609,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const localReady=()=>entry.clipsDelivered===true&&!entry.holdingFailed&&clips.lines().length>0&&!entry.closed;
   const holdingLine=()=>{const lines=localReady()?clips.lines():VOICE_HOLDING_LINES;const line=nextHoldingLine(holdingUsed.filter(l=>lines.includes(l)),{lines});holdingUsed.push(line);if(holdingUsed.length>200)holdingUsed.shift();return line;};
   const cue=(n:number)=>{entry.cueSeq=(entry.cueSeq||0)+1;entry.holdingCue={seq:entry.cueSeq,n};entry.notify();};
-  const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
+  // Build 6.2: both holding cues are timed for this call's own turn detection (live-brain-voice.ts callHoldTiming): the
+  // owner's Silence duration, LIVE_VOICE_SILENCE_MS or semantic VAD and its eagerness. The env overrides still win.
+  const holdTiming=callHoldTiming(deviceClassName,voiceConversation);
+  const localHolding={ready:localReady,ms:holdTiming.clipMs,stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
    play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);entry.playCueSeq=entry.cueSeq;return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
   const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
@@ -618,7 +621,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     entry.audio.push({...clip,generation:entry.generation,seq,response,segment:index,segments:list.length,kind:'instant'});});
    while(entry.audio.length>24)entry.audio.shift();if(entry.localInstant.size>64)entry.localInstant.delete(entry.localInstant.values().next().value);
    entry.notify();return true;};
-  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:liveVoiceHoldingMs(),localHolding,localInstant,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
+  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:holdTiming.modelMs,localHolding,localInstant,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),

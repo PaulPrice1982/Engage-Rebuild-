@@ -587,3 +587,62 @@ test('6.1 sequencing: the 2 s hold trigger, the rotation with no repeats, and a 
  await brain.handle({type:'response.output_audio_transcript.delta',response_id:'r2',delta:'Yes'});
  await pause(3200);assert.deepEqual(cues.slice(2).filter(c=>c.line!=='stop'),[],'No hold statement once the answer has started');
 });
+
+// Build 6.2 (Paul, 16/12/2026: time the holding cues per call): both cues follow the turn detection the call's session is
+// opened with, so "heard by 2 s after the visitor's last word" holds for the owner's Silence duration,
+// LIVE_VOICE_SILENCE_MS and semantic VAD where it can. cue = max(50, 2000 - end of turn - time to sound), time to sound
+// 500 ms for a recorded clip and 800 ms for a model-spoken line. Engage's default 650 ms gives build 6.1's 850 and 550 ms.
+test('6.2 hold timing per call: 300, 650 and 1500 ms silence, semantic VAD eagerness, LIVE_VOICE_SILENCE_MS, overrides and off',async()=>{
+ const {voiceHoldTiming,endOfTurnMs,HOLD_CUE_FLOOR_MS,SEMANTIC_END_OF_TURN_MS,VOICE_MODEL_TIME_TO_SOUND_MS,VOICE_HOLD_LEAD_MS}=await import('../../server/shared/holding-lines.mjs');
+ const {callHoldTiming,liveTurnDetection,HOLDING_AFTER_MS,LOCAL_HOLDING_AFTER_MS}=await import('../../server/runtime/live-brain-voice.ts');
+ const server=(ms:number)=>({type:'server_vad',silence_duration_ms:ms});
+ assert.equal(HOLD_CUE_FLOOR_MS,50);assert.equal(VOICE_HOLD_LEAD_MS,500);assert.equal(VOICE_MODEL_TIME_TO_SOUND_MS,800);
+ assert.deepEqual(voiceHoldTiming(server(300)),{endOfTurnMs:300,clipMs:1200,modelMs:900});
+ assert.deepEqual(voiceHoldTiming(server(650)),{endOfTurnMs:650,clipMs:850,modelMs:550},'Engage\'s default 650 ms silence keeps build 6.1\'s cues');
+ assert.equal(voiceHoldTiming(server(650)).clipMs,LOCAL_HOLDING_AFTER_MS);assert.equal(voiceHoldTiming(server(650)).modelMs,HOLDING_AFTER_MS);
+ assert.deepEqual(voiceHoldTiming(server(1500)),{endOfTurnMs:1500,clipMs:50,modelMs:50},'too long a silence for the 2 s mark: cued at the floor');
+ // Where the floors are reached: a clip at 1450 ms silence, a model-spoken line at 1150 ms.
+ assert.equal(voiceHoldTiming(server(1450)).clipMs,50);assert.equal(voiceHoldTiming(server(1400)).clipMs,100);
+ assert.equal(voiceHoldTiming(server(1150)).modelMs,50);assert.equal(voiceHoldTiming(server(1100)).modelMs,100);
+ // Semantic VAD: end-of-turn ESTIMATES (Low 1500, Medium and Auto 1000, High 600 ms).
+ assert.deepEqual({...SEMANTIC_END_OF_TURN_MS},{low:1500,medium:1000,auto:1000,high:600});
+ assert.equal(endOfTurnMs({type:'semantic_vad',eagerness:'medium'}),1000);
+ assert.deepEqual(voiceHoldTiming({type:'semantic_vad',eagerness:'low'}),{endOfTurnMs:1500,clipMs:50,modelMs:50});
+ assert.deepEqual(voiceHoldTiming({type:'semantic_vad',eagerness:'medium'}),{endOfTurnMs:1000,clipMs:500,modelMs:200});
+ assert.deepEqual(voiceHoldTiming({type:'semantic_vad',eagerness:'auto'}),{endOfTurnMs:1000,clipMs:500,modelMs:200});
+ assert.deepEqual(voiceHoldTiming({type:'semantic_vad',eagerness:'high'}),{endOfTurnMs:600,clipMs:900,modelMs:600});
+ // Where the 2 s mark can be met, end of turn + cue + time to sound is exactly 2000 ms.
+ for(const td of [server(300),server(650),server(1100),{type:'semantic_vad',eagerness:'medium'},{type:'semantic_vad',eagerness:'high'}]){const t=voiceHoldTiming(td);
+  assert.equal(t.endOfTurnMs+t.clipMs+500,2000);assert.equal(t.endOfTurnMs+t.modelMs+800,2000);}
+ const env={silence:process.env.LIVE_VOICE_SILENCE_MS,model:process.env.LIVE_VOICE_HOLDING_MS,clip:process.env.LIVE_VOICE_LOCAL_HOLDING_MS};
+ try{
+  delete process.env.LIVE_VOICE_SILENCE_MS;delete process.env.LIVE_VOICE_HOLDING_MS;delete process.env.LIVE_VOICE_LOCAL_HOLDING_MS;
+  // Per call, from the session's own turn detection.
+  assert.deepEqual(callHoldTiming('speakerphone',{}),{endOfTurnMs:650,clipMs:850,modelMs:550},'nothing stored: today\'s values');
+  assert.equal(liveTurnDetection('speakerphone',{silence_duration_ms:300}).silence_duration_ms,300);
+  assert.deepEqual(callHoldTiming('speakerphone',{silence_duration_ms:300}),{endOfTurnMs:300,clipMs:1200,modelMs:900});
+  assert.deepEqual(callHoldTiming('desktop',{silence_duration_ms:1500}),{endOfTurnMs:1500,clipMs:50,modelMs:50});
+  assert.equal(liveTurnDetection('wired_headset',{}).type,'semantic_vad');
+  assert.deepEqual(callHoldTiming('wired_headset',{}),{endOfTurnMs:600,clipMs:900,modelMs:600},'a headset uses semantic VAD at eagerness High');
+  assert.deepEqual(callHoldTiming('bluetooth_headset',{eagerness:'low'}),{endOfTurnMs:1500,clipMs:50,modelMs:50});
+  assert.deepEqual(callHoldTiming('speakerphone',{mode:'semantic_vad',eagerness:'medium'}),{endOfTurnMs:1000,clipMs:500,modelMs:200});
+  assert.deepEqual(callHoldTiming('wired_headset',{mode:'server_vad',silence_duration_ms:300}),{endOfTurnMs:300,clipMs:1200,modelMs:900});
+  // LIVE_VOICE_SILENCE_MS moves both cues on the recommended loudspeaker; an owner's Silence duration still wins over it.
+  process.env.LIVE_VOICE_SILENCE_MS='700';
+  assert.deepEqual(callHoldTiming('speakerphone',{}),{endOfTurnMs:700,clipMs:800,modelMs:500},'LIVE_VOICE_SILENCE_MS moves both cues');
+  assert.deepEqual(callHoldTiming('speakerphone',{silence_duration_ms:300}),{endOfTurnMs:300,clipMs:1200,modelMs:900});
+  process.env.LIVE_VOICE_SILENCE_MS='1200';
+  assert.deepEqual(callHoldTiming('speakerphone',{}),{endOfTurnMs:1200,clipMs:300,modelMs:50});
+  // The env overrides still win, and off still turns the line off.
+  process.env.LIVE_VOICE_HOLDING_MS='400';process.env.LIVE_VOICE_LOCAL_HOLDING_MS='600';
+  assert.deepEqual(callHoldTiming('speakerphone',{silence_duration_ms:300}),{endOfTurnMs:300,clipMs:600,modelMs:400},'an explicit wait still wins');
+  process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(callHoldTiming('speakerphone',{}).modelMs,0,'off still turns the holding line off');
+  process.env.LIVE_VOICE_HOLDING_MS='0';assert.equal(callHoldTiming('speakerphone',{}).modelMs,0);
+ }finally{for(const [k,v] of [['LIVE_VOICE_SILENCE_MS',env.silence],['LIVE_VOICE_HOLDING_MS',env.model],['LIVE_VOICE_LOCAL_HOLDING_MS',env.clip]] as const){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+ // The production call path uses the per-call values; the constants are only the fallback defaults.
+ const source=(await import('node:fs')).readFileSync(new URL('../../server/runtime/live-voice.ts',import.meta.url),'utf8');
+ assert.match(source,/const holdTiming=callHoldTiming\(deviceClassName,voiceConversation\);/);
+ assert.match(source,/localHolding=\{ready:localReady,ms:holdTiming\.clipMs,/);
+ assert.match(source,/holdingLine,holdingMs:holdTiming\.modelMs,localHolding,/);
+ assert.doesNotMatch(source,/liveVoiceLocalHoldingMs\(\)/);
+});

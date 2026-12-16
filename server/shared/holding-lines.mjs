@@ -109,3 +109,32 @@ export const voiceHoldAfterMs = (silenceMs = 650) => Math.max(0, HOLD_START_MS -
 // that a reply Live starts at its usual pace is not talked over.
 export const VOICE_MODEL_HOLD_EXTRA_MS = 300;
 export const voiceModelHoldAfterMs = (silenceMs = 650) => Math.max(0, voiceHoldAfterMs(silenceMs) - VOICE_MODEL_HOLD_EXTRA_MS);
+// Build 6.2 (Paul, 16/12/2026: time the holding cues per call, as on the POC): both cues come from the turn detection the
+// call's session is opened with, so the owner's Silence duration (Conversation behaviour, 300 to 1500 ms),
+// LIVE_VOICE_SILENCE_MS and semantic VAD all keep "heard by 2 s after the visitor's last word" where it can be kept.
+// cue = max(HOLD_CUE_FLOOR_MS, HOLD_START_MS - end of turn - time to sound), where time to sound is 500 ms for a
+// recorded clip (VOICE_HOLD_LEAD_MS) and 800 ms for a line the model speaks (that plus VOICE_MODEL_HOLD_EXTRA_MS).
+// At Engage's default 650 ms silence that is 850 ms (clip) and 550 ms (model), exactly the build 6.1 values.
+// HOLD_CUE_FLOOR_MS: never sooner than 50 ms after the end-of-speech event, so a reply that is already decided (an
+// instant or guarded reply) stops the cue first (the same 50 ms build six used). With a long silence the 2 s mark cannot
+// be met: a clip reaches the floor at 1450 ms silence and a model-spoken line at 1150 ms. The line is then cued at the
+// floor and heard as soon as it can be (a clip at about silence + 550 ms, a model-spoken line at about silence + 850 ms;
+// with 1500 ms, about 2.05 s and 2.35 s).
+// Semantic VAD has no fixed silence: the model ends the turn when it judges the visitor has finished. OpenAI documents
+// only its longest waits (low 8 s, medium and auto 4 s, high 2 s, when the visitor seems unfinished); a finished
+// sentence ends far sooner. SEMANTIC_END_OF_TURN_MS is therefore an ESTIMATE, not a measurement: low 1500 ms, medium and
+// auto 1000 ms, high 600 ms. If the real end of turn is shorter the line is heard before 2 s; if longer, after it. With
+// Low eagerness the estimate is past both floors, so 2 s is not expected to be met.
+export const HOLD_CUE_FLOOR_MS = 50;
+export const VOICE_MODEL_TIME_TO_SOUND_MS = VOICE_HOLD_LEAD_MS + VOICE_MODEL_HOLD_EXTRA_MS;
+export const SEMANTIC_END_OF_TURN_MS = Object.freeze({ low: 1500, medium: 1000, auto: 1000, high: 600 });
+// The time from the visitor's last word to the voice model's end-of-speech event, for a Realtime turn_detection object.
+// Server VAD with no usable silence_duration_ms falls back to Engage's default 650 ms.
+export const endOfTurnMs = (turnDetection = {}) => turnDetection?.type === 'semantic_vad'
+  ? (SEMANTIC_END_OF_TURN_MS[turnDetection.eagerness] ?? SEMANTIC_END_OF_TURN_MS.medium)
+  : Math.max(0, Number(turnDetection?.silence_duration_ms) || 650);
+// The two cues for one call, in ms after the end-of-speech event: clipMs (recorded clip), modelMs (spoken by the model).
+export const voiceHoldTiming = (turnDetection = {}) => {
+  const endOfTurn = endOfTurnMs(turnDetection);
+  return { endOfTurnMs: endOfTurn, clipMs: Math.max(HOLD_CUE_FLOOR_MS, voiceHoldAfterMs(endOfTurn)), modelMs: Math.max(HOLD_CUE_FLOOR_MS, voiceModelHoldAfterMs(endOfTurn)) };
+};

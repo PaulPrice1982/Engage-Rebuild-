@@ -10,7 +10,7 @@ import {redactCardNumbers} from '../shared/card-data.ts';
 import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 import {conversationTurnDetection,voiceToolsAllowed,type VoiceConversation} from '../shared/voice-conversation-settings.ts';
-import {voiceHoldAfterMs,voiceModelHoldAfterMs,HOLD_ROTATE_MS,HOLD_GAP_MS} from '../shared/holding-lines.mjs';
+import {voiceHoldAfterMs,voiceModelHoldAfterMs,voiceHoldTiming,HOLD_ROTATE_MS,HOLD_GAP_MS} from '../shared/holding-lines.mjs';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -141,14 +141,18 @@ export const FORCED_METADATA={engage:'forced'};
 // when the visitor starts speaking (cancel and clear) and before a forced instant or guarded reply (cancel and clear).
 // A cancel asked for before the holding response's id is known is sent as soon as response.created gives the id.
 // Build 6.1 sequencing (product owner, 16/12/2026): replaces 700 ms. The first holding line is due at the 2 s mark from
-// the visitor's end of speech (holding-lines.mjs voiceHoldAfterMs: 2 s, less the 650 ms end-of-speech silence and the
-// time for the line to start), and only when Live has not begun its answer by then. Further lines then follow in turn
+// the visitor's end of speech (holding-lines.mjs voiceHoldAfterMs: 2 s, less the end-of-turn time and the time for the
+// line to start), and only when Live has not begun its answer by then. Further lines then follow in turn
 // (rotateHolding) until the answer starts.
-// v0.8.1: the line must be HEARD by the 2 s mark. A model-spoken line is cued earlier than a recorded one
-// (voiceModelHoldAfterMs: 550 ms after the end-of-speech event), since the model's first audio takes about 500 ms.
+// v0.8.1: the line must be HEARD by the 2 s mark. A model-spoken line is cued 300 ms earlier than a recorded one
+// (voiceModelHoldAfterMs), since the model's first audio takes about 500 ms.
+// Build 6.2: HOLDING_AFTER_MS is only the fallback default, the cue for Engage's default 650 ms loudspeaker silence:
+// 2000 - 650 - 800 = 550 ms. A call uses its own cue: live-voice.ts passes holdingMs from callHoldTiming (below), worked
+// out from the turn detection the call's session is opened with (owner's Silence duration, LIVE_VOICE_SILENCE_MS or
+// semantic VAD and its eagerness). LIVE_VOICE_HOLDING_MS, when set, wins over both; off (or 0) turns the line off.
 export const HOLDING_AFTER_MS=voiceModelHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
-export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOLDING_MS??'').trim().toLowerCase();if(!raw)return HOLDING_AFTER_MS;if(raw==='off')return 0;
- const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.min(5000,Math.round(n)):HOLDING_AFTER_MS;};
+export const liveVoiceHoldingMs=(fallback:number=HOLDING_AFTER_MS)=>{const raw=String(process.env.LIVE_VOICE_HOLDING_MS??'').trim().toLowerCase();if(!raw)return fallback;if(raw==='off')return 0;
+ const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.min(5000,Math.round(n)):fallback;};
 // Build six speed (2026.12.15): a holding line played in the visitor's browser from a pre-recorded clip (localHolding),
 // so it needs no model round. The server still chooses the line from the same rotation and still decides when one is
 // needed; the browser is told which clip to play through the call's status channel. Used only while the browser has the
@@ -160,11 +164,18 @@ export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOL
 // reply is forced (localHolding.stop()).
 // 50 ms: long enough for a reply that is already decided (a transcript that has arrived with an instant reply or a
 // guard) to stop the cue, short enough that the line is heard within 1 s at p95 with a 500 ms end-of-speech silence.
-// Build 6.1 sequencing: replaces 50 ms (the 2 s mark). v0.8.1: cued 850 ms after the end-of-speech event, so the clip
-// (cue to sound about 350 to 400 ms end to end) is heard at about 1.75 s, by the 2 s mark.
+// Build 6.1 sequencing: replaces 50 ms (the 2 s mark). v0.8.1: cued so the clip (cue to sound about 350 to 400 ms end to
+// end) is heard at about 1.75 s, by the 2 s mark.
+// Build 6.2: LOCAL_HOLDING_AFTER_MS is only the fallback default, the cue for Engage's default 650 ms loudspeaker
+// silence: 2000 - 650 - 500 = 850 ms. A call uses its own cue (callHoldTiming, below); LIVE_VOICE_LOCAL_HOLDING_MS, when
+// set (0 to 2000), wins over it.
 export const LOCAL_HOLDING_AFTER_MS=voiceHoldAfterMs(LIVE_SPEAKER_SILENCE_MS);
-export const liveVoiceLocalHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_LOCAL_HOLDING_MS??'').trim();const n=Number(raw);
- return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):LOCAL_HOLDING_AFTER_MS;};
+export const liveVoiceLocalHoldingMs=(fallback:number=LOCAL_HOLDING_AFTER_MS)=>{const raw=String(process.env.LIVE_VOICE_LOCAL_HOLDING_MS??'').trim();const n=Number(raw);
+ return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):fallback;};
+// Build 6.2: the holding cues for one call, from liveTurnDetection, the same turn detection its session is opened with
+// (holding-lines.mjs voiceHoldTiming). modelMs: a line the model speaks; clipMs: a recorded clip. The env overrides win.
+export const callHoldTiming=(deviceClassName:string,conversation:VoiceConversation={})=>{const timing=voiceHoldTiming(liveTurnDetection(deviceClassName,conversation));
+ return {...timing,modelMs:liveVoiceHoldingMs(timing.modelMs),clipMs:liveVoiceLocalHoldingMs(timing.clipMs)};};
 export type LocalHolding={ready:()=>boolean,play:(line:string)=>boolean,stop:()=>void,ms?:number};
 // localInstant: plays an approved instant reply, word for word, from its pre-recorded clips (every segment must be
 // recorded in this voice); returns false when it cannot, and the reply is then forced through Live as before.
