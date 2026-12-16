@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {memoryService} from './helpers/memory-service.ts';
 import {loadSource} from './helpers/load-source.ts';
 import {configureAnswerCache,memoryAnswerStore,writeAnswer,questionDigest,normaliseQuestion,readEvidence,answerCacheKey} from '../../server/shared/answer-cache.ts';
-import {businessReply,removedQuestion,unsupportedFigures,setInstantReply,instantReplies,renameConflict} from '../../server/shared/instant-replies.ts';
+import {businessReply,removedQuestion,unsupportedFigures,setInstantReply,instantReplies,renameConflict,ownerWritten} from '../../server/shared/instant-replies.ts';
 import {answerCacheIdle,listAnswers} from '../../server/shared/answer-cache.ts';
 import {matchInstantReply,flowEntryFor,liveApprovedTracker,voiceInstantReply,clearAnswerFirstCache} from '../../server/shared/answer-first.ts';
 import {usageHits} from '../../server/shared/usage-hits.ts';
@@ -35,8 +35,8 @@ const WORKSPACE={id:'A',owner_email:'owner@example.invalid',embed_key:'public-ke
 const KNOWLEDGE={KnowledgeSource:[{id:'s1',workspace_id:'A',title:'Price list',status:'ready',approved:true,approved_at:'2026-11-01'},{id:'s2',workspace_id:'B',title:'Other',status:'ready',approved:true}],
  KnowledgeChunk:[{id:'c1',workspace_id:'A',source_id:'s1',position:0,content:'Gowns start at £1,450.\nDo you offer alterations?'},{id:'c2',workspace_id:'B',source_id:'s2',position:0,content:'Prices from £999.'}]};
 
-async function harness(workspace:any=WORKSPACE){
- const {service,tables}=memoryService({Workspace:[structuredClone(workspace),{id:'B',owner_email:'b@example.invalid',embed_key:'public-key-B'}],...structuredClone(KNOWLEDGE),BDConfigVersion:[],Message:[]});
+async function harness(workspace:any=WORKSPACE,extra:any={}){
+ const {service,tables}=memoryService({Workspace:[structuredClone(workspace),{id:'B',owner_email:'b@example.invalid',embed_key:'public-key-B'}],...structuredClone(KNOWLEDGE),BDConfigVersion:[],Message:[],...structuredClone(extra)});
  const store=memoryAnswerStore();configureAnswerCache({store});
  const warmed:any[]=[],recorded:any[]=[];let user:any={email:'owner@example.invalid',role:'user'};
  const {default:handler}=await loadSource('server/functions/manageInstantReplies/entry.ts',{
@@ -264,4 +264,68 @@ test('an owner-written reply with a price not in knowledge is used as written; a
  r=await call({action:'add',question:'How much is a belt?',answer:'Belts are £40.'});
  assert.equal(r.status,200,JSON.stringify(r.data));assert.match(r.data.message,/£40.*used as written, because you wrote it/);
  assert.equal(tables.Workspace[0].instant_replies[0].question,'How much is a belt?');
+});
+
+// v0.91 (release audit of v0.90): a suggestion's drafted answer saved unchanged through Create instant reply is the
+// assistant's draft, not the business's own wording, so the knowledge rule still applies to it.
+test('Create instant reply from a suggestion: an unchanged draft still needs knowledge; the owner\u2019s own wording is used',async(t)=>{
+ t.after(()=>{configureAnswerCache(null);clearAnswerFirstCache();});
+ const proposal=(id:string,answer:string,origin='')=>({id,workspace_id:'A',type:'quick_reply',status:'ready',title:'Alterations',canonical_intent:'How much are alterations?',proposed_answer:answer,answer_origin:origin,
+  knowledge_refs:[{source_id:'s1',quote:'Gowns start at £1,450.'}],revision:1});
+ const {tables,call,service}=await harness(WORKSPACE,{ConversationProposal:[proposal('p1','Alterations are £150.'),proposal('p2','Gowns start at £1,450.'),proposal('p3','Hems are £40.','business')]});
+ const {instantAnswer}=await import('../../server/shared/answer-first.ts');
+ // Unchanged (case, spacing and closing punctuation aside) with a price not in approved knowledge: refused, as in 6.1.
+ let r=await call({action:'add',question:'How much are alterations?',answer:'alterations are   £150',proposalId:'p1'});
+ assert.equal(r.status,400);assert.match(r.data.error,/£150.*not in your approved knowledge/);
+ assert.equal(instantReplies(tables.Workspace[0]).length,0,'nothing is saved');
+ assert.equal(await instantAnswer(service,tables.Workspace[0],{},'How much are alterations?'),null,'and nothing is used');
+ // Edited by the owner: their own wording, used as written.
+ r=await call({action:'add',question:'How much are alterations?',answer:'Alterations start at £150 for a simple hem.',proposalId:'p1'});
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ let row=instantReplies(tables.Workspace[0])[0];
+ assert.deepEqual({status:row.status,source:row.source,proposal:row.proposal_id},{status:'edited',source:'manual',proposal:'p1'});
+ assert.equal((await instantAnswer(service,tables.Workspace[0],{},'How much are alterations?'))?.answer,'Alterations start at £150 for a simple hem.');
+ // Unchanged and backed by knowledge: saved as a reviewed draft with its knowledge, still checked at answer time.
+ r=await call({action:'add',question:'How much is a gown?',answer:'Gowns start at £1,450',proposalId:'p2'});
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ row=instantReplies(tables.Workspace[0]).find((x:any)=>x.question==='How much is a gown?')!;
+ assert.deepEqual({status:row.status,source:row.source,evidence:row.evidence?.[0]?.source_id,fingerprint:!!row.fingerprint},{status:'confirmed',source:'suggestion',evidence:'s1',fingerprint:true});
+ const withdrawn={...tables.Workspace[0]};
+ tables.KnowledgeChunk[0].content='Gowns are priced individually.';clearAnswerFirstCache();
+ assert.deepEqual(await instantAnswer(service,withdrawn,{},'How much is a gown?'),{skipped:'evidence_changed'},'a draft whose price leaves knowledge is not used');
+ // An answer the business supplied itself (Supply answer) is its own wording even when saved unchanged.
+ r=await call({action:'add',question:'How much is a hem?',answer:'Hems are £40.',proposalId:'p3'});
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ row=instantReplies(tables.Workspace[0]).find((x:any)=>x.question==='How much is a hem?')!;
+ assert.equal(row.status,'edited');assert.equal(row.source,'manual');
+});
+
+test('Edit: a stray full stop or capital does not make a drafted reply the owner\u2019s own wording',async(t)=>{
+ t.after(()=>{configureAnswerCache(null);clearAnswerFirstCache();});
+ const drafted={question:'How much is a tiara?',answer:'Tiaras are £60.',status:'confirmed',source:'suggestion',proposal_id:'p7',evidence:[{source_id:'s1'}],fingerprint:'f',updated_at:'2026-12-10T09:00:00.000Z',updated_by:'owner'};
+ const {tables,call,keep}=await harness({...WORKSPACE,instant_replies:[drafted]});
+ let r=await call({action:'edit',question:'How much is a tiara?',newQuestion:'What does a tiara cost?',answer:'tiaras are £60',expectedUpdatedAt:drafted.updated_at});
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ let row=instantReplies(tables.Workspace[0])[0];
+ assert.deepEqual({status:row.status,source:row.source,evidence:row.evidence},{status:'confirmed',source:'suggestion',evidence:[{source_id:'s1'}]});
+ assert.equal(ownerWritten(row),false);
+ r=await call({action:'edit',question:'What does a tiara cost?',answer:'Our tiaras are £60 each.',expectedUpdatedAt:row.updated_at});
+ assert.equal(r.status,200);row=instantReplies(tables.Workspace[0])[0];
+ assert.deepEqual({status:row.status,source:row.source,owner:ownerWritten(row)},{status:'edited',source:'manual',owner:true},'a real rewrite is the owner\u2019s wording');
+ // Saving the assistant's prepared answer unchanged on an automatic row is reviewing it, not writing it.
+ await keep('What are your opening hours?','We are open Tuesday to Saturday.');
+ r=await call({action:'edit',question:'What are your opening hours?',answer:'We are open Tuesday to Saturday',expectedUpdatedAt:''});
+ assert.equal(r.status,200,JSON.stringify(r.data));
+ assert.equal(instantReplies(tables.Workspace[0]).find((x:any)=>x.question==='What are your opening hours?')?.status,'confirmed');
+});
+
+// Restored from the v0.90 change (release audit): another business's knowledge never backs a figure in a drafted reply.
+test('a drafted reply is never backed by another business\u2019s knowledge at answer time',async(t)=>{
+ t.after(()=>{configureAnswerCache(null);clearAnswerFirstCache();});
+ const drafted={question:'How much is a gown?',answer:'Prices from £999.',status:'confirmed',updated_at:'t',updated_by:'owner'};
+ const {tables,service}=await harness({...WORKSPACE,instant_replies:[drafted]});
+ const {instantAnswer}=await import('../../server/shared/answer-first.ts');
+ assert.ok(tables.KnowledgeChunk.some((c:any)=>c.workspace_id==='B'&&c.content.includes('£999')),'workspace B states the figure');
+ assert.deepEqual(await instantAnswer(service,tables.Workspace[0],{},'How much is a gown?'),{skipped:'evidence_changed'});
+ assert.equal(businessReply({instant_replies:[{...drafted,status:'edited',source:'suggestion'}]},'how much is a gown',{approvedText:'Gowns start at £1,450.'}),null);
 });

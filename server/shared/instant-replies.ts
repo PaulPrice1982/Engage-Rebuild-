@@ -26,7 +26,7 @@ export type InstantReplyStatus='confirmed'|'edited'|'removed';
 // same reply: its usage counts, its link to a Conversation Web step and its place on the list carry over, and the old
 // wording is not listed again as a second reply. They are history only; an old wording is never matched to the reply
 // (the business lists it under other ways visitors ask this if it should be).
-export type InstantReply={question:string,answer:string,status:InstantReplyStatus,updated_at:string,updated_by:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import',previous_questions?:string[]};
+export type InstantReply={question:string,answer:string,status:InstantReplyStatus,updated_at:string,updated_by:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import'|'suggestion',previous_questions?:string[]};
 
 export const INSTANT_REPLY_LIMITS={entries:300,question:300,answer:1200};
 const STATUSES=new Set(['confirmed','edited','removed']);
@@ -43,13 +43,20 @@ export function instantReplies(workspace:any):InstantReply[]{
   updated_by:String(row.updated_by||''),
   ...(Array.isArray(row.aliases)&&row.aliases.length?{aliases:row.aliases.map((a:any)=>String(a||'').replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question)).filter(Boolean).slice(0,10)}:{}),
   ...(row.proposal_id?{proposal_id:String(row.proposal_id)}:{}),...(Array.isArray(row.evidence)?{evidence:row.evidence.slice(0,5)}:{}),...(row.fingerprint?{fingerprint:String(row.fingerprint)}:{}),
-  ...(row.source==='manual'||row.source==='import'?{source:row.source}:{}),
+  ...(row.source==='manual'||row.source==='import'||row.source==='suggestion'?{source:row.source}:{}),
   ...(Array.isArray(row.previous_questions)&&row.previous_questions.length?{previous_questions:row.previous_questions.map((a:any)=>String(a||'').replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question)).filter(Boolean).slice(0,10)}:{}),
  }));
 }
 
 // 6.1.1: the business wrote this reply itself (status edited: its own wording on Edit, Add instant reply or an import).
-export const ownerWritten=(reply:any)=>!!reply&&(reply.status==='edited'||reply.source==='manual'||reply.source==='import');
+// A suggestion's drafted answer saved unchanged through Add instant reply is stored as confirmed with source
+// 'suggestion' (v0.91), so it is not owner-written and still needs approved knowledge behind it.
+export const ownerWritten=(reply:any)=>!!reply&&reply.source!=='suggestion'&&(reply.status==='edited'||reply.source==='manual'||reply.source==='import');
+
+// 6.1.1 (v0.91): the same wording, ignoring case, spacing and closing punctuation, so saving a drafted answer with a
+// stray full stop or a changed capital is not counted as the business writing its own reply.
+const wordingKey=(text:any)=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim().replace(/[\s.!?…,;:]+$/u,'');
+export const sameWording=(a:any,b:any)=>wordingKey(a)===wordingKey(b);
 
 // The decision for one question, matched on the normalised wording.
 export function instantReplyFor(workspace:any,normalisedQuestion:string):InstantReply|null{
@@ -86,7 +93,7 @@ export function removedQuestion(workspace:any,normalisedQuestion:string):boolean
 // its other wordings (aliases), the suggestion it came from (proposal_id), its evidence and fingerprint, how it reached
 // the list (source) and its earlier wordings, to which the old question is added when the wording changed. The caller
 // checks first that the new wording is not another reply's question (renameConflict).
-export function setInstantReply(workspace:any,question:string,change:{status:InstantReplyStatus|null,answer?:string,actor:string,now:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import',renameFrom?:string}){
+export function setInstantReply(workspace:any,question:string,change:{status:InstantReplyStatus|null,answer?:string,actor:string,now:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import'|'suggestion',renameFrom?:string}){
  const key=normaliseQuestion(question),fromKey=change.renameFrom!==undefined?normaliseQuestion(change.renameFrom):'';
  const all=instantReplies(workspace);
  const old=fromKey?all.find(row=>normaliseQuestion(row.question)===fromKey)||null:null;

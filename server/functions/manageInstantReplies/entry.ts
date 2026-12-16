@@ -20,11 +20,12 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { collectWarmQuestions, warmEnabled, warmOrigin } from '../../shared/answer-warm.ts';
 import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence, track } from '../../shared/answer-cache.ts';
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
-import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, renameConflict, ownerWritten, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, renameConflict, ownerWritten, sameWording, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { clearWarmCandidates } from '../../shared/instant-match.ts';
 import { scheduleAnswerWarm, schedulePrewarm } from '../../shared/speech-prewarm.ts';
 import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
 import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck, openQuickReplyProposal, acceptWrittenReply } from '../../shared/proposals.ts';
-import { replyProblem, ownWordingNote, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
+import { replyProblem, ownWordingNote, evidenceMessage, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
 import { recordStaffAudit } from '../../shared/staff-audit.ts';
 
 const ANSWER_PREVIEW = 2000;
@@ -115,6 +116,10 @@ async function forgetWordings(workspaceId, wordings) {
   return removed;
 }
 function refreshReplySpeech(service, workspace, droppedWordings = []) {
+  // v0.91: the warm-up candidates held for matching visitor wording to kept answers are read again on the next turn.
+  // clearWarmCandidates has no per-workspace form, so this process's list is cleared for every workspace; each is read
+  // again once (instant-match.ts is left unchanged here, as another branch is changing it).
+  try { clearWarmCandidates(); } catch { /* nothing held */ }
   if (droppedWordings.length) track(forgetWordings(workspace.id, droppedWordings).catch(() => { console.error('Kept answers for an old instant reply wording could not be removed.'); }));
   // A stand-in speech module (tests) may not provide schedulePrewarm.
   if (typeof schedulePrewarm === 'function') {
@@ -185,16 +190,24 @@ export default async function (req) {
         // 2026.12.16 gaps: saved from a suggestion's Create instant reply, the suggestion is accepted in the same locked
         // write, so it does not stay open in Suggested quick replies.
         const proposal = body.proposalId ? await openQuickReplyProposal(service, workspace, String(body.proposalId)) : null;
-        const instant_replies = setInstantReply(latest, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual', ...(proposal ? { proposal_id: proposal.id } : {}) });
+        // v0.91 (release audit of v0.90): a suggestion's drafted answer saved unchanged is the assistant's draft, not the
+        // business's own wording. It is stored as a reviewed draft (confirmed, source 'suggestion', with the
+        // suggestion's knowledge and the current evidence fingerprint) and must be backed by approved knowledge, as in
+        // 6.1. An answer the business supplied itself (answer_origin 'business', Supply answer) or changed here is its
+        // own wording and is used as written.
+        const drafted = !!proposal && proposal.answer_origin !== 'business' && sameWording(answer, proposal.proposed_answer);
+        if (drafted && !check.ok) return { refused: Response.json({ error: evidenceMessage(check), unsupported: [...check.figures, ...check.claims] }, { status: 400 }) };
+        const draftedFields = drafted ? { status: 'confirmed', source: 'suggestion', evidence: (proposal.knowledge_refs || []).slice(0, 5).map((r) => ({ source_id: r.source_id, quote: String(r.quote || '').slice(0, 300) })), fingerprint: (await readEvidence(service, workspace.id)).fingerprint } : { status: 'edited', source: 'manual' };
+        const instant_replies = setInstantReply(latest, question, { ...draftedFields, answer, aliases, actor: String(user.email || ''), now, ...(proposal ? { proposal_id: proposal.id } : {}) });
         await service.entities.Workspace.update(workspace.id, { instant_replies, instant_reply_version: (Number(latest.instant_reply_version) || 0) + 1 });
         if (proposal) await acceptWrittenReply(service, proposal, { question, answer, actor: String(user.email || '') });
-        return { instant_replies, latest };
+        return { instant_replies, latest, drafted };
       });
       if (added.refused) return added.refused;
       const { instant_replies } = added;
       if (user.role === 'admin') await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_add', after: { question }, reason: 'Instant reply added for the customer' }).catch(() => {});
       refreshReplySpeech(service, workspace);
-      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.' + (note ? ' ' + note : ''), ...(note ? { unsupported: [...check.figures, ...check.claims] } : {}), items: await listItems(service, { ...added.latest, instant_replies }) });
+      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.' + (note && !added.drafted ? ' ' + note : ''), ...(note && !added.drafted ? { unsupported: [...check.figures, ...check.claims] } : {}), items: await listItems(service, { ...added.latest, instant_replies }) });
     }
 
     // v0.7: a CSV of questions and answers. The file is checked here for type and size only, then read in a background
@@ -290,8 +303,13 @@ export default async function (req) {
       // Status: a reviewed reply whose answer is unchanged stays reviewed, with the evidence it was reviewed against;
       // a new answer is the business's own wording. Its other wordings, the suggestion it came from and how it reached the
       // list are kept (setInstantReply renameFrom).
-      const same = !!before && before.answer === answer;
-      change = { status: same && before.status === 'confirmed' ? 'confirmed' : 'edited', answer, aliases, renameFrom: item.question, ...(same ? {} : { evidence: undefined, fingerprint: undefined }) };
+      // v0.91: compared ignoring case, spacing and closing punctuation (sameWording), so a stray full stop does not turn a
+      // drafted reply into the business's own wording. Saving the assistant's prepared answer unchanged on a row with no
+      // decision yet is reviewing it, so it is stored as reviewed (confirmed) and still needs approved knowledge.
+      const same = before ? sameWording(before.answer, answer) : !!item.kept && sameWording(item.kept_answer, answer);
+      const status = same && (!before || before.status === 'confirmed') ? 'confirmed' : 'edited';
+      // A drafted suggestion the business now rewrites becomes its own wording (source 'suggestion' is drafts only).
+      change = { status, answer, aliases, renameFrom: item.question, ...(same ? {} : { evidence: undefined, fingerprint: undefined }), ...(status === 'edited' && before?.source === 'suggestion' ? { source: 'manual' } : {}) };
       const keep = new Set([newKey, ...aliases.map((a) => normaliseQuestion(a))]);
       dropped = [item.question, ...(before?.aliases || [])].filter((text) => !keep.has(normaliseQuestion(text)));
     } else if (body.action === 'remove') {
