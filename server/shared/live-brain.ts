@@ -14,7 +14,7 @@
 // Accuracy: lookups only. Live may only state facts, figures, sizes, prices and availability that a lookup returned in
 // this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
-import {helpfulFirst,workspacePace} from './pace.ts';
+import {helpfulFirst,workspacePace,followUpTopics} from './pace.ts';
 import {APPROVED_SCOPE_POLICY} from './approved-scope.ts';
 import {VOICE_HOLDING_LINES} from './holding-lines.mjs';
 import {UK_ACCENT} from './tenant-preferences.mjs';
@@ -102,7 +102,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  // Build six: Helpful first (shared/pace.ts) words the push lines as help-first lines. Book actively
  // keeps every line below byte for byte as it was.
  const helpful=helpfulFirst({...(workspace?.assistant_behaviour||{}),...(behaviour||{}),pace:behaviour?.pace||workspacePace(workspace),goal});
- const toGoal=helpful?' Ask at most one question at a time, and only when it helps the visitor with what they asked.':' Ask one question at a time, and move the conversation towards the visitor\'s goal.';
+ const toGoal=helpful?' Ask one question at a time, about the visitor and what they need, never to push a booking.':' Ask one question at a time, and move the conversation towards the visitor\'s goal.';
  // The name the business gave its assistant (Assistant screen) is the name it answers to.
  const named=clean(workspace?.agent_name,60);
  const agentName=/^(the )?(ai )?assistant$/i.test(named)?'':named;
@@ -145,7 +145,8 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(helpful?APPROVED_ANSWER_RETURN_HELPFUL:APPROVED_ANSWER_RETURN);
  // Build six: Helpful first. The server decides each turn whether a qualifying question is allowed (THIS TURN below).
- if(helpful)lines.push(HELPFUL_FIRST_RULE);
+ // Build 6.1: with a short line on what a good follow-up is about in this business's sector.
+ if(helpful)lines.push(HELPFUL_FIRST_RULE+' Good topics here: '+followUpTopics(workspace?.sector)+'.');
  // v0.7 live END
  // Booking options (09/12/2026): in a voice call the button goes in the chat and the address is never spoken.
  if(booking?.method==='booking_link')lines.push(channel==='voice'?VOICE_LINK_RULE:'This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen. Never write out the web address.');
@@ -320,6 +321,6 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
 // v0.7 live START
 export const APPROVED_ANSWER_RETURN='AFTER AN APPROVED ANSWER: if the visitor was part-way through the conversation, give the answer, then return to the step they were on in the same reply: ask the question that is still outstanding, or the next step\'s question, unless they have asked you to stop or only want answers. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
 // Build six: the same rule under Helpful first, without the push back into the flow.
-export const APPROVED_ANSWER_RETURN_HELPFUL='AFTER AN APPROVED ANSWER: give the answer in full. Only ask a question afterwards if THIS TURN allows one. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
-export const HELPFUL_FIRST_RULE='HELPFUL FIRST: help the visitor with what they ask and let them lead. Do not ask qualifying questions or offer a booking, callback or appointment until they show they are interested (they ask about booking, appointments, availability or prices, or say they want to visit, try or buy), or THIS TURN allows a question. Offer a booking at most once in a conversation unless they ask. When they ask to book, call booking_options straight away.';
+export const APPROVED_ANSWER_RETURN_HELPFUL='AFTER AN APPROVED ANSWER: give the answer in full, then ask one relevant follow-up question as HELPFUL FIRST describes. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+export const HELPFUL_FIRST_RULE='HELPFUL FIRST: help with what they ask, then keep it a conversation: end most replies with one short, relevant question of your own, chosen for what they have told you, where they are in their decision, how they feel (anxious, excited, worried about budget or short of time: respond to that first) and this business\'s sector, worded naturally and never the same way twice. Never ask what they have already told you, never two questions at once, no interrogation, and none when they are wrapping up. Do not offer a booking, callback or appointment until they show interest (they ask about booking, availability or prices, or say they want to visit, try or buy), or THIS TURN allows an offer. Offer a booking at most once unless they ask. When they ask to book, call booking_options straight away.';
 // v0.7 live END

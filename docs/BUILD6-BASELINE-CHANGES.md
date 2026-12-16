@@ -53,6 +53,24 @@ Each was reviewed in the diff between the Book actively and Helpful first runs:
 9. An unedited sector template script is given its help-first wording: "When the visitor is ready, or asks, offer ...".
    A script the business has written or edited is unchanged.
 
+### Build 6.1 (2026.12.16v0.9): Helpful first asks its own follow-up question again
+
+Items 1, 4, 5, 7 and 8 above made Helpful first answer only. Reported on the TDR pilot: it no longer held a
+conversation. evaluation/model-input-baseline-helpful-first.json was rewritten with these intended changes; the plain
+and Book actively baselines are unchanged (both PASS, 25 cases, 136 model requests):
+
+- HELPFUL FIRST now says to end most replies with one short, relevant question of the assistant's own, chosen for
+  what the visitor said, where they are in their decision, how they feel and the business's sector, worded naturally;
+  never re-asking, never two at once, none when the visitor is wrapping up. A short line of good topics for the
+  sector follows it (pace.ts followUpTopics). The booking offer is still paced and made at most once.
+- Item 1 becomes "Ask one question at a time, about the visitor and what they need, never to push a booking."
+- Item 5 becomes "give the answer in full, then ask one relevant follow-up question as HELPFUL FIRST describes."
+- Item 7: the "Do not ask a qualifying question" line becomes "Answer first. Then ask one short follow-up question of
+  your own ... (not a booking offer, not contact details), unless they are wrapping up." Next-step and answer-only
+  turns are unchanged.
+- Item 8 is reversed: "Lovely. When is the wedding?" is kept, so bridal-reply-to-own-question has its session.update
+  back (136 requests). Only a booking or callback offer is removed from a reply.
+
 The bridal preset (server/content/bridal-preset.json) is unchanged in this build. Removing its starter replies' booking
 questions would also change existing workspaces.
 
