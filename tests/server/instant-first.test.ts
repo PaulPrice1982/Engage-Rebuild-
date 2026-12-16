@@ -853,7 +853,7 @@ test('6.1.1 sources: a Conversation Web record never shows an internal route or 
   nodes:[{id:'n_a1',purpose:'Answer price questions'},{id:'n_b2',purpose:''},{id:'n_c3',label:'Wedding date'}]};
  assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_a1'}),'Pricing: Answer price questions');
  assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_c3'}),'Pricing: Wedding date');
- assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_b2'}),'Pricing: step 2','a step with no name or purpose is numbered');
+ assert.equal(webStepRecord(graph,{route:'pricing_route_x1',node:'n_b2'}),'Pricing: Unnamed step','a step with no name or purpose is an unnamed step, never numbered across flows');
  assert.equal(webStepRecord(graph,{route:'nolabel_r9',node:'gone_z7'}),'Unnamed route: Unnamed step');
  assert.equal(webStepRecord(graph,{route:'missing_r0'}),'Unnamed route: Unnamed step');
  for(const [route,node] of [['pricing_route_x1','n_b2'],['nolabel_r9','gone_z7'],['missing_r0','']])
