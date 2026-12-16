@@ -20,7 +20,8 @@ import {matchInstantReply,approvedAnswerSaid} from '../../server/shared/answer-f
 import {businessContext} from '../../server/shared/instant-match.ts';
 import {usageHits,usageKey,londonMonth,turnUses,instantReplyDigest} from '../../server/shared/usage-hits.ts';
 import {memoryService} from './helpers/memory-service.ts';
-import {messageSourceLabel} from '../../server/shared/message-source.mjs';
+import {messageSourceLabel,replySourceView,ukDateTime,SOURCE_NOT_RECORDED,NO_SINGLE_RECORD} from '../../server/shared/message-source.mjs';
+import {visitorSafe} from '../../server/shared/visitor-safe.ts';
 import {previewImport,applyImport,readInstantReplyCsv} from '../../server/shared/instant-reply-import.ts';
 import {runTurn} from '../../server/shared/live-brain.ts';
 import {responsiveness,answerSource} from '../../server/shared/responsiveness.ts';
@@ -791,4 +792,59 @@ test('voice: the 15 second heartbeat refreshes the approved answers, and ends th
  assert.equal(await voiceHeartbeatTick({access:async()=>{throw Error('down');},valid:async()=>true,switchedOff:()=>{},close:()=>events.push('closed'),refresh:async()=>true}),'closed');
  assert.deepEqual(events,['switched_off','closed','closed','closed']);
  clearAnswerFirstCache();
+});
+
+// Build 6.1 (2026.12.16, defect: "the portal shows what the visitor said and what the agent replied, but no longer shows
+// where each reply came from"). Every stored reply carries reply_source {area, record, at} for the business's
+// Conversations view; what the visitor receives never carries it or any source title.
+const visitorSees=(data:any)=>JSON.stringify(visitorSafe(data));
+test('6.1 sources: an Instant Reply is stored with its area, its question and the time; the visitor payload has neither',()=>withLive(async()=>{
+ const {calls,modules}=stubs();const ctx=await tdr(modules);throwingLive(calls);
+ const result=await ask(ctx,'Are refreshments available during the visit?');
+ assert.equal(result.status,200);
+ const saved=lastAgent(ctx);
+ assert.equal(saved.reply_source?.area,'instant');assert.equal(saved.reply_source.record,REFRESHMENTS[0]);assert.ok(Number.isFinite(Date.parse(saved.reply_source.at)));
+ const view:any=replySourceView(saved);
+ assert.equal(view.area,'Instant Replies');assert.equal(view.record,REFRESHMENTS[0]);assert.match(view.when,/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
+ assert.ok(!visitorSees(result.data).includes('reply_source')&&!visitorSees(result.data).includes(REFRESHMENTS[0]),'the visitor is not told which reply answered');
+}));
+test('6.1 sources: a Live reply from knowledge is stored with Knowledge and the document; the visitor payload names no document',()=>withLive(async()=>{
+ const calls={search:0,live:0};
+ const modules={'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',
+  search:()=>{calls.search++;return [{id:'chunk-t',source_id:'source-1',source_title:'TDR-Bridal-Detent-Engage-Knowledge.pdf',content:TDR_KNOWLEDGE}];}})}};
+ const ctx=await tdr(modules);knowledgeLive(calls,'Yes, bridesmaid dresses are available from the Maids collection.');
+ const result=await ask(ctx,'Do you have bridesmaid dresses?');
+ assert.equal(result.status,200);
+ const saved=lastAgent(ctx);
+ assert.deepEqual([saved.reply_source?.area,saved.reply_source?.record],['knowledge','TDR-Bridal-Detent-Engage-Knowledge.pdf']);
+ assert.deepEqual([(replySourceView(saved) as any).area,(replySourceView(saved) as any).record],['Knowledge','TDR-Bridal-Detent-Engage-Knowledge.pdf']);
+ const seen=visitorSees(result.data)+result.released.map(visitorSees).join('');
+ assert.ok(!seen.includes('TDR-Bridal-Detent-Engage-Knowledge.pdf')&&!seen.includes('reply_source'),'no source title or source record reaches the visitor');
+}));
+test('6.1 sources: Live saying a reviewed reply is Instant Replies with its question; Live in its own words is a general answer with no single record',()=>withLive(async()=>{
+ const {modules}=stubs();const ctx=await tdr(modules);
+ useLiveTurn(async()=>({reply:REFRESHMENTS[1],calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our refreshments are available during the visit.');
+ assert.deepEqual([lastAgent(ctx).reply_source?.area,lastAgent(ctx).reply_source?.record],['instant',REFRESHMENTS[0]]);
+ useLiveTurn(async()=>({reply:'Congratulations on your engagement!',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'I just got engaged!');
+ const view:any=replySourceView(lastAgent(ctx));
+ assert.equal(lastAgent(ctx).reply_source?.area,'general');assert.deepEqual([view.area,view.record],['General answer',NO_SINGLE_RECORD]);
+}));
+test('6.1 sources: a spoken Instant Reply is stored with its question; older transcripts show "Source not recorded"; times are UK DD/MM/YYYY HH:MM',async()=>{
+ const tables:any={Message:[],Conversation:[{id:'conv-1',message_count:0}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),created_date:new Date().toISOString(),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const live:any={state:readState({}),ops:[],bd:null,keptBd:null,form:null,formShown:false,formDirty:false,sources:new Set(),evidence:new Set(),turnSources:[]};
+ const hooks=voiceInstantHooks({workspace:()=>({id:'ws',owner_email:'owner@example.invalid',...WORKSPACE}),approved:()=>APPROVED,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work()});
+ const returned=await hooks.saveInstant({instant:hooks.instant(QUESTION),text:QUESTION,message:{id:'visitor-1'},timings:{answer_ready_ms:250}});
+ const saved=tables.Message.at(-1);
+ assert.deepEqual([saved.reply_source?.area,saved.reply_source?.record],['instant',QUESTION]);
+ assert.ok(!visitorSees(returned).includes(QUESTION)&&!visitorSees(returned).includes('reply_source'));
+ // A reply stored before 6.1 with nothing to go on, and one whose knowledge titles were stored.
+ const old:any=replySourceView({role:'agent',content:'Hello',created_date:'2026-12-15T09:05:00.000Z'});
+ assert.equal(old.recorded,false);assert.equal(old.record,SOURCE_NOT_RECORDED);assert.equal(old.when,'15/12/2026 09:05');
+ assert.deepEqual((({area,record})=>[area,record])(replySourceView({role:'agent',sources:['Prices'],created_date:'2026-06-01T12:00:00.000Z'}) as any),['Knowledge','Prices']);
+ assert.equal(ukDateTime('2026-06-01T12:00:00.000Z'),'01/06/2026 13:00','British Summer Time');
+ assert.equal(replySourceView({role:'visitor',content:'Hi'}),null,'a visitor message has no source line');
 });

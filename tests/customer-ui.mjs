@@ -4,7 +4,7 @@ import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import {dateWords,dateTimeWords} from '../src/lib/dateWords.js';
 import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
 // Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
-import {messageSourceLabel} from '../server/shared/message-source.mjs';
+import {messageSourceLabel,replySourceView} from '../server/shared/message-source.mjs';
 import {colourProblems} from '../server/shared/widget-colours.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,6 +81,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,messageSourceLabel,
+ // Build 6.1: Conversations shows each reply's source with the shared replySourceView; the real one is used.
+ replySourceView,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
  // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
@@ -976,6 +978,30 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  await flush();await flush();await flush();pv=paged.render({workspace:cws});
  check(pageCalls.some(c=>c.body.cursor==='n2'),'deleting the last loaded conversation loads the next page');
  check(!words(pv).includes('No conversations yet')&&words(pv).includes('Question 80')&&words(pv).includes('Question 81'),'the next page is shown instead of No conversations yet');
+}
+// Build 6.1 (2026.12.16, defect: Conversations no longer showed where each reply came from): under each assistant reply
+// the portal shows its source area, the record and the date and time in UK form; a reply stored before 6.1 with nothing
+// to go on says "Source not recorded"; a visitor message has no source line.
+{
+ const sourceInvoke=async(name,body)=>body.action==='messages'?{data:{items:[
+  {id:'s1',role:'visitor',content:'Will my dress fit if I lose weight?',created_date:'2026-12-16T10:00:00.000Z'},
+  {id:'s2',role:'agent',content:'Yes, alterations are included.',created_date:'2026-12-16T10:00:02.000Z',reply_source:{area:'instant',record:'What happens if I lose or gain weight before my wedding?',at:'2026-12-16T10:00:02.000Z'}},
+  {id:'s3',role:'agent',content:'Dresses run from £900.',created_date:'2026-12-16T10:01:00.000Z',sources:['Price guide'],reply_source:{area:'knowledge',record:'Price guide',at:'2026-12-16T10:01:00.000Z'}},
+  {id:'s4',role:'agent',content:'They start at £1,200. When is the wedding?',created_date:'2026-06-02T15:30:00.000Z',reply_source:{area:'web',record:'Pricing: Answer price questions',at:'2026-06-02T15:30:00.000Z'}},
+  {id:'s5',role:'agent',content:'Congratulations!',created_date:'2026-12-16T10:03:00.000Z',reply_source:{area:'general',record:'',at:'2026-12-16T10:03:00.000Z'}},
+  {id:'s6',role:'agent',content:'An older reply.',created_date:'2026-12-14T09:00:00.000Z'}]}}:{data:{items:[{id:'cs',preview:'Will my dress fit',updated_date:'2026-12-16T10:00:00.000Z',message_count:6}],nextCursor:null}};
+ const panel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:sourceInvoke}}});
+ const sws={id:'tenant-s'};panel.render({workspace:sws});await flush();await flush();panel.render({workspace:sws});await flush();await flush();
+ const view=panel.render({workspace:sws});
+ const lines=nodes(view).filter(n=>n.type==='p'&&'data-reply-source' in n.props).map(words);
+ check(lines.length===5,'every assistant reply has a source line and the visitor message has none');
+ check(lines[0]==='Source: Instant Replies · What happens if I lose or gain weight before my wedding? · 16/12/2026 10:00','an Instant Reply shows its area, its question and the UK date and time');
+ check(lines[1]==='Source: Knowledge · Price guide · 16/12/2026 10:01','a knowledge reply shows the document');
+ check(lines[2]==='Source: Conversation Web · Pricing: Answer price questions · 02/06/2026 16:30','a Conversation Web reply shows the route and step, in UK summer time');
+ check(lines[3]==='Source: General answer · General answer, no single record · 16/12/2026 10:03','a reply with no single record says so plainly');
+ check(lines[4]==='Source not recorded · 14/12/2026 09:00','an older reply without source data says Source not recorded, with nothing broken');
+ const area=nodes(view).find(n=>n.props&&'data-reply-source-area' in n.props),time=nodes(view).find(n=>n.type==='time'&&'data-reply-source-time' in n.props);
+ check(words(area)==='Instant Replies'&&time.props.dateTime==='2026-12-16T10:00:02.000Z','the area and the machine-readable time are marked up for the source line');
 }
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
