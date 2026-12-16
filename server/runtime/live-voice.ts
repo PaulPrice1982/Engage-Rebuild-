@@ -66,7 +66,7 @@ import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/li
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveConfirmsSpeech,liveNoiseReduction} from './live-brain-voice.ts';
 // Build 6.1.1: phones on their own loudspeaker confirm real words before the answer is stopped or a reply starts.
-import {isPhoneDevice,createSpeechConfirmGate,realWords,PHONE_TURN} from '../shared/phone-voice.ts';
+import {isPhoneDevice,createSpeechConfirmGate,confirmedSpeech,PHONE_TURN} from '../shared/phone-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
 import {createLocalClips} from '../shared/local-voice-clips.ts';
@@ -357,7 +357,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   entry.applyFormField=(type:string)=>{const next=['email','phone'].includes(type)?type:'';if(!semantic||next===(entry.spellingField||''))return;entry.spellingField=next;sendProvider({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:turnDetection(profile,{spelling:!!next,tuning})}}}});};
   if(realtimeSpeech)transcriptRouter=createRealtimeTranscriptRouter({
    controller:semantic?{interrupt:()=>{},transcript:(text:string)=>{bargeIn.transcript(text);gate.transcript(text);return Promise.resolve();}}
-    :phoneBridal?{interrupt:()=>{},transcript:(text:string)=>{if(!realWords(text))return Promise.resolve();realtimeSpeech.interrupt(true);entry.speech?.interrupt();entry.controller.interrupt();return entry.controller.transcript(text);}}:entry.controller,deferInterrupt:semantic||phoneBridal,
+    :phoneBridal?{interrupt:()=>{},transcript:(text:string)=>{if(!confirmedSpeech(text,null))return Promise.resolve();realtimeSpeech.interrupt(true);entry.speech?.interrupt();entry.controller.interrupt();return entry.controller.transcript(text);}}:entry.controller,deferInterrupt:semantic||phoneBridal,
    // Whether the assistant was speaking is captured before this speech changes the state to listening.
    onSpeech:()=>{entry.speakingAtSpeechStart=speaking();entry.turnStats.speechStarted(entry.speakingAtSpeechStart);if(semantic)bargeIn.speechStarted();else if(!phoneBridal){realtimeSpeech.interrupt(false);entry.speech?.interrupt();}entry.audioError='';entry.voiceState='listening';},
    onFailure:()=>{entry.audioError='I didn’t catch the full question. Please try again or type it here.';entry.voiceState='listening';},

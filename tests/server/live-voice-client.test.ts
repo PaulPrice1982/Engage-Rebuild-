@@ -334,13 +334,13 @@ test('6.1 sequencing: holding lines in one wait play one at a time, never repeat
 });
 
 // Build 6.1.1: phones. A tap, a scroll or noise does nothing on a phone; sustained voice over the answer stops it at once.
-import {createTouchGuard,createVoiceCheck,realWords as clientRealWords,createVoiceDebug} from '../../src/lib/phoneVoice.js';
+import {createTouchGuard,createVoiceCheck,realWords as clientRealWords,createVoiceDebug,createMicLevel} from '../../src/lib/phoneVoice.js';
 import {realWords as serverRealWords} from '../../server/shared/phone-voice.ts';
 test('6.1.1 touch guard: a touch, a scroll and the 300 ms after it count as touching; the microphone is never muted',()=>{
  let clock=0;const listeners={};const target={addEventListener(name,fn){listeners[name]=fn;},removeEventListener(name){delete listeners[name];}};
  const guard=createTouchGuard({target,now:()=>clock});
  assert.equal(guard.active(),false);
- listeners.touchstart();clock=5000;assert.equal(guard.active(),true,'finger down, however long');
+ listeners.touchstart();clock=2900;assert.equal(guard.active(),true,'finger down');listeners.touchmove();clock=5000;assert.equal(guard.active(),true,'finger down and moving, however long (v0.101: a still finger goes stale after 3 s)');
  listeners.touchend();clock=5299;assert.equal(guard.active(),true);clock=5300;assert.equal(guard.active(),false,'300 ms after');
  listeners.scroll();clock=5500;assert.equal(guard.active(),true,'momentum scrolling');clock=5900;assert.equal(guard.active(),false);
  listeners.pointerdown({pointerType:'mouse'});assert.equal(guard.active(),false,'a mouse is not a touch');
@@ -405,4 +405,15 @@ test('6.1.1 phone: voice over the answer stops it at once; under a touch it does
  t.send({type:'session.created'});t.send({type:'output_audio_buffer.started'});t.send({type:'input_audio_buffer.speech_started'});await tick(1000);
  assert.equal(t.confirmations(),0,'scrolling while the assistant talks is not an interruption');assert.equal(t.state.player.muted,false);
  c2.close();
+});
+test('6.1.1 v0.101 (audit): a lost touch end cannot latch the guard; leaving the page ends a touch; the check uses the shared audio context',()=>{
+ let clock=0;const listeners={};const target={addEventListener(name,fn){listeners[name]=fn;},removeEventListener(){}};
+ const guard=createTouchGuard({target,now:()=>clock});
+ listeners.touchstart();clock=2000;assert.equal(guard.active(),true);clock=3001;assert.equal(guard.active(),false,'no touch event for 3 s: stale');
+ listeners.touchmove();assert.equal(guard.active(),true);listeners.pagehide();clock=3400;assert.equal(guard.active(),false,'pagehide ends it');
+ listeners.touchstart();listeners.blur();clock=3800;assert.equal(guard.active(),false,'blur ends it');
+ let made=0;const nodes=[];const shared={state:'running',createMediaStreamSource:()=>{const n={connect(){},disconnect(){nodes.push('source');}};return n;},createAnalyser:()=>({fftSize:0,connect(){},disconnect(){nodes.push('analyser');},getFloatTimeDomainData(d){d.fill(0.1);}}),close(){made=-1;}};
+ const meter=createMicLevel({},{sharedAudioContext:()=>{made++;return shared;}});
+ assert.equal(made,1);assert.equal(meter.state,'running');assert.ok(Math.abs(meter.level()-0.1)<1e-6);
+ meter.dispose();assert.deepEqual(nodes,['source','analyser']);assert.equal(made,1,'the shared context is not closed');
 });

@@ -695,10 +695,11 @@ test('6.1.1 confirm gate: voice confirmed by the phone stops the answer before t
  assert.equal(g.types().at(-1),'input_audio_buffer.speech_started','the brain now knows the visitor is speaking');
  g.gate.handle({type:'output_audio_buffer.cleared'});
  g.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'q',audio_end_ms:3000});
- assert.equal(g.types().at(-1),'input_audio_buffer.speech_stopped','confirmed speech passes straight on');
+ assert.equal(g.types().includes('input_audio_buffer.speech_stopped'),false,'v0.101: the end of speech still waits for the decision');
  g.gate.handle({type:'input_audio_buffer.committed',item_id:'q'});
  g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'q',transcript:''});
- assert.deepEqual(g.sent.slice(2),[{type:'response.create'}],'the answer was stopped, so the call does not fall silent even when no words came');
+ assert.deepEqual(g.sent.slice(2),[{type:'response.create'}],'the answer was stopped by 1600 ms of voice, so the call does not fall silent even when no words came');
+ assert.deepEqual(g.types().slice(-3),['input_audio_buffer.speech_stopped','input_audio_buffer.committed','conversation.item.input_audio_transcription.completed']);
  // Without a stopped answer, voice that turns out to have no words is dropped.
  const n=phoneGate();n.gate.handle({type:'input_audio_buffer.speech_started',item_id:'x',audio_start_ms:0});n.gate.confirmVoice();
  n.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'x',audio_end_ms:1200});
@@ -724,4 +725,27 @@ test('6.1.1 the brain behind the gate: a forced instant reply still replaces Liv
  await new Promise(r=>setTimeout(r,200));assert.equal(sent.some(e=>e.response?.metadata?.kind==='holding'),false,'not yet: 300 ms of the wait are left');
  await new Promise(r=>setTimeout(r,250));assert.equal(sent.some(e=>e.response?.metadata?.kind==='holding'),true,'cued at the 1000 ms mark from the end of speech');
  brain.close();
+});
+
+test('6.1.1 v0.101 (audit): TV and room noise transcribed as "Thank you" or "you" does not barge in; a short wordless stop asks for nothing',()=>{
+ for(const text of ['Thank you.','you','Thanks for watching!','Bye.','Thank you very much.'])assert.equal(confirmedSpeech(text,450),false,text);
+ assert.equal(confirmedSpeech('Thank you.',900),true,'said for 800 ms or more it is the visitor');
+ assert.equal(confirmedSpeech('Thank you.',450,{voiceConfirmed:true}),true,'or the phone heard voice');
+ assert.equal(confirmedSpeech('Thank you.',null),false,'unknown length: noise');
+ assert.equal(confirmedSpeech('Okay.',250),true,'a quick "okay" is a real answer');assert.equal(confirmedSpeech('Thank you, that is lovely',450),true);
+ const g=phoneGate();
+ g.gate.handle({type:'response.created',response:{id:'r1'}});g.gate.handle({type:'output_audio_buffer.started',response_id:'r1'});
+ g.segment('tv',1000,2450);// 400 ms of sound
+ g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'tv',transcript:'Thank you.'});
+ assert.deepEqual(g.sent,[{type:'conversation.item.delete',item_id:'tv'}],'no cancel, no clear, no reply');
+ // A stop by the phone's voice check that was short and wordless (a host-page scroll the iframe could not see).
+ g.gate.handle({type:'input_audio_buffer.speech_started',item_id:'s',audio_start_ms:5000});g.gate.confirmVoice();
+ g.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'s',audio_end_ms:6500});// 450 ms
+ g.gate.handle({type:'input_audio_buffer.committed',item_id:'s'});
+ g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'s',transcript:''});
+ assert.deepEqual(g.sent.slice(1),[{type:'response.cancel'},{type:'output_audio_buffer.clear'},{type:'conversation.item.delete',item_id:'s'}],'nothing regenerated');
+ assert.equal(g.types().includes('input_audio_buffer.speech_stopped'),false,'no holding line is armed for it');
+ // A transcript whose segment is no longer held still gets a reply when it has words.
+ const e=phoneGate();e.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'gone',transcript:'Do you open on Sundays?'});
+ assert.deepEqual(e.sent,[{type:'response.create'}]);assert.equal(e.types().at(-1),'conversation.item.input_audio_transcription.completed');
 });
