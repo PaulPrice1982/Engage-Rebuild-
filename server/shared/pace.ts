@@ -2,10 +2,13 @@
 //
 // helpful_first (the default for workspaces created from build six on, which carry assistant_pace 'helpful_first'
 // from customer-onboarding.ts, and for any workspace whose customer chooses it): the assistant helps first and earns the
-// right to qualify. Enforced here, in code, on every channel:
-//  1. no qualifying question (question bank or flow follow-up) until the visitor shows buying intent (asks about booking,
-//     appointments, availability, prices or costs, or says they want to visit, try or buy) or has asked 3 questions;
-//  2. at most one qualifying question every PACE_GAP visitor turns;
+// right to push. It answers first, then asks one short, relevant follow-up question of its own (build 6.1). Enforced
+// here, in code, on every channel:
+//  1. the business's own qualifying push (the question bank's next question as an instruction, a repeated unanswered
+//     question) waits until the visitor shows buying intent (asks about booking, appointments, availability, prices or
+//     costs, or says they want to visit, try or buy) or has asked 3 questions; the assistant's own conversational
+//     follow-up question is never held by this rule;
+//  2. at most one such paced question every PACE_GAP visitor turns;
 //  3. the booking or callback offer (handoff_interest) is made at most once per conversation unless the visitor asks;
 //  4. after a decline, no further offers (bd_handoff 'declined', unchanged);
 //  5. a visitor asking to book is always served at once (booking options or the form), whatever the pace.
@@ -90,7 +93,9 @@ export function pacePatch({behaviour,conversation,turn,asked,offer,intent,paced}
 
 // A trailing qualifying question or booking offer in a reply, removed when the pace does not allow one this turn. The
 // reply is kept as it is when nothing would be left.
-const OFFER=/\b(?:book|booking|appointment|consultation|arrange|call(?:\s?back)?|ring you|contact you|in touch|pop in|come in|visit)\b/i;
+// Build 6.1: offer wording only. "visit", "come in", "pop in" and "in touch" also appear in conversational questions
+// ("Have you had a chance to visit any other boutiques?") and are no longer treated as an offer.
+const OFFER=/\b(?:book|booking|appointments?|consultations?|call ?back|callback|arrange (?:a |an )?(?:time|call|visit|fitting|appointment|consultation)|arrange (?:that|this|it) for you|ring you|contact you)\b/i;
 export function withoutPacedQuestion(text:string,{isQualifying}:{isQualifying:(sentence:string)=>boolean}){
  const parts=String(text||'').trim().split(/(?<=[.?!])\s+/);
  const last=parts.at(-1)||'';
