@@ -905,3 +905,21 @@ test('6.1.1 page links: bare host-and-path addresses are checked, with no debris
  const on=cards.withoutOutsideLinks('Rentals at evil.example/hire and '+host+'/lace-gowns.',WS('A')).text;
  assert.ok(!on.includes('evil.example')&&on.includes(host+'/lace-gowns'),'Cards on: a bare address on another site is removed, the own domain stays: '+on);
 });
+
+// 2026.12.16v0.78 (release audit): a reply that is only an address it may not show never falls back to that address.
+// javascript: and protocol-relative "//host/path" addresses are removed too; if nothing is left, a fixed line is used.
+test('6.1.1 page links: a reply that is only an unapproved address gets a fixed line, never the address',()=>withNonGuidedOrigin(async()=>{
+ const host=OWN.replace('https://www.','');
+ for(const t of ['javascript:alert(1)','//evil.example/x','See //evil.example/x now'])assert.ok(cards.hasWebAddress(t),t);
+ assert.equal(cards.withoutOutsideLinks('See //evil.example/x and javascript:alert(1) now.',WS('A')).removed,2);
+ assert.equal(cards.withoutAnyAddress(host+'/lace-gowns'),cards.NO_PAGE_LINE);
+ assert.equal(cards.withoutAnyAddress('ftp://evil.example/x','Sorry, that is not something we cover.'),'Sorry, that is not something we cover.');
+ for(const [cardsOn,reply] of [[false,host+'/lace-gowns'],[false,'ftp://evil.example/files'],[true,'ftp://evil.example/files'],[false,'javascript:alert(1)'],[true,'//evil.example/x']] as [boolean,string][]){
+  const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:cardsOn},seed:{KnowledgeSource:[]}});
+  try{
+   useLiveTurn(async()=>({reply,calls:[],lookups:[],timings:{first_text_ms:5,total_ms:9}}));
+   const body=await (await ctx.post(ctx.chat,{message:'Where are your lace gowns?'})).json();
+   assert.equal(body.answer,cards.NO_PAGE_LINE,(cardsOn?'cards on: ':'cards off: ')+reply+' gave '+body.answer);
+  }finally{useLiveTurn(null);}
+ }
+}));

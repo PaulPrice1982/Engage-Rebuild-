@@ -185,10 +185,17 @@ export function checkedFilters(raw:any){
 // "hxxps://" goes with the address it is part of), www...., or a bare host with a path ("tdrbridal.co.uk/lace-gowns").
 // Not after a letter, digit, "/", ".", "@", ":" or "-", so an email address, a decimal ("£1.5", "3.5/5") or the middle of
 // another address is never taken for one. A bare host with no path ("tdrbridal.co.uk") is not an address here.
-export const WEB_ADDRESS_SOURCE='(?<![\\w/.@:-])(?:[a-z][a-z0-9+.-]{1,7}:\\/\\/[^\\s<>"\']+|www\\.[^\\s<>"\']+|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\/[^\\s<>"\')\\]]*)';
+// 2026.12.16v0.78 (release audit): also "javascript:..." and a protocol-relative "//host/path".
+export const WEB_ADDRESS_SOURCE='(?<![\\w/.@:-])(?:[a-z][a-z0-9+.-]{1,7}:\\/\\/[^\\s<>"\']+|javascript:[^\\s<>"\']+|\\/\\/[a-z0-9-]+(?:\\.[a-z0-9-]+)+[^\\s<>"\']*|www\\.[^\\s<>"\']+|(?:[a-z0-9-]+\\.)+[a-z]{2,}\\/[^\\s<>"\')\\]]*)';
 export const hasWebAddress=(text:any)=>new RegExp(WEB_ADDRESS_SOURCE,'i').test(String(text||''));
 // The address as a URL to check: https:// is assumed for www. and bare forms.
-const asUrl=(raw:string)=>/^[a-z][a-z0-9+.-]{1,7}:\/\//i.test(raw)?raw:'https://'+raw;
+const asUrl=(raw:string)=>/^[a-z][a-z0-9+.-]{1,7}:\/\//i.test(raw)?raw:/^\/\//.test(raw)?'https:'+raw:'https://'+raw;
+// When removing addresses leaves nothing, the reply is never an address: every address (in the same pattern) is taken
+// out, and if nothing is left a fixed line is used (the business's own "don't know" line when it has one).
+export const NO_PAGE_LINE='I can\'t find a page for that.';
+export const withoutAnyAddress=(text:any,line='')=>String(text||'').replace(new RegExp(WEB_ADDRESS_SOURCE,'gi'),' ').replace(/[ \t]{2,}/g,' ').replace(/\s+([.,;:!?])/g,'$1').trim().replace(/^[^\p{L}\p{N}]+$/u,'')||line||NO_PAGE_LINE;
+// Text with no letter or digit left (")", ".") counts as nothing.
+export const hasWords=(text:any)=>/[\p{L}\p{N}]/u.test(String(text||''));
 export function withoutOutsideLinks(text:string,workspace:any,keep?:(url:string)=>boolean){
  const hosts=tenantHosts(workspace);
  const allowed=keep||((raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts));
@@ -234,6 +241,6 @@ export function withApprovedLinks(text:string,workspace:any,approved:Set<string>
  const keep=(raw:string)=>{const key=linkKey(raw.replace(/[.,;:!?)]+$/,''),hosts);if(!key||!(approved.has(key)||homePage(key)))return false;if(kept.includes(key))return true;if(kept.length>=MAX_PAGE_LINKS)return false;kept.push(key);return true;};
  const out=withoutOutsideLinks(plain,workspace,keep);
  // A kept www. or bare address is written with https:// so the widget shows it as a link.
- const linked=out.text.replace(new RegExp(WEB_ADDRESS_SOURCE,'gi'),(match:string)=>/^[a-z][a-z0-9+.-]{1,7}:\/\//i.test(match)?match:'https://'+match);
+ const linked=out.text.replace(new RegExp(WEB_ADDRESS_SOURCE,'gi'),(match:string)=>asUrl(match));
  return {text:linked,removed:out.removed,links:kept.length};
 }

@@ -30,7 +30,7 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): registered beside Detent Actions, only when the business switched cards on.
 import {registerCardTools,cardInstructions,finishCardTurn} from './live-cards.ts';
-import {cardsEnabled,withoutOutsideLinks,tenantHosts,safeLink,approvedLinkKeys,approvedPageLinks,withApprovedLinks} from './cards.ts';
+import {cardsEnabled,withoutAnyAddress,hasWords,withoutOutsideLinks,tenantHosts,safeLink,approvedLinkKeys,approvedPageLinks,withApprovedLinks} from './cards.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
 // v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
 import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
@@ -580,11 +580,11 @@ export async function liveChatTurn(ctx:any){
  // Cards: built on the server from this workspace's own pages, catalogue and store, checked again, stored on the message.
  // With cards on, a web address in the reply that is not on the business's own domains is removed.
  const cardTurn=finishCardTurn(live,workspace);
- if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
+ if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=hasWords(cleaned.text)?cleaned.text:withoutAnyAddress(answer,businessCantHelpLine(ctx.behaviour,workspace));(turnTrace as any).outside_links_removed=cleaned.removed;}}
  // 6.1.1 page links with cards off: an address stays only when it is on the business's own domains and appears in this
  // turn's approved text (core knowledge, a lookup, an approved answer or the preferred response); at most three.
  else if(answerStatus==='answered'){const cleaned=withApprovedLinks(answer,workspace,approvedLinkKeys([...(result?.lookups||[]),core,...approvedAnswers(workspace).map(a=>a.answer),...preferredApproved],workspace));
-  if(cleaned.removed||cleaned.text!==answer){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();if(cleaned.removed)(turnTrace as any).unapproved_links_removed=cleaned.removed;}
+  if(cleaned.removed||cleaned.text!==answer){answer=hasWords(cleaned.text)?cleaned.text:withoutAnyAddress(answer,businessCantHelpLine(ctx.behaviour,workspace));if(cleaned.removed)(turnTrace as any).unapproved_links_removed=cleaned.removed;}
   if(cleaned.links)(turnTrace as any).page_links=cleaned.links;}
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};

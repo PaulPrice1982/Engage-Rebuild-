@@ -778,6 +778,9 @@ test('6.1.1 page links, voice, cards off: the approved page link appears on scre
  // 2026.12.16v0.77 (release audit): nor one spoken without https:// or www.
  const bare=await exchange(c,'And your veils?',[tool('search_knowledge',{query:'veils'})],'Our veils are at '+ORIGIN.replace('https://','')+'/veils-sale, rated 4.5/5.');
  assert.ok(!bare.turn.reply.answer.includes('/veils-sale')&&bare.turn.reply.answer.includes('4.5/5'),'A bare spoken address is not shown; a rating stays: '+bare.turn.reply.answer);
+ // 2026.12.16v0.78 (release audit): a spoken reply that is only an address shows a fixed line, never the address.
+ const only=await exchange(c,'Where are your capes?',[tool('search_knowledge',{query:'capes'})],ORIGIN.replace('https://','')+'/capes');
+ assert.equal(only.turn.reply.answer,'I can\'t find a page for that.','Only an address: the fixed line is shown');
  await c.stop();
 });
 
