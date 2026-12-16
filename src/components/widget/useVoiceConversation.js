@@ -4,8 +4,9 @@ import {createVoiceCapture} from '@/lib/voiceCapture';
 import {transcribeRecording} from '@/lib/voiceUpload';
 import {isLikelyEcho} from '@/lib/speechOnset';
 import {VOICE_TIME_UP_TEXT} from '@/lib/voiceLimits';
+import {MIC_BLOCKED} from './micPrompt.js';
 const read=response=>response?.data??response;
-const errorText=error=>error?.name==='NotAllowedError'?'Microphone access was blocked. Allow it in your browser settings, or type your question.':error?.name==='NotFoundError'?'No microphone was found. Connect one or type your question.':error?.response?.data?.error||error?.message||'Voice could not complete this turn. Please type or try again.';
+const errorText=error=>error?.name==='NotAllowedError'?MIC_BLOCKED:error?.name==='NotFoundError'?'No microphone was found. Connect one or type your question.':error?.response?.data?.error||error?.message||'Voice could not complete this turn. Please type or try again.';
 export default function useVoiceConversation(options) {
  const latest=useRef(options);latest.current=options;
  const [phase,setPhase]=useState('idle'),active=useRef(false),epoch=useRef(0),device=useRef(null),timer=useRef(null),speaking=useRef(false),cut=useRef(false),spoken=useRef([]);

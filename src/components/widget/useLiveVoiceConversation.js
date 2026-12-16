@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {connectLiveVoice} from '@/lib/liveVoice';
+import {MIC_BLOCKED} from './micPrompt.js';
 export default function useLiveVoiceConversation(options){
  const latest=useRef(options);latest.current=options;
  const [phase,setPhase]=useState('idle'),[caption,setCaption]=useState('');
@@ -33,7 +34,7 @@ export default function useLiveVoiceConversation(options){
     onNotice:notice=>{if(version===epoch.current)latest.current.onNotice?.(notice);},
    });
    if(version!==epoch.current){result.close();return;}if(!result.closed)connection.current=result;
-  }catch(error){if(version===epoch.current&&error?.response?.data?.voiceBusy&&latest.current.onVoiceBusy){setPhase('idle');latest.current.onVoiceBusy(error.response.data.error);}else if(version===epoch.current){setPhase('idle');latest.current.onError(error?.name==='NotAllowedError'?'Allow microphone access, or type your question.':error?.response?.data?.error||error?.message||'Live voice could not start. Please try again or type your question.');}}
+  }catch(error){if(version===epoch.current&&error?.response?.data?.voiceBusy&&latest.current.onVoiceBusy){setPhase('idle');latest.current.onVoiceBusy(error.response.data.error);}else if(version===epoch.current){setPhase('idle');latest.current.onError(error?.name==='NotAllowedError'?MIC_BLOCKED:error?.response?.data?.error||error?.message||'Live voice could not start. Please try again or type your question.');}}
   finally{if(version===epoch.current)starting.current=false;}
  };
  useEffect(()=>{
