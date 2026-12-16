@@ -1205,6 +1205,7 @@ test('v0.81 owner answer (text, previous engine and Live): the business\'s own a
  const out=await ask(ctx,OWNER_TRIGGER);
  assert.equal(out.status,200);
  assert.ok(seen.at(-1)!.includes(PREFERRED_LINE(OWNER_ANSWER)),'Live is given the owner\'s answer, £30 included, as THE answer');
+ assert.match(PREFERRED_LINE(OWNER_ANSWER),/This IS your answer/);assert.match(PREFERRED_LINE(OWNER_ANSWER),/do not replace it with an answer from the knowledge/);
  assert.equal(agentTraces(ctx).at(-1).answer_source,'conversation_web');assert.equal(calls.search,0,'knowledge was not searched');
  const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
  try{const plain=await ask(ctx,OWNER_TRIGGER);assert.equal(plain.data.answer,OWNER_ANSWER,'the previous engine says it word for word');assert.equal(agentTraces(ctx).at(-1).engine,'conversation_web');}
