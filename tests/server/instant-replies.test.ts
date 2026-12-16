@@ -329,3 +329,27 @@ test('a drafted reply is never backed by another business\u2019s knowledge at an
  assert.deepEqual(await instantAnswer(service,tables.Workspace[0],{},'How much is a gown?'),{skipped:'evidence_changed'});
  assert.equal(businessReply({instant_replies:[{...drafted,status:'edited',source:'suggestion'}]},'how much is a gown',{approvedText:'Gowns start at £1,450.'}),null);
 });
+
+// Engage 6.1.1: the workspace's optional closing message, set on the Instant replies page and stored on this workspace.
+test('the closing message is saved on this workspace only, within its limits, and blank switches it off',async(t)=>{
+ t.after(()=>configureAnswerCache(null));
+ const {tables,call}=await harness();
+ const PAUL='It has been great talking to you. We are really excited to help you with your wedding, and we look forward to meeting you in person.';
+ const empty=await call({action:'closing_get'});
+ assert.equal(empty.status,200);assert.equal(empty.data.closing.text,'');assert.equal(empty.data.limit,400);
+ const saved=await call({action:'closing_save',text:'  '+PAUL+'  '});
+ assert.equal(saved.status,200);assert.equal(saved.data.closing.text,PAUL,'trimmed and kept word for word');
+ const a=tables.Workspace.find((w:any)=>w.id==='A'),b=tables.Workspace.find((w:any)=>w.id==='B');
+ assert.equal(a.closing_message.text,PAUL);assert.equal(a.closing_message.updated_by,'owner@example.invalid');
+ assert.equal(b.closing_message,undefined,'another workspace is untouched');
+ assert.equal((await call({action:'closing_get'})).data.closing.text,PAUL);
+ const long=await call({action:'closing_save',text:'x'.repeat(401)});
+ assert.equal(long.status,400);assert.match(long.data.error,/400 characters or fewer/);
+ assert.equal((await call({action:'closing_save',text:'x'.repeat(400)})).status,200,'exactly the limit is allowed');
+ const link=await call({action:'closing_save',text:'See you at https://example.invalid'});
+ assert.equal(link.status,400);assert.match(link.data.error,/web address/);
+ assert.equal((await call({action:'closing_save',text:{bad:true}})).status,400,'only text is accepted');
+ assert.equal(tables.Workspace.find((w:any)=>w.id==='A').closing_message.text,'x'.repeat(400),'a refused save changes nothing');
+ const off=await call({action:'closing_save',text:''});
+ assert.equal(off.status,200);assert.equal(off.data.closing.text,'');assert.match(off.data.message,/switched off/);
+});

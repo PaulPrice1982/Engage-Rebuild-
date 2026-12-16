@@ -12,6 +12,7 @@ import UploadJobs from '@/components/knowledge/UploadJobs';
 import { UsageFilters, HitsLine, byActivity, QuickActions, currentMonth } from '@/components/portal/ListParts';
 import useUsageHits, { usageKey } from '@/lib/useUsageHits';
 import { useRangeSelection } from '@/hooks/useRangeSelection';
+import ClosingMessageCard from '@/components/ClosingMessageCard';
 
 export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 
@@ -232,6 +233,7 @@ export default function InstantRepliesPanel({ workspace }) {
             </label>
           </div>
           <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity} />
+          <ClosingMessageCard workspace={workspace} />
 
           {showInfo && <div className="ep-info"><Info aria-hidden="true" /><div className="ep-info-body"><strong>How instant replies work</strong>
             <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Your own wording is used exactly as you write it, so check any prices or figures in it are right.</p>

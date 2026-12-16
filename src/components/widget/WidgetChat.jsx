@@ -16,6 +16,7 @@ import BdCallbackForm from './BdCallbackForm';
 import BookingLinkButton from './BookingLinkButton';
 import BdAvailability from './BdAvailability';
 import BdBookingReview from './BdBookingReview';
+import {closingBubble,replyBubbles} from '@/lib/closingMessage';
 import BdBookingStatus from './BdBookingStatus';
 import ShopPanel from './ShopPanel';
 import ChatCards from './ChatCards';
@@ -460,8 +461,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
       // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
-      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[]),
-        ...(!interrupted&&reply.nextStep?.text?[{role:'agent',content:reply.nextStep.text,nextStep:reply.nextStep}]:[])]);
+      // 6.1.1: a closing message the server joined to the spoken confirmation is still shown as its own bubble.
+      const said=replyBubbles(reply);
+      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:said.answer,...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[]),
+        ...(!interrupted&&reply.nextStep?.text?[{role:'agent',content:reply.nextStep.text,nextStep:reply.nextStep}]:[]),...(!interrupted?closingBubble(previous,said.closing):[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
@@ -806,7 +809,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           chat history above them keeps its height instead of collapsing under the header. */}
       <div className="max-h-[45vh] min-h-0 shrink overflow-y-auto overscroll-contain" data-testid="chat-forms">
       {personOpen
-        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="min-h-[24px] px-4 pb-2 text-left text-xs text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
+        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={(confirmation,closing)=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation},...closingBubble(prev,closing)]);}}/><button type="button" className="min-h-[24px] px-4 pb-2 text-left text-xs text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
         : <>
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
@@ -816,13 +819,13 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         : config.voiceFormsEnabled&&bd?.voiceForm?.active
         ? <ConversationForm onEdit={async (fields,version)=>{if(busyRef.current)throw Error('Please wait for the current reply.');if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);try{await liveVoice.edit(fields,version);}finally{busyRef.current=false;setBusy(false);}}else await ask('Updated details using the on-screen editor.','text',fields,version);}} form={bd.voiceForm} voiceActive={voiceActive} busy={busy} onType={()=>voice.stop()} onAnswer={async text=>{if(busyRef.current)return;if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);setError('');try{await liveVoice.answer(text,bd.voiceForm.version);}catch(err){setError(err?.response?.data?.error||err?.message||'Please try that choice again.');}finally{busyRef.current=false;setBusy(false);}}else{if(voiceActive)voice.stop();ask(text).catch(()=>{});}}}/>
         : slot
-        ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={confirmation=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/>
+        ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={(confirmation,closing)=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation},...closingBubble(prev,closing)]);}}/>
         : (changing || (bd?.calendar?.live && bd?.state==='finding_time'))
           ? <BdAvailability bd={bd} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} busy={busy||voiceActive} onPick={picked=>{setChanging(false);setSlot({...picked,timezone:bd?.booking?.timezone||picked.timezone||''});}} onCancelBooking={cancelAppointment}/>
           : handoffReady&&(bd.enquiryOnly||bd.requestType==='appointment'&&!bd.bookable)
-            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><EnquiryForm autoOpen requestType="booking" kind={bd.requestType==='callback'?'callback':'appointment'} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={message=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(previous=>[...previous,{role:'agent',content:message}]);}}/></div>
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><EnquiryForm autoOpen requestType="booking" kind={bd.requestType==='callback'?'callback':'appointment'} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={(message,closing)=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(previous=>[...previous,{role:'agent',content:message},...closingBubble(previous,closing)]);}}/></div>
           : handoffReady
-            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm appointment={bd.requestType==='appointment'} appointmentType={bd.appointmentType||''} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm appointment={bd.requestType==='appointment'} appointmentType={bd.appointmentType||''} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={(confirmation,closing)=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation},...closingBubble(prev,closing)]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
         </>}
       </div>

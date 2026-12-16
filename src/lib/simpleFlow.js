@@ -16,6 +16,7 @@
 // uploaded conversations) are still read: their trigger and preferred response can be edited here and their later
 // steps stay as they are, edited under More options. Pure functions, so they are tested without a browser.
 import {addRoute,wrapText,importedResponse} from './conversationFlow.js';
+import {closingProblem} from './closingMessage.js';
 
 export const SIMPLE_LIMITS={triggers:20,trigger:200,text:800,steps:8,name:80};
 // The next step a response can lead to. Values are the node outcomes the runtime already reads.
@@ -63,11 +64,11 @@ export function readFlow(graph,entry){
  if(!route||!first)return null;
  const chain=chainFrom(graph,entry);
  const step=id=>{const node=nodes.get(id);return {nodeId:id,text:firstText(node),action:node?.outcome||'',evidence:firstEvidence(node),purpose:String(node?.purpose||''),
-  asks:(node?.follow_up_concepts||[]).length>0};};
+  asks:(node?.follow_up_concepts||[]).length>0,closing:String(node?.closing_message||'')};};
  return {routeId:route.id,entry,name:String(route.label||''),triggers:Array.isArray(first.phrases)?[...first.phrases]:[],
   // 2026.12.16v0.7.1: an uploaded instant-reply row's suggested response is shown as the preferred response, because
   // that is what the assistant says once published (imported marks it, so the editor can say where it came from).
-  response:{text:firstText(first)||importedResponse(first),evidence:firstEvidence(first),...(!firstText(first)&&importedResponse(first)?{imported:true}:{})},action:first.outcome||'',
+  response:{text:firstText(first)||importedResponse(first),evidence:firstEvidence(first),...(!firstText(first)&&importedResponse(first)?{imported:true}:{})},action:first.outcome||'',closing:String(first.closing_message||''),
   examples:importedResponse(first)?[]:(first.examples||[]).map(example=>String(example?.text||'')).filter(Boolean).slice(0,3),
   steps:chain?chain.map(step):[],branched:!chain,laterSteps:chain?0:reachable(graph,entry).length-1};
 }
@@ -102,6 +103,14 @@ function withAction(node,action){
  if(value===(node.outcome||''))return node;
  const next={...node};if(value)next.outcome=value;else delete next.outcome;return next;
 }
+// 6.1.1: the step's optional closing message (node.closing_message), said once after the visitor completes its form,
+// booking or callback. Blank removes it; unchanged leaves the node exactly as it was.
+function withClosing(node,closing){
+ if(closing===undefined)return node;
+ const value=String(closing??'');
+ if(value===String(node.closing_message??''))return node;
+ const next={...node};if(value.trim())next.closing_message=value;else delete next.closing_message;return next;
+}
 const cleanTriggers=list=>[...new Set((Array.isArray(list)?list:[]).map(item=>String(item||'').trim().slice(0,SIMPLE_LIMITS.trigger)).filter(Boolean))].slice(0,SIMPLE_LIMITS.triggers);
 
 // Write a flow back into the graph. Only the route, its entry step and (for a straight-line flow) its follow-on steps
@@ -119,6 +128,7 @@ export function writeFlow(graph,flow){
   let next=JSON.stringify(triggers)===JSON.stringify(node.phrases||[])?node:{...node,phrases:triggers};
   if(flow.response)next=withWording(next,flow.response.text,flow.response.evidence);
   if(flow.action!==undefined)next=withAction(next,flow.action);
+  next=withClosing(next,flow.closing);
   if(!String(next.purpose||'').trim())next={...next,purpose:('Start: '+(name.trim()||'New conversation')).slice(0,200)};
   return next;
  });
@@ -139,6 +149,7 @@ export function writeFlow(graph,flow){
    const evidenceChanged=step.evidence!==undefined&&existing&&JSON.stringify(step.evidence)!==JSON.stringify(firstEvidence(existing));
    if(step.text!==undefined&&(String(step.text)!==oldText||!existing||evidenceChanged))node=withWording(node,step.text,step.evidence);
    node=withAction(node,step.action);
+   node=withClosing(node,step.closing);
    const purpose=String(node.purpose||'').trim();
    if((!existing||String(step.text??'')!==oldText)&&(TEMPLATE.has(purpose)||(oldText&&purpose===derivedPurpose(oldText))))node={...node,purpose:derivedPurpose(step.text)||'Follow-on step'};
    if(existing)nodes=nodes.map(item=>item.id===id?node:item);else nodes=[...nodes,node];
@@ -169,7 +180,7 @@ export function writeFlow(graph,flow){
 export function addFlow(graph,flow){
  const {graph:withRoute,id}=addRoute({routes:[],nodes:[],edges:[],...graph},String(flow?.name||'New conversation').trim()||'New conversation');
  const route=withRoute.routes.find(item=>item.entry===id);
- const steps=(flow?.steps||[]).map(step=>({text:step.text,action:step.action,evidence:step.evidence}));
+ const steps=(flow?.steps||[]).map(step=>({text:step.text,action:step.action,evidence:step.evidence,closing:step.closing}));
  return {graph:writeFlow(withRoute,{...flow,routeId:route.id,entry:id,steps}),entry:id};
 }
 
@@ -188,6 +199,8 @@ export function flowProblems(flow,{isNew=false,saved=null}={}){
  const savedText=new Map((saved?.steps||[]).map(step=>[step.nodeId,String(step.text||'')]));
  const touched=step=>isNew||!step.nodeId||(saved?!savedText.has(step.nodeId)||savedText.get(step.nodeId)!==String(step.text||''):false);
  if((flow?.steps||[]).some(step=>touched(step)&&!String(step.text||'').trim()&&!step.asks))problems.push('Each follow-on step needs wording, or remove the empty step.');
+ const closing=[flow?.closing,...(flow?.steps||[]).map(step=>step.closing)].map(closingProblem).find(Boolean);
+ if(closing)problems.push(closing);
  return problems;
 }
 // 2026.12.16v0.84 (Paul: the owner's word is approved): a response that states a figure is said exactly as written, so

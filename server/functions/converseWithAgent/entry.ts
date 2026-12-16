@@ -27,6 +27,7 @@ import {readLiveForm,requestFormFor,withoutFormQuestions,formFieldQuestions,form
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
 import {VOICE_FORM_LINE,VOICE_FORM_ALOUD} from '../../shared/form-details.ts';
 import {unheardQuestionPatch} from '../../shared/voice-delivery.ts';
+import {deliverClosing,voiceClosingReply,serverSpeaksReply} from '../../shared/closing-message.ts';
 
 const chatTurns=new Map();
 async function runChatTurn(key,work){
@@ -270,7 +271,7 @@ export async function conversationTurn(req:Request,control:any={}){
    }
    try{await assertAccess();}catch(error){await checkConfirmation();throw error;}
    await checkConfirmation();
-   const values=form.values,payload={key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,action:'submit',name:values.name,email:values.email,phone:values.phone,details:values.details||'',preferredTime:values.preferred||'',confirmed:true,consent:true,marketingOptIn:false};
+   const values=form.values,payload={key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,action:'submit',name:values.name,email:values.email,phone:values.phone,details:values.details||'',preferredTime:values.preferred||'',confirmed:true,consent:true,marketingOptIn:false,closingLater:true};
    // Record the attempt before it runs; settle it with the actual outcome. The provider's own idempotency
    // (callback key, one lead per conversation) still prevents a duplicate when an unknown result is retried.
    const action=calendarForm(form)?'callback_booking':'lead_request';let attemptId='';
@@ -301,8 +302,10 @@ export async function conversationTurn(req:Request,control:any={}){
   }
   const prior=effect==='submit'&&calendarForm(form)&&form.phase==='complete'?(await entity('Message').filter({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer},'-created_date',1))[0]:null;
   const message=prior||await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer||formQuestion(form),sources:[],grounded:false});
+  // 6.1.1: the business's optional closing message, once, after the saved request's confirmation (never on a failure).
+  const closing=effect==='submit'&&form.phase==='complete'&&form.receipt?.requestId&&form.receipt?.pending!==true?await deliverClosing(service,{workspace,conversation,kind:calendarForm(form)?'callback':'lead',id:form.receipt.requestId,channel}):null;
   // P2-04: a submission reply says so, so a voice session that cut it off can still tell the visitor the outcome.
-  return Response.json({...responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id),...(effect==='submit'?{actionResult:{status:form.phase==='complete'?'succeeded':'unresolved'}}:{})});
+  return Response.json(voiceClosingReply({...responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id),...(effect==='submit'?{actionResult:{status:form.phase==='complete'?'succeeded':'unresolved'}}:{})},closing,{serverSpeaks:channel==='voice'&&serverSpeaksReply(control)}));
  }catch(error){const status=error instanceof HttpError?error.status:502;
   // Booking options fix (09/12/2026): a failed turn was answered 502 and never logged. The server log gets the error's
   // class, message and stack only: never the visitor's words, the request body or the conversation.

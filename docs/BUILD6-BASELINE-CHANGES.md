@@ -251,6 +251,11 @@ Paul's decision (15/12/2026): the business can switch Move booking on or off for
   head with `list()`. No existing assertion changed.
 - tests/workspace-navigation.mjs and tests/customer-ui.mjs (v0.41): BookingMoveSwitch is added to the stubbed child
   components, like every other child.
+- tests/customer-ui.mjs and tests/spec31-ui.mjs (6.1.1, v0.131): ClosingMessageCard (rendered by Instant replies) and
+  ClosingMessageField (rendered by ConversationWebPanel and the simple flow editor) are added to the stubbed child
+  components, like every other child; without them the harness stops with "is not defined". The widget mounts get the
+  real closingBubble and replyBubbles helpers from src/lib/closingMessage.js, as they do replySourceView. No existing
+  assertion changed. The card and the field have their own new checks in the same files.
 
 - 2026.12.16v0.68 (6.1.1), each because the product owner's decision made the old expectation wrong:
   - tests/server/next-step-messages.test.ts, "6.1 Helpful first: the instructions require one relevant follow-up

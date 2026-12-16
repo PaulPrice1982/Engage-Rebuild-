@@ -24,6 +24,7 @@ import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import {useRangeSelection} from '@/hooks/useRangeSelection';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
+import ClosingMessageField from './ClosingMessageField';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
 // version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
@@ -164,6 +165,7 @@ export default function ConversationWebPanel({workspace,page=false}){
     <ConceptPicker label="Skip this step once we know" help="If the visitor has already given these, the conversation moves straight past this step." graph={draft} value={(node.exit||[]).filter(c=>c.op==='exists').map(c=>c.fact)} onChange={facts=>update({exit:facts.length?facts.map(fact=>({fact,op:'exists'})):undefined})} disabled={busy}/>
     <label className="block">If the visitor wants to book at this step<select aria-label="Booking at this step" className="mt-1 w-full rounded border bg-background p-2" value={node.outcome||''} onChange={e=>update({outcome:e.target.value||undefined})}>{Object.entries(OUTCOME_LABELS).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select>
      <span className="mt-1 block text-xs text-muted-foreground">Set your booking link and calendar in Enquiry setup, How visitors book.</span></label>
+    <ClosingMessageField label={'step '+node.id} outcome={node.outcome} value={node.closing_message} onChange={value=>update({closing_message:value.trim()?value:undefined})}/>
     <StepReplies graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
     <div><p className="font-medium">What the assistant says</p><p className="text-xs text-muted-foreground">Your own wording is used as you write it, prices included. Linking it to approved knowledge is optional.</p>
      {(node.variants||[]).map((variant,index)=><div key={index} className="mt-2 rounded border p-2">

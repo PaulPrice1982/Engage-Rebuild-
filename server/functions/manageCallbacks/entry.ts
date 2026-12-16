@@ -68,7 +68,12 @@ export default async function(req:Request){try{
   const handoff=await routeHandoff(client.asServiceRole,ws,conversation,result.row);
   // A booked appointment ends on its own confirmation line; the qualification next step is for requests the team follows up.
   const booked=result.row.appointment_kind==='appointment'&&result.row.reservation_state==='reserved';
-  return Response.json(handoff&&!booked?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(handoff?.row||result.row));
+  const shown:any=handoff&&!booked?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(handoff?.row||result.row);
+  // 6.1.1: the business's optional closing message, once, after a saved callback or booking. Not while the diary has
+  // still to confirm it, and not for a spoken form (converseWithAgent closes after its own confirmation).
+  // Loaded on use, so this handler's import list is unchanged; a failure only leaves the closing message out.
+  const closing=body.closingLater===true||shown.pending?null:await import('../../shared/closing-message.ts').then(m=>m.deliverClosing(client.asServiceRole,{workspace:ws,conversation,config:bank,kind:'callback',id:result.row.id,channel:'text'})).catch(()=>null);
+  return Response.json(closing?{...shown,closing}:shown);
  }
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
  const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),needs_reconnect:rows.some(r=>r.provider===provider&&r.needs_reconnect===true),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};

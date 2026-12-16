@@ -175,3 +175,56 @@ test('the form and booking-off rules sit above the business\'s Assistant setting
  assert.ok(at>-1,'the settings block is present');
  for(const rule of ['BOOKING METHOD:','FORM ON SCREEN:'])assert.ok(text.indexOf(rule)>-1&&text.indexOf(rule)<at,rule+' comes before the settings');
 });
+
+// Engage 6.1.1: the business's optional closing message after a completed request form. Real API on SQLite.
+test('the closing message follows a saved request once, never a failed one, and nothing is added when none is set',async()=>{
+ const {workspace}=await bridal();
+ const PAUL='It has been great talking to you. We are really excited to help you with your wedding, and we look forward to meeting you in person.';
+ const send=(v:any,extra:any={})=>v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true,...extra});
+ const closings=async(v:any)=>((await store.entity('Message').filter({conversation_id:v.session.conversationId},'created_date',100)) as any[]).filter(m=>m.turn_trace?.engine==='closing');
+ // None set: exactly as 6.1.
+ const plain=visitor(workspace.embed_key);
+ await plain.say('Can I book an appointment please?');
+ const before=await send(plain);
+ assert.equal(before.status,200);assert.equal(before.data.closing,undefined,'no closing message is added');
+ assert.equal((await closings(plain)).length,0);
+ await store.entity('Workspace').update(workspace.id,{closing_message:{text:PAUL}});
+ try{
+  const v=visitor(workspace.embed_key);
+  await v.say('Can I book an appointment please?');
+  // A failed submission: no closing message.
+  const failed=await send(v,{consent:false});
+  assert.equal(failed.status,400);assert.equal(failed.data.closing,undefined);
+  assert.equal((await closings(v)).length,0,'nothing after a failed submission');
+  // Saved: the workspace default, after the confirmation, as its own message.
+  const saved=await send(v);
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.equal(saved.data.message,'Your appointment request has been saved. The team will confirm a time.','the confirmation is unchanged');
+  assert.equal(saved.data.closing?.text,PAUL);assert.equal(saved.data.closing?.from,'default');
+  const stored=await closings(v);
+  assert.equal(stored.length,1);assert.equal(stored[0].content,PAUL);assert.equal(stored[0].role,'agent');
+  assert.equal(stored[0].turn_trace.closing_message,'default','recorded in the turn trace');
+  const {billableReply}=await import('../../server/shared/billing.ts');
+  assert.equal(billableReply(stored[0]),false,'not billed');
+  // The same request sent again (a revision): not repeated.
+  const again=await send(v,{details:'Bridal appointment, two guests'});
+  assert.equal(again.status,200);assert.equal(again.data.closing,undefined,'once per completion');
+  assert.equal((await closings(v)).length,1);
+  // v0.131 (audit item 3): once per conversation. A second, different completion in the same conversation (here a
+  // booking after the enquiry) gets no second closing message.
+  const {deliverClosing}=await import('../../server/shared/closing-message.ts');
+  const service={entities:{Conversation:store.entity('Conversation'),Message:store.entity('Message')}};
+  const fresh=await store.entity('Conversation').get(v.session.conversationId);
+  const ws=await store.entity('Workspace').get(workspace.id);
+  assert.equal(await deliverClosing(service,{workspace:ws,conversation:fresh,config:null,kind:'booking',id:'booking-after-enquiry'}),null,'a booking after the enquiry is not closed again');
+  assert.equal((await closings(v)).length,1,'still one closing message in the conversation');
+ }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
+ // v0.131 (audit item 4): a workspace without a closing message does no extra work: nothing is read and no lock taken.
+ {const {deliverClosing}=await import('../../server/shared/closing-message.ts');
+  const touched:string[]=[];
+  const service=new Proxy({},{get:(_t,name)=>{touched.push(String(name));throw Error('no read expected');}});
+  const conversation={id:'c-none',workspace_id:workspace.id};
+  assert.equal(await deliverClosing(service,{workspace:{...workspace,closing_message:null},conversation,kind:'lead',id:'l1'}),null);
+  assert.equal(await deliverClosing(service,{workspace:{...workspace,closing_message:null},conversation,config:null,kind:'lead',id:'l1'}),null);
+  assert.deepEqual(touched,[],'no record was read');}
+});

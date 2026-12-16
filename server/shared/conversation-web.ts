@@ -5,6 +5,7 @@
 import {currentFact,readState} from './conversation-state.ts';
 import {tenantCapability} from './capabilities.ts';
 import {meaningWords} from './instant-match.ts';
+import {closingProblem} from './closing-message.ts';
 
 export const CAPABILITY='conversation_web_v1';
 export const LIMITS={nodes:200,edges:600,routes:40,phrases:20,variants:8,conditions:12,text:800,quote:800,hops:8,stack:5};
@@ -59,6 +60,8 @@ export function validateGraph(graph:any,{sourceIds=new Set<string>()}:{sourceIds
   if(node.layout!==undefined&&!(isObject(node.layout)&&Object.keys(node.layout).every(k=>k==='x'||k==='y')&&[node.layout.x,node.layout.y].every((v:any)=>Number.isFinite(v)&&v>=0&&v<=20000)))errors.push(name+' has an invalid position.');
   // v0.10: what a booking request at this step leads to (the business's flow); empty uses the business-wide setting.
   if(node.outcome!==undefined&&!['','calendar','callback_request','booking_link'].includes(node.outcome))errors.push(name+' has an unknown booking outcome.');
+  // 6.1.1: the optional closing message said once after the visitor completes this step's form, booking or callback.
+  if(node.closing_message!==undefined){const problem=closingProblem(node.closing_message);if(problem)errors.push(name+': '+problem);}
   if(node.memory!==undefined&&(!Array.isArray(node.memory)||node.memory.length>LIMITS.conditions||node.memory.some((m:any)=>!isObject(m)||!/^[a-z][a-z0-9_]{0,40}$/.test(String(m.key||''))||typeof m.value!=='string'||!m.value.trim()||m.value.length>80)))errors.push(name+' has invalid memory updates.');
   if(node.entry!==undefined){if(!Array.isArray(node.entry)||node.entry.length>LIMITS.conditions)errors.push(name+' entry conditions must be a list of up to '+LIMITS.conditions+'.');else node.entry.forEach((c:any,i:number)=>validCondition(c,name+' entry condition '+(i+1),errors));}
   const variants=node.variants===undefined?[]:node.variants;

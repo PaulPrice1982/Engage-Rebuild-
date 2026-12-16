@@ -27,6 +27,7 @@ import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
 import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck, openQuickReplyProposal, acceptWrittenReply } from '../../shared/proposals.ts';
 import { replyProblem, ownWordingNote, evidenceMessage, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
 import { recordStaffAudit } from '../../shared/staff-audit.ts';
+import { closingProblem, cleanClosing, CLOSING_LIMITS, CLOSING_EXAMPLE } from '../../shared/closing-message.ts';
 
 const ANSWER_PREVIEW = 2000;
 const LIVE_HELP = 'Instant replies are prepared once your assistant is live on your website. Add your website address under Add to website first.';
@@ -138,6 +139,20 @@ export default async function (req) {
     const service = base44.asServiceRole;
     const workspace = auth.workspace;
     const now = new Date().toISOString();
+
+    // 6.1.1: the optional closing message (server/shared/closing-message.ts), said once after a visitor completes a
+    // request form, booking or callback when the Conversation Web step has no closing message of its own. Blank turns
+    // it off. Stored on this workspace only.
+    if (body.action === 'closing_get' || body.action === 'closing_save') {
+      const view = (row) => ({ closing: { text: cleanClosing(row?.closing_message?.text), updated_at: String(row?.closing_message?.updated_at || ''), updated_by: String(row?.closing_message?.updated_by || '') }, limit: CLOSING_LIMITS.text, example: CLOSING_EXAMPLE });
+      if (body.action === 'closing_get') return Response.json(view(workspace));
+      const problem = closingProblem(body.text);
+      if (problem) return Response.json({ error: problem }, { status: 400 });
+      const closing_message = { text: cleanClosing(body.text), updated_at: now, updated_by: String(user.email || '') };
+      await service.entities.Workspace.update(workspace.id, { closing_message });
+      if (user.role === 'admin') await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'closing_message_save', after: { length: closing_message.text.length }, reason: 'Closing message saved for the customer' }).catch(() => {});
+      return Response.json({ ok: true, message: closing_message.text ? 'Saved. Visitors see this after they complete a form, booking or callback.' : 'Closing message switched off.', ...view({ closing_message }) });
+    }
 
     if (body.action === 'list') {
       return Response.json({ items: await listItems(service, workspace), live: canWarm(workspace), message: canWarm(workspace) ? '' : LIVE_HELP });

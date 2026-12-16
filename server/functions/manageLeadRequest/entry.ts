@@ -11,6 +11,7 @@ import { widgetAccess, digestToken } from '../../shared/guardrails.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import { activeConfig, knownAnswers, list, normaliseAnswer, recordAnswers, scoreLead, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
 import { formSentLine } from '../../shared/form-evidence.ts';
+import { deliverClosing } from '../../shared/closing-message.ts';
 
 const STAGES = ['new', 'qualifying', 'qualified', 'follow_up', 'converted', 'closed'];
 const CALLBACK_STATES = ['none', 'requested', 'pending', 'confirmed', 'cancelled', 'completed', 'no_show'];
@@ -149,10 +150,14 @@ export default async function (req) {
       const { lead, fields } = saved;
       // LEAD-01/02/05: route stored on the lead, confirmed next step for the visitor, expert summary in the background.
       const handoff = await routeLeadHandoff(service, ws, conversation, lead, answers);
+      // 6.1.1: the business's optional closing message, once, after a saved request. A booking still to be confirmed
+      // (closingLater, from the booking review) or a spoken form (converseWithAgent) closes after its own confirmation.
+      const closing = body.closingLater === true ? null : await deliverClosing(service, { workspace: ws, conversation, config, kind: 'lead', id: lead.id, channel: 'text' });
       return Response.json({
         id: lead.id, stage: fields.stage, score, reasons,
         message: confirmation,
         ...(handoff ? { nextStep: handoff.route.visitorStep, route: handoff.outcome.route } : {}),
+        ...(closing ? { closing } : {}),
       });
     }
 
