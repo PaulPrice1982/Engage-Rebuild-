@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import VoicePreview from './VoicePreview';
+import {regionalVoice} from '../../server/shared/regional-voices.mjs';
 
 const locales=['en-GB','en-US','en-AU','en-IE','fr-FR','de-DE','es-ES','it-IT','pt-PT','pt-BR','nl-NL','ar-SA','hi-IN','zh-CN','zh-TW','ja-JP','ko-KR'];
 const zones=['Europe/London',...Intl.supportedValuesOf('timeZone').filter(zone=>zone!=='Europe/London')];
@@ -57,7 +58,10 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
      {withPreview(select('elevenlabs_voice_id','Voice',[{value:'',label:'Choose a voice'},...data.catalog.elevenlabs.voices]),{voice_provider:'elevenlabs',elevenlabs_model:form.elevenlabs_model,elevenlabs_voice_id:form.elevenlabs_voice_id},data.catalog.elevenlabs.voices.some(item=>item.value===form.elevenlabs_voice_id))}
     </>:<div className="grid gap-4 sm:grid-cols-2">
      {/* 09/12 fix: this is the voice of every live call (Try assistant and the website); an older saved voice stays listed. */}
-     {select('live_voice_name','Natural voice (live calls and Try assistant)',data.catalog.liveVoices.includes(form.live_voice_name)?data.catalog.liveVoices:[form.live_voice_name,...data.catalog.liveVoices])}
+     {/* 6.1.1 (POC 6cfe9c60): under the live engine the list includes the regional voices, with labels and Test voice. */}
+     {data.liveEngine?withPreview(select('live_voice_name','Natural voice (live calls and Try assistant)',data.catalog.liveVoices.map(value=>regionalVoice(value)||value)),
+      {voice:form.live_voice_name},data.catalog.liveVoices.includes(form.live_voice_name)):
+      select('live_voice_name','Natural voice (live calls and Try assistant)',data.catalog.liveVoices.includes(form.live_voice_name)?data.catalog.liveVoices:[form.live_voice_name,...data.catalog.liveVoices])}
      {/* Under the live engine every call uses the live model and the natural voice, so these are not offered. */}
      {!data.liveEngine&&<>{select('speech_model','Speech model',data.catalog.speechModels)}
      {withPreview(select('voice_name','Standard voice',data.catalog.voices[form.speech_model]),{voice_provider:'openai',speech_model:form.speech_model,voice_name:form.voice_name},!!form.voice_name)}
@@ -74,7 +78,7 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
     {select('date_format','Date format',[{value:'day_month_year',label:'Day / month / year'},{value:'month_day_year',label:'Month / day / year'},{value:'year_month_day',label:'Year / month / day'}])}
     {select('time_format','Time format',[{value:'12',label:'12 hour · 2.30pm'},{value:'24',label:'24 hour · 14:30'}])}
    </div>
-   <p className="text-xs text-muted-foreground">Regional locale and date format change how numbers and dates appear in this Command Centre. The time format is also used by the assistant and in booking confirmation emails. Display timezone sets the days used in reports and charges; booking times use the timezone set on Calendar. The assistant always speaks with a British accent.</p>
+   <p className="text-xs text-muted-foreground">Regional locale and date format change how numbers and dates appear in this Command Centre. The time format is also used by the assistant and in booking confirmation emails. Display timezone sets the days used in reports and charges; booking times use the timezone set on Calendar. The assistant speaks with a British accent unless you choose a regional voice, which keeps its own accent.</p>
   </section>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {saved&&<p role="status" className="text-sm">Settings saved.</p>}

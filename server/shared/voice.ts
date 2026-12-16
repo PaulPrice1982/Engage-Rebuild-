@@ -1,5 +1,6 @@
 import {findWorkspaceByKey} from './access.ts';
 import {assistantOffReason,SWITCHED_OFF_ERROR} from './kill-switch.ts';
+import {agentRegionalVoice,REGIONAL_LIVE_PROVIDER} from './regional-voices.mjs';
 import {liveEngineEnabled} from './live-switch.ts';
 import {providerReady} from './capabilities.ts';
 import {elevenLabsEnabled} from './elevenlabs.ts';
@@ -29,8 +30,9 @@ export async function voiceAccess(base44,req,body) {
  // pilot and bridal-demo gates below do not apply; only the OpenAI key is needed.
  if(liveEngineEnabled()){
   if(!apiKey)return {error:'Voice is awaiting configuration. You can still type your question.',status:503};
-  if(body.action==='start'&&body.voiceProvider&&body.voiceProvider!==BRIDAL_REALTIME_PROVIDER)return {error:'The voice settings have changed. Reload the assistant to start a new session.',status:409};
-  body.voiceProvider=BRIDAL_REALTIME_PROVIDER;
+  const provider=agentRegionalVoice(workspace)?REGIONAL_LIVE_PROVIDER:BRIDAL_REALTIME_PROVIDER;
+  if(body.action==='start'&&body.voiceProvider&&body.voiceProvider!==provider)return {error:'The voice settings have changed. Reload the assistant to start a new session.',status:409};
+  body.voiceProvider=provider;
   return {workspace,apiKey};
  }
  if(body.action==='start'){

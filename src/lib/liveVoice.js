@@ -85,7 +85,9 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   }catch(error){close();throw error;}
  }
  const realtime=voiceProvider==='openai-realtime';
- const voiceSession=()=>({...session(),...(realtime?{voiceProvider:'openai-realtime'}:{})});
+ // 6.1.1 regional voices (POC 6cfe9c60): a workspace with a GPT-Live regional voice is told so, and the server checks it.
+ const regional=voiceProvider==='openai-gpt-live';
+ const voiceSession=()=>({...session(),...(realtime||regional?{voiceProvider}:{})});
  // v0.7 limits: the server warns two minutes before the call's limit and ends it gracefully; notices arrive on status.
  let noticeSeen='',timeUp=false,endsAt=0;
  let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,detachVisibility=()=>{},audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
@@ -223,7 +225,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
-  if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
+  if((realtime||regional)&&result.voiceProvider!==voiceProvider){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
   if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.

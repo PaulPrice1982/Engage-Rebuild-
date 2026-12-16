@@ -1,3 +1,4 @@
+import {regionalVoice} from '../../../server/shared/regional-voices.mjs';
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
@@ -58,7 +59,7 @@ export default function StaffControlsPanel({workspace,onChange}){
     <span className="block text-xs text-muted-foreground">{feature.detail}{feature.requires?' Needs '+data.features.find(f=>f.key===feature.requires)?.label+'.':''}</span>
     {feature.key==='commerce_v1'&&<LiveChecks checks={data.commerceLiveChecks}/>}</label></li>;})}</ul></fieldset>
   {(live||has('native_voice_v1'))&&<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="text-sm font-medium">Live voice</legend>
-   <label className="grid gap-1 text-sm">Live voice<select aria-label="Live voice" className="rounded-md border bg-background px-3 py-2" value={draft.realtime_voice_name} onChange={e=>setDraft({...draft,realtime_voice_name:e.target.value})}>{data.options.voices.map(voice=><option key={voice} value={voice}>{voice}</option>)}</select></label>
+   <label className="grid gap-1 text-sm">Live voice<select aria-label="Live voice" className="rounded-md border bg-background px-3 py-2" value={draft.realtime_voice_name} onChange={e=>setDraft({...draft,realtime_voice_name:e.target.value})}>{data.options.voices.map(voice=><option key={voice} value={voice}>{regionalVoice(voice)?.label||voice}</option>)}</select></label>
    {!live&&has('native_claims_v1')&&<label className="grid gap-1 text-sm">Claim checking<select aria-label="Claim checking" className="rounded-md border bg-background px-3 py-2" value={draft.native_claims_verify} onChange={e=>setDraft({...draft,native_claims_verify:e.target.value})}><option value="audio">Audio and transcript (safest, default)</option><option value="transcript">Transcript only (faster, not yet proven)</option></select></label>}
   </fieldset>}
   <fieldset className="grid gap-3 sm:grid-cols-2"><legend className="text-sm font-medium">Limits</legend>{NUMBER_FIELDS.filter(([key])=>!(live&&OLDER_ENGINE_LIMITS.includes(key))).map(([key,label,help])=><label key={key} className="grid gap-1 text-sm">{label}<input type="number" min="0" aria-label={label} className="rounded-md border bg-background px-3 py-2" value={draft[key]??''} onChange={e=>setDraft({...draft,[key]:e.target.value})}/><span className="text-xs text-muted-foreground">{help}{Array.isArray(data.options?.limits?.[key])?' Maximum '+Number(data.options.limits[key][1]).toLocaleString('en-GB')+'.':''}</span></label>)}

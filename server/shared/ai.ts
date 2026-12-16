@@ -5,7 +5,8 @@ export const AI_CATALOG={
  answer_provider:['openai'],answer_model:['gpt-4.1-mini','gpt-4.1'],
  answer_models:{openai:['gpt-4.1-mini','gpt-4.1']},
  transcription_model:['whisper-1','gpt-transcribe'],speech_model:['gpt-4o-mini-tts','tts-1','tts-1-hd'],
- voices:{'gpt-4o-mini-tts':['coral','marin','cedar','alloy','sage','echo','fable','onyx','nova','shimmer'],'tts-1':['alloy','echo','fable','onyx','nova','shimmer'],'tts-1-hd':['alloy','echo','fable','onyx','nova','shimmer']}
+ // 6.1.1: ash, ballad and verse are gpt-4o-mini-tts voices too, so the console can offer every voice live calls have.
+ voices:{'gpt-4o-mini-tts':['coral','marin','cedar','alloy','sage','echo','fable','onyx','nova','shimmer','ash','ballad','verse'],'tts-1':['alloy','echo','fable','onyx','nova','shimmer'],'tts-1-hd':['alloy','echo','fable','onyx','nova','shimmer']}
 };
 export const AI_DEFAULTS={answer_provider:'openai',answer_model:'gpt-4.1-mini',transcription_model:'whisper-1',speech_model:'gpt-4o-mini-tts',voice_name:'coral',voice_enabled:false};
 // v0.7 live START: every workspace answers with OpenAI. A workspace saved with another provider (or a Claude model)

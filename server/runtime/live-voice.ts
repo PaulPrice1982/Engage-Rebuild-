@@ -1,4 +1,6 @@
 import WebSocket from 'ws';
+import {agentRegionalVoice,REGIONAL_LIVE_MODEL,REGIONAL_LIVE_PROVIDER} from '../shared/regional-voices.mjs';
+import {regionalVoiceSpeech} from './regional-voice-speech.ts';
 import {BRIDAL_REALTIME_MODEL,BRIDAL_REALTIME_PROVIDER} from '../shared/speech-engine.ts';
 import {createRealtimeSpeech,createRealtimeTranscriptRouter,openBridalRealtime} from './bridal-realtime.ts';
 import {randomBytes,createHash} from 'node:crypto';
@@ -213,9 +215,11 @@ export async function renewVoiceLease(id:string,workspaceId:string){await leaseA
 export async function voiceOwner(id:string){const lease=await leaseHolder(VOICE_LEASE+id).catch(()=>null);return lease&&lease.owner!==PROCESS_ID?lease:null;}
 async function openLiveVoice(req,body,auth,conversation,dependencies:any,reservation:any){
  // v0.14: every voice conversation runs on ChatGPT Live (LIVE_ENGINE=off returns to the previous voice path).
- if(liveEngineEnabled())return openLiveBrainSession(req,body,auth,conversation,dependencies,reservation);
- const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
- const eleven=!realtime&&auth.workspace.voice_provider==='elevenlabs';if(eleven)await (dependencies.validateElevenVoice||validateElevenVoice)(auth.workspace);
+ const liveEnabled=liveEngineEnabled();
+ const regional=liveEnabled?agentRegionalVoice(auth.workspace):undefined;
+ if(liveEnabled&&!regional)return openLiveBrainSession(req,body,auth,conversation,dependencies,reservation);
+ const realtime=!regional&&body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
+ const eleven=!regional&&!realtime&&auth.workspace.voice_provider==='elevenlabs';if(eleven)await (dependencies.validateElevenVoice||validateElevenVoice)(auth.workspace);
  const upstream=dependencies.fetch||fetch,Socket=dependencies.Socket||WebSocket;
  const behaviour=await readAssistantBehaviour({entities:{BDConfigVersion:entity('BDConfigVersion')}},auth.workspace);
  const requestOpening=conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)?formQuestion(conversation.voice_form):'';
@@ -227,7 +231,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,realtimeVoiceFor(auth.workspace),semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){
-  let response;const liveSession:any=liveVoiceConfiguration({voice:liveVoiceFor(auth.workspace),openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
+  let response;const liveSession:any=liveVoiceConfiguration({voice:regional?.value||liveVoiceFor(auth.workspace),regionalVoice:regional,openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
   try{response=await upstream('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+auth.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({session:liveSession,transport:{type:'webrtc',sdp:body.sdp}}),signal:AbortSignal.timeout(20000)});}
   catch(error){logOpenAIException('live/sessions',error,liveModelName);throw error;}
@@ -238,7 +242,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   if(typeof providerId!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(providerId)||typeof data.transport?.sdp!=='string')throw Error('The voice service returned an invalid connection.');
  }
  const {id,secret}=reservation;
- const entry:any={id,secret,realtime,issued:new Map(),workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
+ const entry:any={id,secret,realtime,regional:!!regional,issued:new Map(),workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
  // CH05: status requests can wait for the next clip or turn instead of polling every 500 ms.
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
  // P2-02: speech end to first useful audible content, per turn, on the server clock.
@@ -263,7 +267,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
   const startedAt=Date.now();let usageRecord,providerSeconds=null,providerBreakdown={};
-  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{console.error('Live usage record failed.');}
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':regional?REGIONAL_LIVE_MODEL:'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{console.error('Live usage record failed.');}
   const headers=new Headers(req.headers);headers.set('Content-Type','application/json');
   const socket=eleven?null:new Socket(realtimeCall?.url||'wss://api.openai.com/v1/live/sessions/'+encodeURIComponent(providerId)+'/attach',{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});
   entry.socket=socket;
@@ -277,7 +281,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    entry.speech?.handle(event);sendProvider(event);
   };
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);entry.speech?.close();entry.audio=[];waiter.close();
+   if(entry.closed)return;entry.closed=true;entry.cancelTimers?.();void leaseRelease(VOICE_LEASE+id);entry.speech?.close();entry.audio=[];waiter.close();
    if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued,entry.speech?.cacheStats),voice_timing:{...timingSummary(entry.timing.turns),device_class:deviceClassName,...(entry.turnStats?.summary()||{})},device_class:deviceClassName,early_answer_releases:entry.earlyReleases||0,rehearsals:entry.rehearsals||0,rehearsal_reuse:memoStats(memoScope(conversation.id,body.sessionToken)).hits,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),...(entry.claimRenderer?{native_claims_validated:entry.nativeClaimStats.validated,native_claims_mismatches:entry.nativeClaimStats.mismatches,native_claims_errors:entry.nativeClaimStats.errors,native_claims_fallbacks:entry.nativeClaimStats.fallbacks,native_claims_exact:entry.nativeClaimStats.exact}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){entry.claimRenderer?.close();transcriptRouter?.close();gate?.close();coordinator?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
@@ -293,7 +297,8 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   const withNativeClaims=(exact:any)=>claimRenderer?nativeClaimSpeech({fallback:exact,transcribe:claimTranscriber,verify:verifyMode(auth.workspace),stats:entry.nativeClaimStats,
    render:async(text:string,signal?:AbortSignal)=>{const result=await claimRenderer.render(text,signal);void dbContext.run(undefined,()=>recordSpeechUsage(usageService,auth.workspace,'openai',BRIDAL_REALTIME_MODEL,'speech',{characters_submitted:Array.from(text).length})).catch(()=>console.error('Claim render usage failed.'));return result;}}):exact;
   // Recommendation 1: approved wording already recorded in this voice plays from the speech cache.
-  entry.speech=createApplicationVoiceOutput({speak:liveSpeechCache(auth.workspace,{realtime,eleven,nativeClaims,store:dependencies.speechCacheStore})(withNativeClaims(dependencies.applicationSpeech||(eleven?((text,signal)=>dbContext.run(undefined,async()=>{const result=await (dependencies.elevenSpeech||elevenSpeech)(text,auth.workspace,{signal});if(dependencies.recordSpeechUsage)await dependencies.recordSpeechUsage(auth.workspace,auth.workspace.elevenlabs_model,text.length);else await recordElevenUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,auth.workspace.elevenlabs_model,text.length);return result;})):(async (text,signal)=>{
+  const regionalSpeech=regional?(dependencies.regionalVoiceSpeech||regionalVoiceSpeech)(usageService,auth.workspace,regional.value,auth.apiKey):null;
+  entry.speech=createApplicationVoiceOutput({speak:regionalSpeech||liveSpeechCache(auth.workspace,{realtime,eleven,nativeClaims,store:dependencies.speechCacheStore})(withNativeClaims(dependencies.applicationSpeech||(eleven?((text,signal)=>dbContext.run(undefined,async()=>{const result=await (dependencies.elevenSpeech||elevenSpeech)(text,auth.workspace,{signal});if(dependencies.recordSpeechUsage)await dependencies.recordSpeechUsage(auth.workspace,auth.workspace.elevenlabs_model,text.length);else await recordElevenUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,auth.workspace.elevenlabs_model,text.length);return result;})):(async (text,signal)=>{
    const settings=validateAI(tenantAI(auth.workspace));
    const instructions='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
    // P2-01: exact replies in native mode use the native voice so one conversation keeps one voice.
@@ -378,14 +383,23 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());}
   try{
    if(socket)await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
-   entry.timer=setTimeout(()=>entry.close(),voiceCallLimitMs(auth.workspace));entry.timer.unref();
+   if(regional){
+    const notifyTime=(kind:'time_warning'|'time_up')=>{
+     entry.notice=voiceNotice(kind,kind==='time_warning'?1:2);
+     entry.notify();
+     entry.speech.speakText(entry.notice.text);
+    };
+    entry.cancelTimers=startVoiceTimers(voiceCallLimitMs(auth.workspace),{
+     warn:()=>notifyTime('time_warning'),end:()=>{entry.endReason='time_limit';notifyTime('time_up');},close:()=>entry.close()
+    });
+   }else{entry.timer=setTimeout(()=>entry.close(),voiceCallLimitMs(auth.workspace));entry.timer.unref();}
    let checking=false;
    entry.heartbeat=setInterval(async()=>{
     void renewVoiceLease(id,auth.workspace.id);
     if(checking||entry.closed)return;checking=true;
     try{const client=createClientFromRequest(req),current:any=await voiceAccess(client,req,body);if(current.switchedOff)endSwitchedOff(entry);else if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
    },15000);entry.heartbeat.unref();
-   return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:voiceCallLimitMs(auth.workspace),voiceProvider:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai',...(semantic?{semanticTurns:true,deviceProfile:profile,deviceClass:deviceClassName,tuning:{confirm_ms:tuning.confirm_ms}}:{})};
+   return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:voiceCallLimitMs(auth.workspace),voiceProvider:regional?REGIONAL_LIVE_PROVIDER:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai',...(semantic?{semanticTurns:true,deviceProfile:profile,deviceClass:deviceClassName,tuning:{confirm_ms:tuning.confirm_ms}}:{})};
   }catch(error){entry.close();throw error;}
  });
 }

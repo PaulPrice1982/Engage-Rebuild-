@@ -115,7 +115,10 @@ test('voice samples are recorded once per voice, warmed when the page loads, and
   assert.equal(again.status,200);assert.equal(again.data.audio,first.data.audio);assert.equal(again.data.sample,first.data.sample);
   assert.deepEqual(requests,['marin'],'The same voice is not synthesised twice');assert.equal(f.tables.VoiceUsage.length,1,'A replay does not count towards the voice limit');
   const page=await f.call({action:'get'});
-  const offered=page.data.catalog.voiceChoices.map((item:any)=>item.value);
+  // Changed 16/12/2026 (6.1.1): with Live on, the list also holds the GPT-Live regional voices (they carry a language).
+  // They are not speech-model voices: Test voice records them through the checked GPT-Live renderer and they are not
+  // warmed on page load, so this check covers the speech-model voices only.
+  const offered=page.data.catalog.voiceChoices.filter((item:any)=>!item.language).map((item:any)=>item.value);
   assert.ok(offered.includes('echo')&&offered.includes('shimmer'));
   for(let i=0;i<100&&requests.length<offered.length;i++)await new Promise(resolve=>setTimeout(resolve,5));
   assert.deepEqual([...requests].sort(),[...offered].sort(),'Loading the page records each offered voice once');

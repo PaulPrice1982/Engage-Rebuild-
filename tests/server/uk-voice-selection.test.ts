@@ -10,12 +10,15 @@ import {pathToFileURL} from 'node:url';
 import {loadSource} from './helpers/load-source.ts';
 import {memoryService} from './helpers/memory-service.ts';
 import {UK_ACCENT,REALTIME_VOICES,LIVE_VOICES,realtimeVoiceFor,liveVoiceFor} from '../../server/shared/tenant-preferences.mjs';
+import {regionalVoices,agentRegionalVoice,REGIONAL_LIVE_MODEL} from '../../server/shared/regional-voices.mjs';
 import {liveVoiceSession} from '../../server/runtime/live-brain-voice.ts';
 import {buildInstructions} from '../../server/shared/live-brain.ts';
 import {openBridalRealtime} from '../../server/runtime/bridal-realtime.ts';
 import {liveVoiceConfiguration} from '../../server/shared/live-voice.ts';
 import {RENDER_INSTRUCTIONS} from '../../server/shared/native-claims.ts';
-async function fixture(name,seed={}){
+// 6.1.1 (POC 6cfe9c60): overrides stub a module, including one the function loads with a dynamic import. Without
+// overrides the function loads exactly as before.
+async function fixture(name,seed={},overrides={}){
  const f=memoryService({Workspace:[{id:'A',owner_email:'owner@example.com',status:'active'},{id:'B',owner_email:'other@example.com',status:'active'}],...seed});let user:any={role:'user',email:'owner@example.com'};
  const file='server/functions/'+name+'/entry.ts',deps:any={};
  for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
@@ -23,7 +26,7 @@ async function fixture(name,seed={}){
   else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user,revokePilotEmails:async()=>{}};
   else deps[ref]=await import(pathToFileURL(path.resolve(path.dirname(file),ref)).href);
  }
- const handler=(await loadSource(file,deps)).default;
+ const handler=(await loadSource(file,{...deps,...overrides},{dynamic:Object.keys(overrides).length>0})).default;
  return {...f,setUser:value=>{user=value;},call:async body=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};}};
 }
 async function bridalSession(voice){
@@ -136,6 +139,65 @@ test('a voice staff change and save is the voice of the next Try assistant and w
  assert.equal(realtimeVoiceFor(row),'echo','a Standard voice change alone reaches live calls');assert.equal(liveVoiceFor(row),'echo');
  const third=(await f.call({action:'get'})).data.settings;
  assert.equal((await f.call({action:'save',settings:{...third,live_voice_name:'vesper'}})).status,400,'a natural voice live calls cannot use is refused with a reason');
+});
+// 6.1.1, ported from POC 6cfe9c60 (Tom Haslett): the 28 GPT-Live regional voices.
+test('all 28 regional speakers can be previewed and selected without changing another workspace or the standard voice',async()=>{
+ const key=process.env.OPENAI_API_KEY,engine=process.env.LIVE_ENGINE,warm=process.env.VOICE_SAMPLE_WARM;
+ try{
+  process.env.OPENAI_API_KEY='synthetic';process.env.LIVE_ENGINE='on';process.env.VOICE_SAMPLE_WARM='off';
+  const previews=[];
+  const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',voice_name:'coral',live_voice_name:'vesper'},{id:'B',owner_email:'other@example.com'}]},{
+   '../../shared/voice.ts':{reserveVoiceUse:async()=>true},
+   '../../shared/speech-prewarm.ts':{schedulePrewarm:()=>{}},
+   '../../runtime/regional-voice-speech.ts':{regionalVoiceSpeech:(_service,ws,voice)=>async()=>{previews.push([ws.id,voice]);return {audio:'fixture',mimeType:'audio/wav'};}}
+  });
+  const get=()=>f.call({action:'get'});
+  const initial=(await get()).data;
+  // The legacy Vesper default (gpt-live-1) is not the regional Vesper: the workspace keeps its current voice.
+  assert.equal(initial.settings.voice,'coral');assert.equal(agentRegionalVoice(f.tables.Workspace[0]),undefined);
+  assert.deepEqual(regionalVoices.map(x=>x.value),["pearl","quartz","ripple","halo","vesper","willow","stone","gleam","meridian","bossa","tempo","beacon","delta","cinder","calandria","compas","hornero","luciernaga","destello","nuri","juni","flitz","brise","sillage","nira","harema","shida","noeul"]);
+  assert.deepEqual(initial.catalog.voiceChoices.filter(x=>x.language),regionalVoices);
+  // 6.1.1: Ash, Ballad and Verse are offered too; the old engine's Vesper and Willow are offered only as regional voices.
+  for(const voice of ['ash','ballad','verse'])assert.ok(initial.catalog.voiceChoices.some(x=>x.value===voice&&x.label===voice[0].toUpperCase()+voice.slice(1)),voice);
+  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='vesper').label,/^Vesper · English · British · Masculine/);
+  assert.match(initial.catalog.voiceChoices.find(x=>x.value==='willow').label,/^Willow · English · Irish · Feminine/);
+  for(const voice of regionalVoices){
+   assert.equal((await f.call({action:'preview',settings:{voice:voice.value}})).status,200);
+   const saved=await f.call({action:'save',settings:{voice:voice.value}});
+   assert.equal(saved.status,200);
+   assert.equal((await get()).data.settings.voice,voice.value);
+   const stored=f.tables.Workspace[0];
+   assert.equal(stored.voice_name,'coral');
+   assert.equal(agentRegionalVoice(stored)?.value,voice.value);
+   const session=liveVoiceConfiguration({voice:voice.value,regionalVoice:voice});
+   assert.equal(session.model,REGIONAL_LIVE_MODEL);
+   assert.equal(session.audio.output.voice,voice.value);
+   assert.equal(session.store,false);
+   assert.doesNotMatch(session.instructions,/never an American accent/);
+  }
+  assert.equal(previews.length,28);
+  assert.equal(agentRegionalVoice(f.tables.Workspace[1]),undefined);
+  f.setUser({role:'admin',email:'owner@example.com'});
+  const staff=(await get()).data;
+  assert.equal(staff.settings.live_voice_name,'noeul');
+  assert.equal((await f.call({action:'save',settings:{...staff.settings,display_timezone:'Europe/Paris'}})).status,200);
+  assert.equal((await get()).data.settings.live_voice_name,'noeul');
+  assert.equal((await f.call({action:'save',settings:{...(await get()).data.settings,live_voice_name:'halo'}})).status,200);
+  assert.equal(agentRegionalVoice(f.tables.Workspace[0])?.value,'halo');
+  f.setUser({role:'user',email:'owner@example.com'});
+  assert.equal((await f.call({action:'save',settings:{voice:'coral'}})).status,200);
+  assert.equal(agentRegionalVoice(f.tables.Workspace[0]),undefined);
+  assert.equal((await get()).data.settings.voice,'coral');assert.equal(realtimeVoiceFor(f.tables.Workspace[0]),'coral');
+  assert.equal((await f.call({action:'preview',settings:{voice:'invalid'}})).status,400);
+  assert.equal((await f.call({action:'save',settings:{voice:'invalid'}})).status,400);
+  // Ash is a standard voice: saved everywhere and spoken by the realtime engine.
+  assert.equal((await f.call({action:'save',settings:{voice:'ash'}})).status,200);
+  assert.equal(f.tables.Workspace[0].voice_name,'ash');assert.equal(realtimeVoiceFor(f.tables.Workspace[0]),'ash');
+ }finally{
+  if(key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=key;
+  if(engine===undefined)delete process.env.LIVE_ENGINE;else process.env.LIVE_ENGINE=engine;
+  if(warm===undefined)delete process.env.VOICE_SAMPLE_WARM;else process.env.VOICE_SAMPLE_WARM=warm;
+ }
 });
 test('an older saved region value does not block saving a new voice',async()=>{
  const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',time_format:'24h'}]});

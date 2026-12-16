@@ -7,6 +7,7 @@ import { widgetAccess } from '../../shared/guardrails.ts';
 import {activeConfig} from '../../shared/bd.ts';
 import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {liveVoiceEnabled} from '../../shared/live-voice.ts';
+import {agentRegionalVoice,REGIONAL_LIVE_PROVIDER} from '../../shared/regional-voices.mjs';
 import {bridalRealtimeAvailable,bridalLiveProvider,bridalSpeechEngine,nativeVoiceAvailable,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 import {effectiveLogoUrl} from '../../shared/logo-url.mjs';
@@ -32,7 +33,7 @@ export default async function(req) {
   const native=!bridalLiveProvider(workspace,body)&&nativeVoiceAvailable(workspace,body);
   // v0.14: with ChatGPT Live every voice conversation uses one Live voice (no ElevenLabs or text-to-speech second voice).
   const live=liveEngineEnabled();
-  const voiceProvider=live?BRIDAL_REALTIME_PROVIDER:bridalLiveProvider(workspace,body)||(native?BRIDAL_REALTIME_PROVIDER:workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
+  const voiceProvider=live?(agentRegionalVoice(workspace)?REGIONAL_LIVE_PROVIDER:BRIDAL_REALTIME_PROVIDER):bridalLiveProvider(workspace,body)||(native?BRIDAL_REALTIME_PROVIDER:workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
   const voiceReady=live?!!process.env.OPENAI_API_KEY:voiceProvider===BRIDAL_REALTIME_PROVIDER?(native||bridalRealtimeAvailable(body)):voiceProvider==='elevenlabs-speech-engine'?!!bridalSpeechEngine(body.key,body.hostOrigin):voiceProvider==='openai'?!!process.env.OPENAI_API_KEY:!!process.env.ELEVENLABS_API_KEY;
   // Build five (widget branding): the colour is sent only as #rrggbb, as /api/widget-config sends it, so the chat's
   // colour check and its refresh agree; the chat itself replaces a colour that cannot meet WCAG AA with the navy default.
