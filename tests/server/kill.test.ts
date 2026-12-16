@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import http from 'node:http';
 import {loadSource} from './helpers/load-source.ts';
 
 const dir=mkdtempSync(join(tmpdir(),'engage-kill-'));
@@ -227,4 +228,29 @@ test('C1 the visitor gate covers every visitor function and only those',async()=
  assert.equal(await kill.visitorGate(service,'manageLiveVoice',{key:ws.embed_key,action:'stop'},find),null);
  assert.equal(await kill.visitorGate(service,'manageKnowledgeSource',{key:ws.embed_key},find),null,'console functions are not visitor turns');
  assert.equal(await kill.visitorGate(service,'chatWithAgent',{key:'kb_someone_else'},find),null,'an unknown key gets the endpoint’s own answer');
+});
+
+// Build 6.1 (16/12/2026): switching off hides the launcher within a few seconds, and the faster check stays cheap.
+test('C1 the website re-checks every 5 s against a 3 s cache, pauses while hidden, and revalidates with a 304',async()=>{
+ assert.equal(kill.EMBED_RECHECK_MS,5_000,'the embed re-checks every 5 seconds');
+ assert.equal(kill.WIDGET_CONFIG_MAX_AGE_S,3,'an answer is cached for at most 3 seconds');
+ assert.ok(kill.WIDGET_CONFIG_MAX_AGE_S*1000<kill.EMBED_RECHECK_MS,'every re-check reaches the server');
+ const {buildSnippet}=await import('../../src/components/embed/buildSnippet.js');
+ const snippet=buildSnippet('https://engage.example.invalid','kb_key');
+ assert.ok(snippet.includes('var CHECK_MS = '+kill.EMBED_RECHECK_MS+';'),'the embed code uses the same re-check');
+ assert.ok(snippet.includes("if (document.visibilityState === 'hidden' || Date.now() - waiting < 30000) return;"),'no check while the tab is hidden, never two at once');
+ assert.ok(snippet.includes("document.addEventListener('visibilitychange', check);"),'showing the tab checks at once');
+ const origin=await start();const ws=await customer();
+ const url=origin+'/api/widget-config?key='+ws.embed_key;
+ const first=await fetch(url,{headers:{origin:'https://shop.example.invalid'}});
+ assert.equal(first.status,200);assert.equal(first.headers.get('cache-control'),'public, max-age=3');
+ const etag=first.headers.get('etag');assert.ok(etag,'the answer carries an ETag');
+ // node:http, not fetch: fetch adds Cache-Control: no-cache to a conditional request, which a browser revalidating its
+ // own cached copy does not.
+ const revalidate=(tag:string)=>new Promise<number>((resolve,reject)=>{const r=http.get(url,{headers:{origin:'https://shop.example.invalid','if-none-match':tag}},res=>{res.resume();resolve(res.statusCode||0);});r.on('error',reject);});
+ assert.equal(await revalidate(etag!),304,'an unchanged answer is revalidated with no body');
+ await killAdmin.setCustomerSwitch(service,await store.entity('Workspace').get(ws.id),{actor:ws.owner_email,on:false,confirm:true});
+ assert.equal(await revalidate(etag!),200,'a changed answer is never a 304');assert.equal((await (await fetch(url)).json()).status,'off');
+ await killAdmin.setCustomerSwitch(service,await store.entity('Workspace').get(ws.id),{actor:ws.owner_email,on:true,confirm:true});
+ assert.equal((await (await fetch(url)).json()).status,'on','switching back on is seen by the next check');
 });

@@ -20,8 +20,15 @@ export const PLATFORM_SWITCH='assistant_platform_switch';
 // 20 s, so one cached answer could be reused and a change could take two cycles (up to about 40 s). A switch now
 // reaches a page within about 15 s, and within about 20 s for code copied earlier (it re-checks every 20 s). Each open
 // page makes one request every 15 s, against one every 20 to 40 s before.
-export const WIDGET_CONFIG_MAX_AGE_S=10;
-export const EMBED_RECHECK_MS=15_000;
+// Build 6.1 (16/12/2026, hide within a few seconds): the re-check is now 5 s and the cache 3 s, still shorter than the
+// re-check, so every re-check reaches the server and a launcher with no chat open goes within about 5 s (at most about
+// 8 s if a shared cache in front of the server keeps an answer for its full 3 s). The re-check is cheap: the answer is a
+// few dozen bytes, served from the configuration cache with no database read, and the browser revalidates it with its
+// ETag (304, no body) when nothing changed. The embed skips the check while its tab is hidden and never has two in
+// flight, so an open, visible page makes 12 requests a minute and a hidden one none. Code copied before 15/12/2026
+// still re-checks every 20 s.
+export const WIDGET_CONFIG_MAX_AGE_S=3;
+export const EMBED_RECHECK_MS=5_000;
 // Each serving process keeps the platform switch for at most this long, so one database read serves a burst of turns.
 const PLATFORM_TTL_MS=2_000;
 const REASON_MAX=500;
