@@ -116,4 +116,19 @@ capture.dispose();capture.dispose();check(stopped===1&&closed===0,'Stopping voic
 check(capture.finish()===false,'Closed microphone cannot submit another turn');
 const own=await createVoiceCapture(()=>{},error=>{throw error;},undefined,{context:null});
 own.dispose();own.dispose();check(stopped===2&&closed===1,'A capture with its own audio context releases tracks and closes that context exactly once');
+// 2026.12.16 voice speed: choosing a voice fetches its sample straight away (the preview is mounted again for every
+// choice), so Test voice plays it without waiting for another request, and a voice chosen again is not fetched twice.
+{
+ const ui=await import('./helpers/ui-mount.mjs');const invokes=[];let played=0;
+ const invoke=async(name,body)=>{invokes.push([name,body.action,JSON.stringify(body.settings)]);return {data:{audio:'AQID',mimeType:'audio/mpeg',sample:'Hello'}};};
+ class FakeAudio{constructor(src){this.src=src;}play(){played++;return Promise.resolve();}pause(){}}
+ const preview=ui.mount('src/components/VoicePreview.jsx','VoicePreview',{base44:{functions:{invoke}},Audio:FakeAudio,Button:'Button',Volume2:'Volume2'});
+ let tree=preview.render({workspaceId:'w1',settings:{voice:'echo'}});await ui.flush();
+ check(invokes.length===1&&invokes[0][1]==='preview'&&invokes[0][2]==='{"voice":"echo"}','Choosing a voice fetches its sample before Test voice is pressed');
+ await ui.byText(tree,'Test voice').props.onClick();await ui.flush();
+ check(invokes.length===1&&played===1,'Test voice plays the fetched sample without a further request');
+ const again=ui.mount('src/components/VoicePreview.jsx','VoicePreview',{base44:{functions:{invoke}},Audio:FakeAudio,Button:'Button',Volume2:'Volume2'});
+ again.render({workspaceId:'w1',settings:{voice:'echo'},disabled:true});await ui.flush();
+ check(invokes.length===1,'A disabled preview does not fetch');
+}
 console.log(checks+' voice, audio-boundary and conversation checks passed.');
