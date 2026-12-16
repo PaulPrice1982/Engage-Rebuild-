@@ -1099,5 +1099,39 @@ test('v0.7.1 portal: an uploaded instant-reply row shows its suggested response 
  assert.match(panel,/importedResponse\(node\)\?<div><p className="font-medium">Preferred response \(from your uploaded instant replies\)/);
  assert.match(panel,/:\(node\.examples\|\|\[\]\)\.length>0&&<div><p className="font-medium">Example wording from transcripts<\/p><p className="text-xs text-muted-foreground">Examples show tone only/);
  const simple=readFileSync(new URL('../../src/components/bd/SimpleFlowEditor.jsx',import.meta.url),'utf8');
- assert.match(simple,/flow\.response\?\.imported&&<p className="ep-cw-hint">From your uploaded instant replies\. Once published, the assistant gives this response while your approved knowledge supports it\./);
+ assert.match(simple,/flow\.response\?\.imported&&String\(flow\.response\?\.text\|\|''\)\.trim\(\)&&<p className="ep-cw-hint">From your uploaded instant replies\. Once published, the assistant gives this response while your approved knowledge supports it\./);
 });
+
+// 2026.12.16v0.7.2 (audit of v0.7.1): an owner who clears an imported row's preferred response in the simple editor has
+// removed it. Before the fix the row's wording stayed on the step and was still given, in text and in voice.
+test('v0.7.2 an owner clearing an imported preferred response stops it being used, in text and voice',()=>withWeb(async()=>{
+ const SUGGESTED='Yes, we have a lovely range of veils to try with your dress.';
+ const ctx=await webFixture({search:0,live:0});
+ const parsed=parseConversations(['Customer: Do you sell veils?\nConsultant: '+SUGGESTED],'txt',{topics:['Veils']});
+ const proposal=proposeChanges(redactTurns(parsed.turns).turns,{graph:null,approvedText:WEB_KNOWLEDGE+' '+SUGGESTED});
+ const applied=applyChangeSet({routes:[],nodes:[],edges:[]},proposal.items.filter((i:any)=>String(i.node||'').startsWith('reply-')),{sourceIds:new Set(['source-1'])});
+ assert.ok(applied.valid,applied.errors.join('; '));
+ const flow:any=readFlow(applied.graph,'reply-veils');
+ assert.equal(flow.response.text,SUGGESTED);
+ // The owner clears the Preferred response and saves.
+ const cleared=writeFlow(applied.graph,{...flow,response:{...flow.response,text:''}});
+ const node=cleared.nodes.find((n:any)=>n.id==='reply-veils');
+ assert.equal(preferredResponse(node,WEB_KNOWLEDGE+' '+SUGGESTED),null,'no preferred response is left on the step');
+ assert.equal(importedResponse(node),'');assert.equal(readFlow(cleared,'reply-veils').response.text,'','the editor shows it empty');
+ assert.deepEqual(node.phrases,applied.graph.nodes[0].phrases,'the trigger is kept');
+ await saveAndPublish(ctx,cleared);
+ // Text (previous engine, which would deliver it word for word): answered from knowledge instead.
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const out=await ask(ctx,'Do you sell veils?');
+  assert.notEqual(agentTraces(ctx).at(-1).engine,'conversation_web');assert.notEqual(out.data.answer,SUGGESTED);
+ }finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+ // Voice: the checked set has nothing for the step, so nothing is said from it.
+ const workspace=ctx.tables.Workspace[0];
+ const web=await publishedWeb(ctx.service,workspace);
+ const checked=checkedResponses(web,await approvedTextFor(ctx.service,workspace.id));
+ assert.equal(checked.has('reply-veils'),false);
+ const live:any=liveTools({service:ctx.service,workspace,conversation:{id:'conv-1'},engagement:null,calendarLive:false,channel:'voice',search:async()=>[],visitor:()=>({id:'',text:'',at:0})});
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>[],lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store:()=>({}),web:()=>({web,checked})});
+ assert.equal(hooks.instant('Do you sell veils?')?.answer,undefined);
+}));

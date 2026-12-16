@@ -83,6 +83,10 @@ function withWording(node,text,evidence){
  const variants=Array.isArray(node.variants)?node.variants:[];
  const wording=String(text??'');
  const first=variants[0]||{id:'v1'};
+ // 2026.12.16v0.7.2: clearing an uploaded instant-reply row's suggested response removes it. The row's wording is kept
+ // as examples, and the runtime uses those as the preferred response while no response of its own exists, so they are
+ // dropped; the assistant then answers from approved knowledge, as the editor says.
+ if(!wording.trim()&&!variants.length&&importedResponse(node)){const rest={...node};delete rest.examples;return rest;}
  // Unchanged wording and evidence leave the node exactly as it was (an old flow saved through here is not rewritten).
  if(wording===firstText(node)&&(evidence===undefined||JSON.stringify(evidence)===JSON.stringify(firstEvidence(node))))return node;
  // An imported row's suggested response shown unchanged stays as it was imported (it is not rewritten into a response).
