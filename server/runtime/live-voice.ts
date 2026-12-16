@@ -54,7 +54,7 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
-import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor} from '../shared/answer-first.ts';
+import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor,voiceMeaningLookup,answersAssistantQuestion,closingQuestion} from '../shared/answer-first.ts';
 import {publishedWeb,checkedResponses,voiceWebReply} from '../shared/web-answer.ts';
 import {setWebPosition,suspendRoute,webPosition} from '../shared/conversation-web.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
@@ -443,6 +443,27 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
    const webHit=book?voiceWebReply({web:book.web,checked:book.checked,workspace:workspace(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly,bookingAsked:bookingAsked(text),state:live.state}):null;
    return webHit?.answer?webHit:hit;
   },
+  // 6.1.1: when the strict check above finds nothing, the transcript is matched on meaning (answer-first.ts
+  // voiceMeaningLookup) while Live starts its own reply. The brain (live-brain-voice.ts) uses a confident match as the
+  // answer, exactly as an instant hit, unless Live has already started speaking or a lookup is running. The same guards
+  // apply (form open, answering the last question, evidence checked at call start). null when unavailable or no match.
+  instantLater:async(text:string)=>{
+   const book=typeof web==='function'?web():null;
+   const meaning:any=await voiceMeaningLookup(workspace(),text,book?.web||null);
+   if(!meaning)return null;
+   const answerOnly=guarded()||engagementMode(live.state)==='answer_only';
+   const note=' (matched on meaning, '+meaning.score+')';
+   if(meaning.source==='instant'){
+    const hit:any=voiceInstantReply({workspace:workspace(),approved:approved(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly,meaning});
+    return hit?.answer?{...hit,record:String(hit.question)+note}:null;
+   }
+   if(!book)return null;
+   // The step is found by its trigger wording; the visitor's own words decide whether they are answering a question.
+   const asked=closingQuestion(lastReply());
+   if(formOpen()||(asked&&answersAssistantQuestion(asked,text)))return null;
+   const hit:any=voiceWebReply({web:book.web,checked:book.checked,workspace:workspace(),message:meaning.phrase,lastReply:lastReply(),formOpen:formOpen(),answerOnly,bookingAsked:bookingAsked(text),state:live.state});
+   return hit?.answer?{...hit,how:'meaning',score:meaning.score,web:{...hit.web,record:String(hit.web?.record||hit.question)+note}}:null;
+  },
   saveInstant:async({instant,text,message,timings}:any)=>{if(!message)return null;const said=String(instant.said||instant.answer);setLastReply(said);
    const current=workspace();
    const gap=Number(visitorAt())-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
@@ -451,10 +472,10 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
     const stack=at.route&&at.node&&at.route!==to.route?suspendRoute(at.stack,{route:at.route,node:at.node}):at.stack.filter((item:any)=>item?.route!==to.route);
     return setWebPosition(s,{version:to.version,route:to.route,node:to.node,stack});});live.position=webPosition({conversation_state:live.state});}
    const reply=await store('Message').create({conversation_id:conversation.id,workspace_id:current.id,owner_email:current.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',
-    reply_source:instant.web?replySource('web',instant.web.record||instant.question):replySource('instant',instant.question),
-    turn_trace:instant.web?{version:2,engine:'conversation_web',channel:'voice',delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:instant.web.kind,...(instant.web.variant?{variant:instant.web.variant}:{})},
+    reply_source:instant.web?replySource('web',instant.web.record||instant.question):replySource('instant',instant.record||instant.question),
+    turn_trace:instant.web?{version:2,engine:'conversation_web',channel:'voice',delivery:'web_response',answer_source:'conversation_web',match:instant.how,...(instant.score?{match_score:instant.score}:{}),web_response:{kind:instant.web.kind,...(instant.web.variant?{variant:instant.web.variant}:{})},
      conversationWeb:{route:instant.web.route,node:instant.web.node},timings:{...(timings||{}),answer_source:'conversation_web'}}
-    :{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});
+    :{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.score?{match_score:instant.score}:{}),...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(current.id,instant.question),timings}});
    await lock('conversation:'+conversation.id,async()=>{const fresh=await store('Conversation').get(conversation.id);
     await store('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
    const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;

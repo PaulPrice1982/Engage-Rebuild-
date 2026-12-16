@@ -86,6 +86,11 @@ function sameMeaning(message:string,phrase:string){
  return [...fa.names].every(n=>lb.has(n))&&[...fb.names].every(n=>la.has(n));
 }
 
+// 6.1.1: every answer step and its trigger phrases, for the meaning match (meaning-match.ts). The meaning match chooses
+// a phrase; the step is then found by that phrase through matchWebTrigger below (exact tier), so the visitor's current
+// position (state) and every other rule for which steps can answer still apply.
+export const webTriggerSteps=(graph:any)=>answerSteps(graph);
+
 // The published step whose trigger the message matches, or null. Pure.
 export function matchWebTrigger(graph:any,message:string,workspace:any=null,state:any=null){
  const said=text(message);const key=normaliseQuestion(said);
