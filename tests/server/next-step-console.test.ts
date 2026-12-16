@@ -17,7 +17,8 @@ test('pace: two choices, Helpful first recommended and the default, shown only f
  assert.equal(paceOf('anything'),'helpful_first');
  assert.equal(paceOf('book_actively'),'book_actively');
  assert.deepEqual(PACE_GOALS,['qualify_and_book','qualify_only']);
- assert.match(PACE_OPTIONS[0].detail,/answers first, then asks one short, relevant follow-up question\. Your booking or callback offer waits until the visitor shows interest in booking, prices or availability, or has asked three questions, and is made once/);
+ // 2026.12.16v0.68: the option detail is reworded for the 6.1.1 pacing rules (the 6.1 wording is now wrong).
+ assert.match(PACE_OPTIONS[0].detail,/does what the visitor asked first, then asks at most one short question, only when it helps the next step\. Your booking or callback offer waits until the visitor shows interest in booking, prices or availability, or has asked three questions, and is made once/);
 });
 
 test('URLs in a message become links; sentence punctuation and other text stay as written', ()=>{
@@ -140,9 +141,14 @@ test('help: next-step messages, testing them and the pace setting are described 
  assert.match(body('enquiry-wording'),/Helpful first \(recommended\) is the default/);
  assert.match(body('how-visitors-book'),/Booking pace: above this card/);
  // 6.1.1 (audit): the help describes Helpful first as it now works: answer, one relevant follow-up, the offer once.
- for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/one short, relevant follow-up question/,key);
+ // 2026.12.16v0.68: changed because the product owner replaced "asks one short, relevant follow-up question" with "does
+ // what the visitor asked first and asks at most one short question, only when it helps" (the old copy is now wrong).
+ for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/does what the visitor asked first/,key);
+ for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/at most one short question/,key);
+ assert.doesNotMatch(HELP_ARTICLES.map((a:any)=>a.body).join('\n'),/one short, relevant follow-up question/,'The replaced 6.1 wording is gone');
  for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/booking or callback offer waits until the visitor shows interest/,key);
- assert.match(body('instant-replies'),/still asks that follow-up question, unless it is a booking or callback offer/);
+ // 2026.12.16v0.68: changed for the same reason: the instant reply's follow-up now follows the stop rules.
+ assert.match(body('instant-replies'),/asks that follow-up question only when it is allowed one/);
  assert.doesNotMatch(body('assistant-pace'),/asks none of your qualifying questions|more help and fewer questions/);
  const all=HELP_ARTICLES.map((a:any)=>a.body).join('\n');
  assert.doesNotMatch(all,/that question is asked only when the pace allows one|asks none of these questions until|asks your questions only once the visitor shows interest|asks a qualifying question only once/);

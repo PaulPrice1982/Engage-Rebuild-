@@ -47,12 +47,13 @@ import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE,m
 import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
-import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine} from '../shared/live-chat.ts';
+import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine,saidCantHelp} from '../shared/live-chat.ts';
 import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onFormChange} from '../shared/live-form.ts';
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 // Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
+import {withoutOutsideLinks,hasWebAddress} from '../shared/cards.ts';
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid,approvedTextFor,voiceMeaningLookup,answersAssistantQuestion,closingQuestion} from '../shared/answer-first.ts';
 import {publishedWeb,checkedResponses,voiceWebReply} from '../shared/web-answer.ts';
@@ -61,8 +62,8 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
-import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
-import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
+import {paceGate,pacePatch,buyingIntent,followUpAllowed,questionIgnored} from '../shared/pace.ts';
+import {buildInstructions,exampleExchanges,liveModel,runTool,SHOW_LINKS_TOOL,CANT_HELP_OFFER_VOICE,businessCantHelpLine,saysLine} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveConfirmsSpeech,liveNoiseReduction} from './live-brain-voice.ts';
 // Build 6.1.1: phones on their own loudspeaker confirm real words before the answer is stopped or a reply starts.
@@ -415,7 +416,7 @@ export function voiceReplyRecord({live,text,interrupted,formCut,figureCut,lookup
 }
 // A reply cut off before any words after its lookup ran (live-brain-voice.ts onDiscard): its sources and evidence are
 // dropped, so the next turn does not cite them.
-export function discardVoiceTurn(live:any){live.turnSources=[];live.evidence?.clear?.();}
+export function discardVoiceTurn(live:any){live.turnSources=[];live.evidence?.clear?.();live.links=[];live.linkLookups=[];live.cantHelp=false;}
 // The 15 second heartbeat of a Live voice call: the call ends when the assistant is switched off or the session is no
 // longer valid; otherwise the approved answers are refreshed, so a reply edited or withdrawn during the call applies.
 export const VOICE_HEARTBEAT_MS=15000;
@@ -448,7 +449,10 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
    if(hit?.answer||(hit?.skipped&&hit.skipped!=='evidence_changed'))return hit;
    const book=typeof web==='function'?web():null;
    const webHit=book?voiceWebReply({web:book.web,checked:book.checked,workspace:workspace(),message:text,lastReply:lastReply(),formOpen:formOpen(),answerOnly,bookingAsked:bookingAsked(text),state:live.state}):null;
-   return webHit?.answer?webHit:hit;
+   // 6.1.1: under Helpful first an instant or Conversation Web reply is not followed by the unanswered question again: the
+   // visitor moved on, which counts as ignoring it (pace.ts followUpAllowed). Book actively keeps the re-ask.
+   const chosen=webHit?.answer?webHit:hit;
+   return chosen?.answer&&typeof live.pace==='function'&&live.pace({text})?{...chosen,said:chosen.answer}:chosen;
   },
   // 6.1.1: when the strict check above finds nothing, the transcript is matched on meaning (answer-first.ts
   // voiceMeaningLookup) while Live starts its own reply. The brain (live-brain-voice.ts) uses a confident match as the
@@ -554,6 +558,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // again and Live's instructions updated, so an edited or withdrawn reply applies part-way through a call.
  let approvedChanged=()=>{};approvedChangedEarly=()=>approvedChanged();
  const approvedNow=await approvedEarly;
+ // 6.1.1 page links with cards off: an address show_links puts on screen must appear in the core knowledge, an approved
+ // answer, this turn's Conversation Web step or one of this turn's lookups (live-chat.ts liveTools).
+ live.linkBase=()=>[core,...approvedNow.approved().map((a:any)=>a.answer),live.voicePlan?.result?JSON.stringify(live.voicePlan.result):''];
  // Build six speed: this call's pre-recorded clips (holding lines and the approved instant replies), read from this
  // workspace's own speech cache while the call opens; refreshed when the approved replies change during the call.
  const clips=createLocalClips(workspace,{...(dependencies.speechCacheStore?{store:dependencies.speechCacheStore}:{})});
@@ -561,7 +568,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  void clips.refresh(instantAnswers());
  const refreshApproved=approvedNow.refresh;
  const instantWorkspace=()=>approvedNow.workspace();
- const toolDefinitions=[...await actionTools,...await cardTools];
+ // 6.1.1 page links with cards off: show_links puts approved page addresses in the conversation on screen.
+ const toolDefinitions=[...await actionTools,...await cardTools,...(live.pageLinks?[SHOW_LINKS_TOOL]:[])];
  // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
  // v0.7 threads: built from the call's current state every time, so the topics block is never stale after a guard.
  // Audit: no offer after a guard or in answer-only mode (guardNote), for a minor, or with a form, booking step or kept
@@ -570,7 +578,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
  // Build 6.1: this workspace's Conversation behaviour, read from the workspace row the call already has (no extra read).
  const voiceConversation=readVoiceConversation(workspace);
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote()+functionsOffInstructions(voiceConversation);
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,pageLinks:!!live.pageLinks,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote()+functionsOffInstructions(voiceConversation);
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  // Build 6.1.1: a phone on its own loudspeaker (shared/phone-voice.ts). Tablets and computers are built exactly as in 6.1.
@@ -630,12 +638,18 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    voiceState:()=>entry.voiceState,visitorAt:()=>Number(lastVisitor.at)});
   // Build six: Helpful first on a Live voice call. The guidance tool is told whether a qualifying question or a booking
   // offer is allowed this turn (live-turn-plan.ts pace); what was asked is recorded after each reply.
-  const paceTexts:string[]=[];let paceTurn=0;
-  live.pace=(said:any)=>{const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text:String(said?.text||lastVisitor.text||'')});
-   return gate.helpful?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false}:null;};
+  // 6.1.1: paceHistory keeps this call's visitor and assistant turns so the guidance tool can apply the Helpful first
+  // stop rules (pace.ts followUpAllowed): no question after a specific request, twice in a row, once ignored or declined,
+  // or after three before the visitor shows interest.
+  const paceTexts:string[]=[];const paceHistory:{role:string,content:string}[]=[];let paceTurn=0;
+  live.pace=(said:any)=>{const text=String(said?.text||lastVisitor.text||'');const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text});
+   if(!gate.helpful)return null;
+   const followUp=followUpAllowed({text,history:paceHistory,interest:gate.intent===true,conversation});
+   return {questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false,...(followUp===false?{followUp}:{})};};
   const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
-   const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText)});
-   paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();Object.assign(conversation,fields);return fields;};
+   const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText),reply:String(reply||''),ignored:questionIgnored({text:String(visitorText||''),history:paceHistory})});
+   paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();
+   paceHistory.push({role:'visitor',content:String(visitorText||'')},{role:'agent',content:String(reply||'')});if(paceHistory.length>80)paceHistory.splice(0,2);Object.assign(conversation,fields);return fields;};
   const holdingUsed:string[]=[];
   // Build six speed: while the browser holds the recorded holding clips, the rotation runs over those lines (none
   // repeated until all have been used) and the chosen line is cued to play in the browser (localHolding). Otherwise the
@@ -731,9 +745,24 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(figureCut){text=[String(text||'').trim(),FIGURE_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
+    // 6.1.1 (release audit): Live said the can't-help line (or the business's own "don't know" line, v0.75) without calling booking_options with reason cant_help. The
+    // server opens the callback form itself and says the offer, so the visitor is never left without a way forward.
+    // Not when booking is switched off for voice or the platform guardrail is off; a minor or an answer-only visitor
+    // gets no form (booking_options refuses), and then nothing is added.
+    let cantHelpOffered=false;
+    if(!interrupted&&(saidCantHelp(text)||saysLine(text,businessCantHelpLine(behaviour,workspace)))&&!live.cantHelp&&guardrails?.offerHandoffForMissingDetail!==false&&voiceToolAllowed('booking_options',voiceConversation)){
+     const offered:any=await live.run('booking_options',{reason:'cant_help'}).catch(()=>null);
+     if(offered?.method==='callback_request'&&live.formShown){sendProvider(sayExactly(CANT_HELP_OFFER_VOICE));text=String(text||'').trim()+' '+CANT_HELP_OFFER_VOICE;lastAgentText=text;cantHelpOffered=true;}
+    }
+    live.cantHelp=false;
     // Cards from this turn's tools: checked again, stored on the message and shown on screen while the reply is spoken.
     const cardTurn=finishCardTurn(live,workspace);
-    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
+    // 6.1.1 page links with cards off: approved addresses from show_links are shown under the spoken reply (never said).
+    const pageLinks=!interrupted&&String(text||'').trim()?[...(live.links||[])]:[];live.links=[];live.linkLookups=[];
+    // Any address Live spoke anyway is not shown or saved as a link (it was told never to read one aloud).
+    const spoken=hasWebAddress(text)?withoutOutsideLinks(String(text||''),workspace,()=>false).text:text;
+    const content=pageLinks.length?[String(spoken||'').trim(),...pageLinks].join('\n'):spoken;
+    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
      // Build 6.1: where this spoken reply came from, for the business's Conversations view only.
      reply_source:liveReplySource({instantQuestion:record.saidApproved?.question||'',knowledge:sources,cards:cardTurn.cards,booking:live.bd,web:lastVisitor.id&&live.voicePlan?.for===lastVisitor.id&&live.voicePlan.result?.step?webStepRecord(live.graph,live.position):''}),
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...record.trace,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
@@ -753,7 +782,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
     // Build six: a next-step message that matches is saved after the reply and said once the reply has been heard.
     const step=!interrupted&&String(text||'').trim()&&!formAsks.length?await nextStep(String(lastVisitor.text||'')).catch(()=>null):null;
-    return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
+    return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved||cantHelpOffered||pageLinks.length||spoken!==text?{answer:content}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
