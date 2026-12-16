@@ -40,7 +40,7 @@ export default function InstantReplyFlow() {
       </ol>
       <div className="ep-iflow-else">
         <strong>No match, a disabled question, or knowledge has changed</strong>
-        <p>Your assistant answers from your approved knowledge and your Conversation Web instead, so nothing is invented.</p>
+        <p>Your assistant uses your published Conversation Web next, then your approved knowledge, so nothing is invented.</p>
       </div>
       <dl className="ep-iflow-states" aria-label="Instant reply states">
         {STATES.map((state) => (

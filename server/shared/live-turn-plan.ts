@@ -24,6 +24,9 @@ import {answerOnly} from './turn-intents.ts';
 import {schedulingIntent} from './request-type.mjs';
 
 export const UNMAPPED_QUESTION='custom.live_question';
+// 2026.12.16v0.7: how Live is given a Conversation Web step's preferred response. The web comes before knowledge, and the
+// reply should read as a natural part of this conversation, not a pasted script.
+export const PREFERRED_LINE=(text:string)=>'- The business\'s preferred response for what the visitor just said (from its Conversation Web, which comes before knowledge) is: "'+String(text).replace(/"/g,"'")+'". Give this as your answer, phrased naturally for this conversation: keep its meaning and every figure exactly, and add no new facts, figures or promises. You do not need to look it up. Only if the visitor asked something it does not cover, answer that part from the knowledge.';
 const clean=(text:any,max=400)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
 const sentences=(text:any)=>String(text??'').trim().split(/(?<=[.?!])\s+|\n+/).map(part=>part.trim()).filter(Boolean);
 
@@ -72,8 +75,10 @@ export function questionConcept(sentence:string,questions:any[]=[]){
 // answers (kept even if a newer message replaces the reply), turnOps are route and question records (not kept then).
 // pace (build six, Helpful first only): {questionAllowed, offerAllowed, nextStep} from shared/pace.ts and the next-step
 // message chosen for this turn. Without it (Book actively) the plan is exactly as before.
-export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null,pace=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
- text:string,channel?:'text'|'voice',proactive?:any,pace?:{questionAllowed?:boolean,offerAllowed?:boolean,nextStep?:boolean}|null}){
+// preferred (2026.12.16v0.7): node => the step's preferred response checked against approved knowledge
+// (web-answer.ts preferredFor), or ''. When the visitor's own words enter a route, Live is given it as the answer to use.
+export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null,pace=null,preferred=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
+ text:string,channel?:'text'|'voice',proactive?:any,pace?:{questionAllowed?:boolean,offerAllowed?:boolean,nextStep?:boolean}|null,preferred?:((node:any)=>string)|null}){
  const questions=Array.isArray(engagement?.questions)?engagement.questions:[];
  const factOps:any[]=[],turnOps:any[]=[];let working=readState({conversation_state:state});
  const fact=(op:any)=>{working=op(working);factOps.push(op);},turn=(op:any)=>{working=op(working);turnOps.push(op);};
@@ -91,7 +96,8 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  if(graph&&Array.isArray(graph.nodes)&&Array.isArray(graph.routes)&&Array.isArray(graph.edges)){
   const where=guardPosition(graph,position||{route:'',node:'',stack:[]});
   // A proactive message linked to a journey starts that route on the visitor's first turn, unless their own words chose one.
-  const entered=selectRoute(graph,{message:text,intent:classifyIntent(text),intents:classifyIntents(text),state:working})||proactiveRouteEntry(graph,proactive,where);
+  const byWords=selectRoute(graph,{message:text,intent:classifyIntent(text),intents:classifyIntents(text),state:working});
+  const entered=byWords||proactiveRouteEntry(graph,proactive,where);
   let stack=Array.isArray(where.stack)?where.stack:[];route=where.route;node=where.node;
   if(!entered&&route&&node&&stack.length&&finished(graph,node)){const back=resumeRoute(stack);if(back.resume){route=back.resume.route;node=back.resume.node;stack=back.stack;resumed=route;}}
   if(entered&&entered.id!==route){if(route&&node){stack=suspendRoute(stack,{route,node});suspended=route;}route=entered.id;node=entered.entry;}
@@ -109,6 +115,10 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
     guidance={step:clean(step.purpose,300),ask_next:askNext.map(conceptLabel).slice(0,3),
      example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{}),
      ...(suspended?{paused_topic:label(suspended)}:{}),...(resumed?{back_to_topic:label(resumed)}:{})};
+    // 2026.12.16v0.7: the Conversation Web comes before knowledge. A step the visitor's words led to gives Live the
+    // business's preferred response to use as the answer.
+    const preferredText=byWords&&typeof preferred==='function'?clean(preferred(step),800):'';
+    if(preferredText)guidance.preferred_response=preferredText;
    }
   }
  }
@@ -137,6 +147,7 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  const settledList=[...settled];
  const lines:string[]=[];
  if(guidance?.step)lines.push('- The business\'s flow is at this step: '+guidance.step);
+ if(guidance?.preferred_response)lines.push(PREFERRED_LINE(guidance.preferred_response));
  // v0.7 threads: with conversation threads in charge of going back to an earlier topic (conversation-threads.ts), the
  // route's own pause and return wording is not given to Live, so a reply never carries two offers to go back.
  if(guidance?.paused_topic&&!deferTopics)lines.push('- The visitor has moved to a new topic; "'+guidance.paused_topic+'" is paused and you can return to it once this is answered.');

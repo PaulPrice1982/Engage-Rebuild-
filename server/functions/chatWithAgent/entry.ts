@@ -25,7 +25,8 @@ import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-met
 import {appointmentHandling,bookingSettings,chosenHandling} from '../../shared/callback-schema.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
-import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
+import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply,approvedTextFor} from '../../shared/answer-first.ts';
+import {publishedWeb,webAnswer} from '../../shared/web-answer.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
@@ -224,6 +225,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    reads.index.catch(()=>{});
    return reads;
   })():null;
+  // 2026.12.16v0.7: the published Conversation Web, read beside the other configuration (cached), so its preferred
+  // responses can answer after instant replies and before knowledge (web-answer.ts).
+  const webRead=answerFirstEnabled()&&!rehearsal&&!warm?publishedWeb(cachedConfigReads(service),workspace).catch(()=>null):Promise.resolve(null);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
@@ -286,9 +290,23 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // does not fit is recorded on the turn (instant_skipped) so the dashboard can show why the normal path answered.
   const instantSkipped=answerFirstEnabled()&&!rehearsal&&!warm?instantFit({conversation,body,message:visitorText,state:visitorState}):'';
   let skippedMatch=instantSkipped&&matchInstantReply(workspace,visitorText)?instantSkipped:'';
+  let webPreferred:any=null;
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!instantSkipped){
-   const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
+   let instant:any=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.skipped)skippedMatch=String(instant.skipped);
+   // 2026.12.16v0.7: the stated answer order. With no instant reply, a message that matches a published Conversation Web
+   // trigger is answered from that step's preferred response, before any knowledge lookup (web-answer.ts). On Live, Live
+   // is given it as the answer to phrase naturally in this conversation, with no lookup (webPreferred below); on the
+   // previous engine, which has no model to phrase it, it is released and recorded as an instant reply is, with its own
+   // trace (engine conversation_web).
+   let webHit:any=null;
+   if(!instant?.answer){
+    const web=await webRead;
+    webHit=web?await webAnswer({web,workspace,message:visitorText,approvedText:()=>approvedTextFor(service,workspace.id),turn:Number(conversation.message_count)||0,bookingAsked:bookingAsked(visitorText),state:visitorState}).catch(()=>null):null;
+    if(!webHit?.answer)webHit=null;
+    else if(livePrefetch){webPreferred=webHit;webHit=null;}
+    else instant=webHit;
+   }
    if(instant?.answer){
     // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
     // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
@@ -304,21 +322,23 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(stepDue||(paced?.helpful&&!paced.questionAllowed))follow=null;
     }
     const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
-    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
+    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:webHit?'web-v1':'instant-v1',responseClass:'instant'};
     // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
     if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,responseClass:'instant'});}catch{}
     // RUN-01e: a journey the visitor is part-way through is suspended, not lost, so it can be resumed afterwards.
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
      return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
-    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+    const turnTrace=webHit?{version:2,engine:'conversation_web',channel,delivery:'web_response',answer_source:'conversation_web',match:instant.how,web_response:{kind:webHit.kind,...(webHit.variant?{variant:webHit.variant}:{})},
+     conversationWeb:{route:instant.entry.route,node:instant.entry.node},factChanges:changedConcepts(initialState,visitorState),
+     timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}}:{version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
     response.messageId=reply.id;
     const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
     if(sentStep)response.nextStep=sentStep.payload;
-    if(testHarness)response.testTrace={version:2,engine:'instant',nextStep:(sentStep?nextStep:withoutSend(nextStep)).trace||withoutSend(nextStep).reason,...(paced?.helpful?{pace:paced.reason}:{})};
+    if(testHarness)response.testTrace={version:2,engine:webHit?'conversation_web':'instant',nextStep:(sentStep?nextStep:withoutSend(nextStep)).trace||withoutSend(nextStep).reason,...(paced?.helpful?{pace:paced.reason}:{})};
     // v0.7 live START: a new question asked after the reply is recorded as the outstanding question, as on every other path.
     const askedNew=follow&&!follow.repeat?follow:null;
     if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
@@ -356,7 +376,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,testHarness,
+    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,testHarness,webPreferred,
     // The index read at the start of this turn is used for every lookup in it, so no read runs between Live's rounds.
     search:async(query:string,limit:number)=>{const index=await livePrefetch.index;return index?.search?index.search(query,false,limit):[];}});
   }

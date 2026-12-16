@@ -3,7 +3,7 @@
 // lookups from this business's own data, and stores the turn exactly as the previous engine did (agent message, facts,
 // questions, Conversation Web position, booking state, turn trace with timings), so leads, the responsiveness dashboard
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
-import {approvedAnswerSaid} from './answer-first.ts';
+import {approvedAnswerSaid,approvedTextFor} from './answer-first.ts';
 import {instantReplyDigest} from './usage-hits.ts';
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode} from './live-brain.ts';
 import {nextHoldingLine} from './holding-lines.mjs';
@@ -12,7 +12,7 @@ import {recordModelUsage,realtimeTokens} from './usage.ts';
 import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
 import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
-import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
+import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked,suspendRoute} from './conversation-web.ts';
 import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from './booking-method.ts';
 import {appointmentTypes,appointmentHandling,chosenHandling,bookingSettings} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
@@ -38,7 +38,7 @@ import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,ret
 // loaded: no database read and no model call is added before the reply.
 import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace} from './pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from './next-step-turn.ts';
-import {questionConcept,UNMAPPED_QUESTION} from './live-turn-plan.ts';
+import {questionConcept,UNMAPPED_QUESTION,PREFERRED_LINE} from './live-turn-plan.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -57,6 +57,7 @@ export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
 import {liveEngineEnabled} from './live-switch.ts';
 import {redactCardNumbers,CARD_REMOVED} from './card-data.ts';
+import {preferredResponse} from './web-answer.ts';
 export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
@@ -71,6 +72,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  // v0.7 live START: chatWithAgent's per-turn facts and the server's turn plan are applied through the same path.
  self.apply=apply;self.plan=null;
+ // 2026.12.16v0.7: approved knowledge text, when loaded, so a Conversation Web step's preferred response can be checked
+ // and given to Live as the answer to use (web-answer.ts). Without it no preferred response is given.
+ self.approvedText=null;
+ self.preferred=(node:any)=>typeof self.approvedText==='string'?preferredResponse(node,self.approvedText)?.text||'':'';
  // v0.7 live END
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
@@ -145,7 +150,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace:typeof self.pace==='function'?self.pace(said):null});
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace:typeof self.pace==='function'?self.pace(said):null,preferred:self.preferred});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -341,9 +346,11 @@ export async function liveChatTurn(ctx:any){
  const safeHolding=(text:string)=>{
   if(figureMode!=='hold'||!/\d/.test(text))return text;
   const known=[coreText,...(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''))];
-  return auditReply(text,{lookups:known,visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}).ok?text:nextHoldingLine([]);
+  return auditReply(text,{lookups:known,visitor:visitorText,approved:[...approvedAnswers(workspace).map(a=>a.answer),...preferredWording()]}).ok?text:nextHoldingLine([]);
  };
  let coreText='';
+ // 2026.12.16v0.7: a Conversation Web preferred response given to Live counts as approved wording for its figures.
+ let preferredWording=():string[]=>[];
  // Instant first (2026.12.09): when the first words (a holding line) reached the visitor, for the responsiveness dashboard.
  let firstOutputMs=0;
  const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);if(!firstOutputMs)firstOutputMs=Math.round(performance.now()-started);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token});}catch{}};
@@ -359,10 +366,27 @@ export async function liveChatTurn(ctx:any){
  const gate=paceGate({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,visitorTexts:(history||[]).filter((m:any)=>m.role==='visitor').map((m:any)=>String(m.content||'')),text:visitorText,asksToBook:bookingAsked(visitorText)});
  const nextStep:any=ctx.nextStepPlan!==undefined?ctx.nextStepPlan:planNextStep({workspace,conversation,text:visitorText,channel:channel==='voice'?'voice':'text',turn:turnNumber,includeDrafts:ctx.testHarness===true});
  const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires}:null;
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null,pace});
+ // 2026.12.16v0.7: when the visitor's words enter a Conversation Web route, approved knowledge is read (cached per
+ // knowledge revision) so the step's preferred response can be checked and given to Live before knowledge.
+ if(graph&&!ctx.webPreferred?.answer&&selectRoute(graph,{message:visitorText,intent:classifyIntent(visitorText),intents:classifyIntents(visitorText),state:live.state}))
+  live.approvedText=await approvedTextFor(service,workspace.id).catch(()=>null);
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null,pace,preferred:live.preferred});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
+ // 2026.12.16v0.7: the visitor's message matched a published Conversation Web trigger (chatWithAgent, web-answer.ts).
+ // Live is given that step's checked preferred response as the answer, to phrase naturally with no lookup, and the
+ // visitor is placed on the step.
+ const webPreferred=!plan.repeat&&ctx.webPreferred?.answer?ctx.webPreferred:null;
+ if(webPreferred){
+  plan.guidance={...(plan.guidance||{}),preferred_response:String(webPreferred.answer)};
+  if(!String(plan.instructions||'').includes(PREFERRED_LINE(webPreferred.answer)))plan.instructions=(plan.instructions||'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):')+'\n'+PREFERRED_LINE(webPreferred.answer);
+  const e=webPreferred.entry;
+  if(e&&live.position.route!==e.route){const at=live.position;const stack=at.route&&at.node?suspendRoute(at.stack||[],{route:at.route,node:at.node}):(at.stack||[]);
+   const op=(st:any)=>setWebPosition(st,{version:e.version,route:e.route,node:e.node,stack});turnOps.push(op);live.state=op(live.state);live.position={...live.position,route:e.route,node:e.node,stack};}
+ }
+ const preferredApproved=webPreferred?[String(webPreferred.answer)]:plan.guidance?.preferred_response?[String(plan.guidance.preferred_response)]:[];
+ preferredWording=()=>preferredApproved;
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');coreText=String(core||'');
  const toolDefinitions=[...await actionsReady,...await cardsReady];const tools=live.run;
@@ -446,7 +470,7 @@ export async function liveChatTurn(ctx:any){
  if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
- const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
+ const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:[...approvedAnswers(workspace).map(a=>a.answer),...preferredApproved]}):{ok:true,unsupported:[]};
  // TDR testing (2026.12.09): Live's whole reply was an approved Instant Reply (answer-first.ts approvedAnswerSaid) and it
  // looked nothing up. The reply is that Instant Reply: grounded, labelled Instant Reply in Conversations and counted
  // once for that reply. Audit of ff3d0be: only when the evidence check passed; a failed check is never overridden.
@@ -467,7 +491,7 @@ export async function liveChatTurn(ctx:any){
  // turn; model: Live answered from what it was given (core pack, approved answers, the conversation). Fixed wording
  // (a guard, a repeated question, the provider-busy line) has no source. instant_skipped: an approved instant reply
  // matched the words but did not fit the conversation, and why (answer-first.ts instantFit).
- const answerSource=answerStatus==='answered'&&!injection&&!plan.repeat?((result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?'knowledge':saidApproved?'instant':'model'):'';
+ const answerSource=answerStatus==='answered'&&!injection&&!plan.repeat?((result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?'knowledge':saidApproved?'instant':preferredApproved.length?'conversation_web':'model'):'';
  const answerReadyMs=Math.round(performance.now()-started);
  const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(answerSource?{answer_source:answerSource}:{}),...(saidApproved&&answerSource==='instant'?{instant_reply:instantReplyDigest(workspace.id,saidApproved.question)}:{}),...(ctx.instantSkipped?{instant_skipped:String(ctx.instantSkipped)}:{}),...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
   // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
