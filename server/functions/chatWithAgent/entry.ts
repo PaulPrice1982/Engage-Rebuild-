@@ -66,7 +66,7 @@ import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 // Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
 // on records already loaded: no model call is added to any turn.
-import {paceGate,pacePatch,buyingIntent,instantPaceCheck} from '../../shared/pace.ts';
+import {paceGate,pacePatch,buyingIntent,instantPaceCheck,followUpHeld} from '../../shared/pace.ts';
 import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend,nextStepAfter} from '../../shared/next-step-turn.ts';
 import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -301,7 +301,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     let paced:any=null;
     if(instantPaceCheck({follow,stepDue,behaviour})){
      paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.role==='visitor'&&m.id!==visitorMessage.id).map(m=>String(m.content||'')):[],text:visitorText,asksToBook:bookingAsked(visitorText)});
-     if(stepDue||(paced?.helpful&&!paced.questionAllowed))follow=null;
+     // Build 6.1: under Helpful first the flow's follow-up stays as a conversational question unless it is an offer or a
+     // repeat the pace holds (pace.ts followUpHeld).
+     if(stepDue||followUpHeld(follow,paced))follow=null;
     }
     const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
     const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
@@ -328,7 +330,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(sentStep?1:0),preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
-      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText)}),
+      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText),paced:paced?.questionAllowed===true}),
       // v0.7 live
       ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
@@ -848,7 +850,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      }
      const priorAsked=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
      const nextAskedKeys=question?[...new Set([...priorAsked,question.key])]:priorAsked;
-     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!question&&question.key!=='handoff_interest',offer:question?.key==='handoff_interest',intent:buyingIntent(visitorText)}),...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
+     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!question&&question.key!=='handoff_interest',offer:question?.key==='handoff_interest',intent:buyingIntent(visitorText),paced:true}),...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
      bd={state,version:config.version,mode:bookingMeta.booking_mode||'callback_request',calendarReady:calendarLive,
