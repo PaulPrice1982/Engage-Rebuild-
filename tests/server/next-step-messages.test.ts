@@ -491,13 +491,25 @@ test('6.1 Helpful first: a conversational question does not delay the booking of
  assert.equal(paceGate({behaviour,conversation:{},turn:4,visitorTexts:['Hi','Do you have lace?','Lovely'],text:'How much are they?'}).offerAllowed,true);
 });
 
+test('6.1.1 an offer is recognised by offer wording only; visit, come in, pop in and in touch in a question are kept',()=>{
+ const never={isQualifying:()=>false};
+ for(const question of ['Have you had a chance to visit any other boutiques?','Will anyone come in with you on the day?','Is anyone helping you pop in and out of the shops?','Are you keeping in touch with a stylist already?'])
+  assert.equal(withoutPacedQuestion('We have lots of lace styles. '+question,never).removed,false,question);
+ for(const offer of ['Would you like to book an appointment?','Shall I arrange a time for you to try them?','Would a consultation help?','Would you like a call back from the team?','Shall I arrange that for you?'])
+  assert.equal(withoutPacedQuestion('We have lots of lace styles. '+offer,never).removed,true,offer);
+ const early=paceGate({behaviour:{pace:'helpful_first',goal:'qualify_and_book'},conversation:{},turn:1,text:'Hi'});
+ assert.equal(followUpHeld({key:'stage',wording:'Have you visited any other shops yet?',repeat:false},early),false);
+});
+
 test('6.1 Live typed under Helpful first keeps its own follow-up question and still removes an early booking offer',()=>withNonGuidedOrigin(async()=>{
  const saved=process.env.OPENAI_API_KEY;
  try{
   process.env.OPENAI_API_KEY='test-key';
   for(const [reply,expected] of [
    ['Yes, we stock lace gowns in several styles. When is your wedding date?','Yes, we stock lace gowns in several styles. When is your wedding date?'],
-   ['Yes, we stock lace gowns in several styles. Would you like to book an appointment to try them?','Yes, we stock lace gowns in several styles.']]){
+   ['Yes, we stock lace gowns in several styles. Would you like to book an appointment to try them?','Yes, we stock lace gowns in several styles.'],
+   // 6.1.1 (audit): "visit" in a conversational question is not an offer.
+   ['Yes, we stock lace gowns in several styles. Have you had a chance to visit any other boutiques yet?','Yes, we stock lace gowns in several styles. Have you had a chance to visit any other boutiques yet?']]){
    const seen:string[]=[];
    useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
    const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});

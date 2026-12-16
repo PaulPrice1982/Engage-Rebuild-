@@ -17,7 +17,7 @@ test('pace: two choices, Helpful first recommended and the default, shown only f
  assert.equal(paceOf('anything'),'helpful_first');
  assert.equal(paceOf('book_actively'),'book_actively');
  assert.deepEqual(PACE_GOALS,['qualify_and_book','qualify_only']);
- assert.match(PACE_OPTIONS[0].detail,/booking, prices or availability, or after they have asked three questions, and it offers a booking once/);
+ assert.match(PACE_OPTIONS[0].detail,/answers first, then asks one short, relevant follow-up question\. Your booking or callback offer waits until the visitor shows interest in booking, prices or availability, or has asked three questions, and is made once/);
 });
 
 test('URLs in a message become links; sentence punctuation and other text stay as written', ()=>{
@@ -139,6 +139,14 @@ test('help: next-step messages, testing them and the pace setting are described 
  assert.match(body('next-step-messages-testing'),/Restore this version/);
  assert.match(body('enquiry-wording'),/Helpful first \(recommended\) is the default/);
  assert.match(body('how-visitors-book'),/Booking pace: above this card/);
+ // 6.1.1 (audit): the help describes Helpful first as it now works: answer, one relevant follow-up, the offer once.
+ for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/one short, relevant follow-up question/,key);
+ for(const key of ['assistant-pace','enquiry-wording','how-visitors-book','qualification-bank'])assert.match(body(key),/booking or callback offer waits until the visitor shows interest/,key);
+ assert.match(body('instant-replies'),/still asks that follow-up question, unless it is a booking or callback offer/);
+ assert.doesNotMatch(body('assistant-pace'),/asks none of your qualifying questions|more help and fewer questions/);
+ const all=HELP_ARTICLES.map((a:any)=>a.body).join('\n');
+ assert.doesNotMatch(all,/that question is asked only when the pace allows one|asks none of these questions until|asks your questions only once the visitor shows interest|asks a qualifying question only once/);
+ assert.doesNotMatch(PACE_OPTIONS[0].detail,/—/);
  for(const key of ['next-step-messages','next-step-messages-testing','enquiry-wording','how-visitors-book'])assert.doesNotMatch(body(key),/—/,key);
  const chunks=HELP_ARTICLES.flatMap((article:any)=>chunkText(article.body,{maxChars:1200}).map((part:any,index:number)=>({id:article.key+'-'+index,source_id:article.key,source_title:article.title,content:part.content||part.text||part,search_text:(article.title+' '+(part.content||part.text||part)).toLowerCase()})));
  for(const [query,expected] of [['How do I add next-step messages with triggers?','next-step-messages'],['How can I test which next-step message a visitor message would send?','next-step-messages-testing'],['How hard should the assistant work towards a booking, helpful first or book actively?','enquiry-wording']])

@@ -15,7 +15,7 @@ export const NEXT_STEP_STATUS={draft:'Draft',live:'Live',paused:'Paused'};
 export const NEXT_STEP_BADGE={draft:'ep-badge ep-review',live:'ep-badge ep-live',paused:'ep-badge ep-disabled'};
 
 export const PACE_OPTIONS=[
- {value:'helpful_first',label:'Helpful first (recommended)',detail:'The assistant helps first. It asks one of your qualifying questions only when the visitor shows interest in booking, prices or availability, or after they have asked three questions, and it offers a booking once.'},
+ {value:'helpful_first',label:'Helpful first (recommended)',detail:'The assistant answers first, then asks one short, relevant follow-up question. Your booking or callback offer waits until the visitor shows interest in booking, prices or availability, or has asked three questions, and is made once.'},
  {value:'book_actively',label:'Book actively',detail:'The assistant asks your qualifying questions and offers a booking from early in the conversation, as it has until now.'},
 ];
 // Pace applies to these goals only. An assistant that only answers questions never works towards a booking.
