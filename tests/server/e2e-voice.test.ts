@@ -752,3 +752,36 @@ test('6.1 sequencing: an instant reply played from recordings keeps the call spe
  assert.equal((await c.status({audioAfter:clips.at(-1).seq})).data.voiceState,'listening','Free once every clip has played');
  await c.stop();
 });
+
+// Engage 6.1.1 v0.131 (audit item 2): the commonest voice completion. Live says "I've put a form on your screen", the
+// visitor sends it on screen during the call, and the closing message saved for that form is said once by Live, after
+// the reply that is playing has finished (never over it), and not again at the next spoken turn.
+test('6.1.1 closing on voice: a form sent on screen during a call has its closing message said once, after the current reply',async()=>{
+ const {workspace}=await bridal();
+ const CLOSING='It has been great talking to you. We look forward to meeting you in person.';
+ const at=new Date().toISOString();
+ await store.entity('Workspace').update(workspace.id,{closing_message:{text:CLOSING},handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:at,confirmed_at:at}]});
+ try{
+  const v=visitor(workspace.embed_key);
+  const c=await startCall(v);assert.equal(c.started.status,200);
+  await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
+  const closingSays=()=>c.sent().filter((e:any)=>e.type==='response.create'&&e.response?.metadata?.kind==='closing');
+  // The reply is still playing when the visitor sends the form on screen.
+  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
+  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.equal(sent.data.closing?.text,CLOSING,'the closing is shown on screen as before');
+  await sleep(400);
+  assert.equal(closingSays().length,0,'nothing is said over the reply that is playing');
+  c.event({type:'output_audio_buffer.stopped'});
+  const said=(await until(()=>closingSays().length&&closingSays(),3000,'the closing said aloud'))[0];
+  assert.equal(said.response.instructions,'Say exactly the following, word for word, in your usual voice, and nothing else: '+JSON.stringify(CLOSING),'word for word');
+  assert.equal(said.response.metadata.engage,'forced','never saved as a reply of its own');
+  assert.equal(said.response.metadata.message_id,sent.data.closing.id);
+  // The next spoken turn reads the sent form; the closing is not said a second time.
+  c.speak('Thank you so much.');c.respond([say('You are very welcome.')]);await c.turn();
+  await sleep(400);
+  assert.equal(closingSays().length,1,'said exactly once');
+  const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.turn_trace?.engine==='closing');
+  assert.equal(stored.length,1,'stored once, as its own message');
+  await c.stop();
+ }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
+});

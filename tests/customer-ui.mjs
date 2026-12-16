@@ -6,6 +6,8 @@ import {ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS} fro
 // Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
 import {messageSourceLabel,replySourceView} from '../server/shared/message-source.mjs';
 import {colourProblems} from '../server/shared/widget-colours.mjs';
+// Engage 6.1.1: the widget adds the closing message bubble with the shared helpers; the real ones are used.
+import {CLOSING_EXAMPLE,CLOSING_LIMIT,closingProblem,closingBubble,replyBubbles} from '../src/lib/closingMessage.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -77,12 +79,16 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'LeadRequests','ConversationHandoverLink','TestTraceDetails','MessagesSquare','Trash2',
  // In-console help (09/12/2026): Ask Detent renders the Talk to a person form (HelpHandoff) and the header button renders the panel; stubbed like every other child (checked below).
  'HelpHandoff','AskDetentPanel','CircleHelp',
+ // Engage 6.1.1 (v0.131): Instant replies renders the Closing message card; stubbed like every other child (checked below).
+ 'ClosingMessageCard',
  // Product and page cards (2026-12-09): the widget renders the card row under a reply as a child component; stubbed like every other child (checked below).
  'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,TEXT_HOLD_AFTER_MS,HOLD_ROTATE_MS,messageSourceLabel,
  // Build 6.1: Conversations shows each reply's source with the shared replySourceView; the real one is used.
  replySourceView,
+ // Engage 6.1.1: the widget's closing message bubbles (src/lib/closingMessage.js); the real helpers are used.
+ closingBubble,replyBubbles,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
  // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
@@ -902,6 +908,34 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// Engage 6.1.1 (v0.131): the Closing message card on Instant replies. It saves the business's own wording for this
+// workspace, enforces the 400 character limit and the no web address rule before saving, and blank switches it off.
+{const calls=[];let stored='';
+ const card=mount('src/components/ClosingMessageCard.jsx','ClosingMessageCard',{...components,MessageSquareHeart:'MessageSquareHeart',CLOSING_EXAMPLE,CLOSING_LIMIT,closingProblem,
+  base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});
+   if(body.action==='closing_save'){stored=String(body.text||'').trim();return {data:{ok:true,message:stored?'Closing message saved.':'Closing message switched off.',closing:{text:stored}}};}
+   return {data:{closing:{text:stored},limit:400}};}}}});
+ const cp={workspace:{id:'tenant-a'}};
+ let view=card.render(cp);await flush();view=card.render(cp);
+ const button=label=>nodes(view).find(n=>n.type==='Button'&&words(n).endsWith(label));
+ const box=()=>nodes(view).find(n=>n.type==='textarea');
+ check(calls[0]?.name==='manageInstantReplies'&&calls[0].body.action==='closing_get'&&calls[0].body.workspaceId==='tenant-a','the card reads this workspace\'s closing message');
+ check(words(view).includes('Off. Nothing extra is said')&&button('Add a closing message'),'with none saved it is off and offers Add a closing message');
+ button('Add a closing message').props.onClick();view=card.render(cp);
+ check(box()?.props.maxLength===400&&button('Save closing message').props.disabled===true,'the box is limited to 400 characters and Save waits for a change');
+ box().props.onChange({target:{value:'x'.repeat(401)}});view=card.render(cp);
+ check(nodes(view).some(n=>n.props?.role==='alert'&&words(n)==='Keep the closing message to 400 characters or fewer.')&&button('Save closing message').props.disabled===true,'over the limit is refused before saving');
+ box().props.onChange({target:{value:'Visit www.example.invalid'}});view=card.render(cp);
+ check(nodes(view).some(n=>n.props?.role==='alert'&&/web address/.test(words(n)))&&button('Save closing message').props.disabled===true,'a web address is refused before saving');
+ box().props.onChange({target:{value:CLOSING_EXAMPLE}});view=card.render(cp);
+ // uiMount.words: this file's words() skips numbers, and the count is a number.
+ check(uiMount.words(view).includes(CLOSING_EXAMPLE.length+' of 400 characters'),'the character count is shown');
+ await button('Save closing message').props.onClick();view=card.render(cp);
+ check(calls.at(-1).body.action==='closing_save'&&calls.at(-1).body.text===CLOSING_EXAMPLE&&calls.at(-1).body.workspaceId==='tenant-a','Save sends the wording as written for this workspace');
+ check(nodes(view).some(n=>n.props?.role==='status'&&words(n)==='Closing message saved.')&&button('Switch off'),'saving confirms it, and it can be switched off');
+ await button('Switch off').props.onClick();view=card.render(cp);
+ check(calls.at(-1).body.action==='closing_save'&&calls.at(-1).body.text===''&&stored==='','Switch off saves it blank');
+ check(words(view).includes('Off. Nothing extra is said')&&words(view).includes('Closing message switched off.')&&button('Add a closing message'),'blank switches it off and says so');}
 // v0.7 guide: plain wording for shop staff. List rows say how often a record was used in answers (not "hits"), and
 // a saved request shows its consent time in UK format, with no raw conversation ID or ISO timestamp.
 {
@@ -2304,7 +2338,9 @@ console.log('9 small talk staff rule checks passed.');
  const uiMount=await import('./helpers/ui-mount.mjs');
  const sf=await import('../src/lib/simpleFlow.js');
  let flowChecks=0;const fcheck=(value,label)=>{assert.ok(value,label);flowChecks++;};
- const icons=Object.fromEntries(['Button','Loader2','Sparkles','ArrowUp','ArrowDown','Trash2','Plus','LinesTextarea'].map(n=>[n,n]));
+ // Engage 6.1.1 (v0.131): the editor renders the closing message field after each next step (ClosingMessageField);
+ // stubbed like every other child (the field itself is checked in tests/spec31-ui.mjs).
+ const icons=Object.fromEntries(['Button','Loader2','Sparkles','ArrowUp','ArrowDown','Trash2','Plus','LinesTextarea','ClosingMessageField'].map(n=>[n,n]));
  const libs={NEXT_ACTIONS:sf.NEXT_ACTIONS,SIMPLE_LIMITS:sf.SIMPLE_LIMITS,figureNote:sf.figureNote,flowProblems:sf.flowProblems};
  const editor=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','SimpleFlowEditor',{...icons,...libs});
  // An existing flow, saved before this build, with two follow-on steps.

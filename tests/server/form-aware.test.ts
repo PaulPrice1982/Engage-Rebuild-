@@ -210,5 +210,21 @@ test('the closing message follows a saved request once, never a failed one, and 
   const again=await send(v,{details:'Bridal appointment, two guests'});
   assert.equal(again.status,200);assert.equal(again.data.closing,undefined,'once per completion');
   assert.equal((await closings(v)).length,1);
+  // v0.131 (audit item 3): once per conversation. A second, different completion in the same conversation (here a
+  // booking after the enquiry) gets no second closing message.
+  const {deliverClosing}=await import('../../server/shared/closing-message.ts');
+  const service={entities:{Conversation:store.entity('Conversation'),Message:store.entity('Message')}};
+  const fresh=await store.entity('Conversation').get(v.session.conversationId);
+  const ws=await store.entity('Workspace').get(workspace.id);
+  assert.equal(await deliverClosing(service,{workspace:ws,conversation:fresh,config:null,kind:'booking',id:'booking-after-enquiry'}),null,'a booking after the enquiry is not closed again');
+  assert.equal((await closings(v)).length,1,'still one closing message in the conversation');
  }finally{await store.entity('Workspace').update(workspace.id,{closing_message:null});}
+ // v0.131 (audit item 4): a workspace without a closing message does no extra work: nothing is read and no lock taken.
+ {const {deliverClosing}=await import('../../server/shared/closing-message.ts');
+  const touched:string[]=[];
+  const service=new Proxy({},{get:(_t,name)=>{touched.push(String(name));throw Error('no read expected');}});
+  const conversation={id:'c-none',workspace_id:workspace.id};
+  assert.equal(await deliverClosing(service,{workspace:{...workspace,closing_message:null},conversation,kind:'lead',id:'l1'}),null);
+  assert.equal(await deliverClosing(service,{workspace:{...workspace,closing_message:null},conversation,config:null,kind:'lead',id:'l1'}),null);
+  assert.deepEqual(touched,[],'no record was read');}
 });

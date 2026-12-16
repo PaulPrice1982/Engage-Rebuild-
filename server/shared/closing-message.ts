@@ -5,8 +5,9 @@
 //     completion did not come from a step with its own closing message.
 // The step's message wins, then the workspace default. Both blank means nothing is added, exactly as 6.1.
 // The business's own wording is used as written: no model sees it or rewrites it. It is never sent after a failed or
-// cancelled submission (callers only reach deliverClosing on success), and each completion gets it at most once
-// (Conversation.closing_sent holds the completion keys already closed, under the conversation's closing lock).
+// cancelled submission (callers only reach deliverClosing on success), and a conversation gets it at most once: Paul's
+// wording is about the conversation ending, so an enquiry and then a booking in the same conversation are closed once
+// (Conversation.closing_sent holds the completion that was closed, checked under the conversation's closing lock).
 // It is stored as its own assistant message after the confirmation, with turn_trace.closing_message 'step' or
 // 'default', and is not billed (billing.ts billableReply).
 import {readState} from './conversation-state.ts';
@@ -53,19 +54,45 @@ export function closingFor({workspace,config=null,conversation=null}:{workspace:
 // The completion key: one closing per saved request, booking or callback (a revised request is the same completion).
 export const closingKey=(kind:'lead'|'callback'|'booking',id:any)=>kind+':'+String(id||'');
 
+// Whether this completion can have a closing message at all, worked out from what the caller already holds (no read,
+// no lock). With the pinned config it is closingFor itself; without it, a step's own message needs Conversation Web
+// and a position in it, so a workspace with neither and no default does no extra work.
+export function closingPossible({workspace,config,conversation}:{workspace:any,config?:any,conversation:any}){
+ if(Array.isArray(conversation?.closing_sent)&&conversation.closing_sent.length)return false;
+ if(config!==undefined)return !!closingFor({workspace,config,conversation});
+ if(defaultClosing(workspace))return true;
+ return tenantCapability(workspace,'conversation_web_v1')&&!!String((readState(conversation) as any)?.web?.node||'');
+}
+
+// Live voice (v0.131): a call open on the conversation hears about a closing message the moment it is saved, so a form
+// sent on screen during the call has its closing said aloud (live-voice.ts). One process, like live-form.ts
+// onFormChange; a call in another process finds it on Conversation.closing_last at its next saved reply.
+const closingListeners=new Map<string,Set<(closing:any)=>void>>();
+export function onClosing(conversationId:string,listener:(closing:any)=>void){
+ const set=closingListeners.get(conversationId)||new Set();set.add(listener);closingListeners.set(conversationId,set);
+ return ()=>{set.delete(listener);if(!set.size)closingListeners.delete(conversationId);};
+}
+// The forced Live voice response that says the closing word for word. Tagged as forced, so the call never saves it as
+// a reply of its own (live-brain-voice.ts FORCED_METADATA); the closing is already stored as its own message.
+export const voiceClosingEvent=(text:string,messageId='')=>({type:'response.create',response:{conversation:'none',input:[],output_modalities:['audio'],tool_choice:'none',
+ metadata:{engage:'forced',kind:'closing',...(messageId?{message_id:String(messageId).slice(0,128)}:{})},instructions:'Say exactly the following, word for word, in your usual voice, and nothing else: '+JSON.stringify(String(text||''))}});
+
 // Saves the closing message after the confirmation and returns what the widget shows ({id,text,from}: from is 'step' or
 // 'default'; a visitor response never carries a key named source, see visitor-safe.ts), or null when
-// there is none or this completion already had it. Any failure returns null: the saved request is never affected.
+// there is none or this conversation already had one. Any failure returns null: the saved request is never affected.
 export async function deliverClosing(service:any,{workspace,conversation,config,kind,id,channel='text'}:{workspace:any,conversation:any,config?:any,kind:'lead'|'callback'|'booking',id:any,channel?:'text'|'voice'}){
  try{
   if(!workspace?.id||!conversation?.id||!id||conversation.workspace_id!==workspace.id)return null;
+  // No closing message can apply: return before taking the lock or reading anything.
+  if(!closingPossible({workspace,config,conversation}))return null;
   const {atomic}=await import('../runtime/store.ts');
   const key=closingKey(kind,id);
-  return await atomic('closing:'+conversation.id,async()=>{
+  const closing=await atomic('closing:'+conversation.id,async()=>{
    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>null);
    if(!fresh||fresh.workspace_id!==workspace.id)return null;
    const sent=Array.isArray(fresh.closing_sent)?fresh.closing_sent.map(String):[];
-   if(sent.includes(key))return null;
+   // Once per conversation, whichever completion came first.
+   if(sent.length)return null;
    let pinned=config;
    if(pinned===undefined){const {handoffConfig}=await import('./handoff.ts');pinned=await handoffConfig(service,workspace,fresh).catch(()=>null);}
    const chosen=closingFor({workspace,config:pinned,conversation:fresh});
@@ -74,9 +101,11 @@ export async function deliverClosing(service:any,{workspace,conversation,config,
    await new Promise(resolve=>setTimeout(resolve,2));
    const record=await service.entities.Message.create({conversation_id:fresh.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:chosen.text,
     sources:[],grounded:true,closing_message:chosen.source,turn_trace:{version:2,engine:'closing',channel,delivery:'closing_message',closing_message:chosen.source,completion:kind}});
-   await service.entities.Conversation.update(fresh.id,{closing_sent:[...sent,key].slice(-CLOSING_LIMITS.sent)});
+   await service.entities.Conversation.update(fresh.id,{closing_sent:[...sent,key].slice(-CLOSING_LIMITS.sent),closing_last:{id:String(record.id),text:chosen.text,channel,at:new Date().toISOString()}});
    return {id:String(record.id),text:chosen.text,from:chosen.source};
   });
+  if(closing)for(const listener of closingListeners.get(conversation.id)||[])try{listener({...closing,channel});}catch{}
+  return closing;
  }catch{return null;}
 }
 

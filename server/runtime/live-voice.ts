@@ -61,6 +61,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {liveReplySource,replySource,webStepRecord} from '../shared/message-source.mjs';
 // Build six: next-step messages and Helpful first pacing on a Live voice call.
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
+import {onClosing,voiceClosingEvent} from '../shared/closing-message.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
@@ -580,6 +581,16 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    const recorded=readLiveForm(fresh).form;const formKey=(form:any)=>form?[form.status,form.kind,(form.fields||[]).map((f:any)=>f.key).join(',')].join('|'):'';if(formKey(recorded)===formKey(live.form))return;
    live.form=recorded;live.formShown=recorded?.status==='open';if(recorded)live.keptBd=null;refreshInstructions();};
   const stopFormWatch=onFormChange(conversation.id,()=>{void formFromChat();});
+  // Engage 6.1.1 (v0.131): a closing message saved for a form, booking or callback completed on screen during the call
+  // (a typed closing, channel 'text') is said once, after the current reply has finished and never over it. A spoken
+  // completion already has it joined to its confirmation, so only typed ones are said here.
+  const closingsSaid=new Set<string>(),callStarted=Date.now();
+  const sayClosing=(closing:any,tries=0)=>{
+   if(entry.closed||!closing?.text||closing.channel!=='text'||(!tries&&closingsSaid.has(String(closing.id))))return;
+   closingsSaid.add(String(closing.id));
+   if(['speaking','thinking','preparing'].includes(String(entry.voiceState||''))&&tries<40){const retry=setTimeout(()=>sayClosing(closing,tries+1),250);(retry as any).unref?.();return;}
+   sendProvider(voiceClosingEvent(String(closing.text),String(closing.id||'')));};
+  const stopClosingWatch=onClosing(conversation.id,sayClosing);
   // RC2.1: the spoken turn counts toward the daily and per-conversation usage alerts, as a typed message does in
   // chatWithAgent. Never awaited: counting or an alert email never delays or stops the call.
   const countSpokenTurn=()=>dbContext.run(undefined,async()=>{const verdict=await (dependencies.usageAdmission||spokenTurnUsage)(workspace);
@@ -712,7 +723,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      // v0.7 live (scope gap 9): a form the visitor sent from the screen during the call is now known to Live, so it
      // stops asking for those details and confirms the team has them.
      const onScreen=readLiveForm(fresh).form;const formSent=onScreen?.status==='sent'&&live.form?.status==='open';
-     if(formSent){live.form=onScreen;live.formDirty=true;live.formShown=false;live.keptBd=null;}
+     if(formSent){live.form=onScreen;live.formDirty=true;live.formShown=false;live.keptBd=null;if(Date.parse(fresh.closing_last?.at||'')>=callStarted)sayClosing(fresh.closing_last);}
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live),...(cardTurn.commerce?{commerce_active:true}:{}),...(interrupted?{}:paceAfter(lastVisitor.text,text))});
      const learned=live.ops.length>0||formSent||live.formDirty;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
@@ -738,7 +749,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   entry.holdingStartedNow=(seq:number)=>{if(!Number.isInteger(seq)||seq<=0||seq!==entry.playCueSeq)return;entry.playCueSeq=0;try{brain.localHoldingStarted();}catch{}};
   entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
+   if(entry.closed)return;entry.closed=true;stopFormWatch();stopClosingWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
    // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
    if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}

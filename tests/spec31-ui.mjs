@@ -175,8 +175,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(checkConversationName('',rows)&&checkConversationName('x'.repeat(81),rows)&&/already have a conversation called "fittings"/.test(checkConversationName(' fittings ',rows))&&checkConversationName('Wedding dresses',rows)==='','the add form needs a name of up to 80 characters that no other conversation has');
  check(routeForAdded(draft,['zz','d'])?.id==='r3'&&routeForAdded(draft,['b'])===null,'a flow approved into the draft is found by the first step the server added');
 
+ // Engage 6.1.1 (v0.131): ConversationWebPanel now renders the step's closing message field (ClosingMessageField);
+ // stubbed like every other child, and the field itself is checked at the end of this file.
  const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','X','BookOpen','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList','AddConversationForm',
-  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs','SimpleFlowEditor','FlowWizard','ChevronDown','ChevronRight'].map(n=>[n,n]));
+  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs','SimpleFlowEditor','FlowWizard','ChevronDown','ChevronRight','ClosingMessageField'].map(n=>[n,n]));
  const simpleFlowLib=await import('../src/lib/simpleFlow.js');
  const list=mount('src/components/bd/ConversationWebList.jsx','ConversationWebList',{...stub,AMBER_BUTTON:'amber',currentMonth:()=>'2026-12',byActivity:(items)=>items,useUsageHits:()=>({hits:new Map([['r1',4]])}),ROUTE_STATUSES:['Live','Draft','Not published'],filterRows});
  const opened=[];
@@ -1278,4 +1280,20 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  churned.resolve(answer('Churned only','churned'));await flush();await flush();tree=list.render();
  check(words(tree).includes('Everyone again')&&!words(tree).includes('Churned only'),'an older list answer arriving last does not replace the newer one');
 }
+// Engage 6.1.1: the closing message field on a Conversation Web step. Shown only for a step that ends in a booking
+// (calendar) or a callback request; the same 400 character and no web address rules as the server.
+{const closingLib=await import('../src/lib/closingMessage.js');
+ const field=mount('src/components/bd/ClosingMessageField.jsx','ClosingMessageField',{CLOSING_EXAMPLE:closingLib.CLOSING_EXAMPLE,CLOSING_LIMIT:closingLib.CLOSING_LIMIT,CLOSING_OUTCOMES:closingLib.CLOSING_OUTCOMES,closingProblem:closingLib.closingProblem});
+ const box=tree=>nodes(tree).find(n=>n.type==='textarea');
+ for(const outcome of ['','booking_link',undefined])check(field.render({outcome,value:'',onChange(){}})===null,'no closing field for a step with outcome '+JSON.stringify(outcome??null));
+ const changed=[];
+ for(const outcome of ['calendar','callback_request']){
+  const tree=field.render({outcome,value:'',label:'step s1',onChange:value=>changed.push(value)});
+  check(box(tree)?.props['aria-label']==='After they finish, say, for step s1'&&box(tree).props.maxLength===closingLib.CLOSING_LIMIT,'a '+outcome+' step shows the closing field, limited to '+closingLib.CLOSING_LIMIT+' characters');
+  box(tree).props.onChange({target:{value:'We look forward to meeting you.'}});
+ }
+ check(changed.join('|')==='We look forward to meeting you.|We look forward to meeting you.','typing goes to the step');
+ const linked=field.render({outcome:'calendar',value:'See www.example.invalid',onChange(){}});
+ check(/web address/.test(words(nodes(linked).find(n=>n.props?.role==='alert')))&&box(linked).props['aria-invalid']===true,'a web address is refused before saving');
+ check(!nodes(field.render({outcome:'calendar',value:'Thank you.',onChange(){}})).some(n=>n.props?.role==='alert'),'plain wording has no problem');}
 console.log(checks+' spec v3.1 console checks passed.');
