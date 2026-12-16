@@ -51,6 +51,10 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  // script's own check or by the chat (detent:off from this snippet's own frame and origin, which the chat sends when it
  // learns it is off); the chat stays on screen with its switched-off line until the visitor closes it, then everything
  // is removed. Code copied before this change re-checks every 20 s and keeps its launcher until the chat is closed.
+ // Build 6.1 (16/12/2026, hide within a few seconds): CHECK_MS is 5 s and the server cache 3 s, so a launcher with no
+ // chat open goes within about 5 s. The check is skipped while the page's tab is hidden (a background tab makes no
+ // requests) and runs at once when the tab is shown again; a check still waiting for its answer is never doubled (one
+ // that never answers is given up after 30 s). Turning the assistant back on draws the launcher at the next check.
  // v0.7 accessibility: the launcher's spoken name starts with its visible word "Chat" (M1). Opening moves focus into the
  // chat, and the launcher comes before the chat in the page order so Tab goes into it (H1); closing returns focus to the
  // launcher. On a short screen (under 500px tall: phone landscape, on-screen keyboard open, 200% zoom) the open chat is a
@@ -72,7 +76,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  window.__detentEngageLoaded = true;
  var ORIGIN = ${safeOrigin};
  var KEY = ${safeKey};
- var CHECK_MS = 15000;
+ var CHECK_MS = 5000;
  var LIFT = '0 8px 25px #0e1b2a30', SHADOW = LIFT;
  var host = null, root = null, panel = null, frame = null, button = null, label = null, mark = null, logoImg = null, open = false, removeOnClose = false, offSeen = false;
  var proactive = null;
@@ -171,8 +175,9 @@ ${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(wi
   if (state === 'on') { removeOnClose = false; if (offSeen) { offSeen = false; layout(); } draw(); }
   else if (state === 'off' && host) { if (open) { removeOnClose = true; offSeen = true; layout(); if (!fromChat) post('detent:off'); } else remove(); }
  }
- function check() { status(false, apply); }
- function start() { check(); setInterval(check, CHECK_MS); }
+ var waiting = 0;
+ function check() { if (document.visibilityState === 'hidden' || Date.now() - waiting < 30000) return; waiting = Date.now(); status(false, function (state) { waiting = 0; apply(state); }); }
+ function start() { check(); setInterval(check, CHECK_MS); document.addEventListener('visibilitychange', check); }
  if (document.body) start(); else document.addEventListener('DOMContentLoaded', start, {once:true});
  window.addEventListener('message', function (e) {
   if (!frame || e.origin !== ORIGIN || e.source !== frame.contentWindow) return;

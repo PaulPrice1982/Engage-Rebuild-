@@ -312,7 +312,7 @@ The smoke test refuses to save a callback or switch the assistant off on a works
 
 ## 12. The kill switch: switching the customer's assistant off and on
 
-Three switches. Any one of them turns an assistant off on the website. Leads, bookings, history and settings are never touched, and the change reaches websites within 60 seconds (measured in `pnpm test:kill-browser`, switching off just after the page's own check, the worst moment: 15.1 s with installation code copied on or after 15/12/2026, with or without a chat open, and 20.1 s with earlier code; a chat that sends a message first learns it at once). A voice call in progress ends within 5 seconds with "Sorry, this chat has been switched off."
+Three switches. Any one of them turns an assistant off on the website. Leads, bookings, history and settings are never touched, and the change reaches websites within 60 seconds (measured in `pnpm test:kill-browser`, switching off just after the page's own check, the worst moment: 5.1 s with installation code copied on or after 15/12/2026, with or without a chat open, and 20.1 s with earlier code; a chat that sends a message first learns it at once). Since build 6.1 (16/12/2026) today's code re-checks every 5 s against a 3 s cache, never while its tab is hidden, so an open, visible page makes 12 small requests a minute (about 200 a second for 1,000 such pages), each revalidated with its ETag (304, no body) when nothing changed. A voice call in progress ends within 5 seconds with "Sorry, this chat has been switched off."
 
 | Switch | Who | Where | Use it when |
 |---|---|---|---|

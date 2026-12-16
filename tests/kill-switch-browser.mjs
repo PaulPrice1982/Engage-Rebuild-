@@ -35,8 +35,12 @@ try{
  // Build six (15/12/2026): /old serves the embed code as copied before the switch-off timing change (re-check every
  // 20 s; an open chat keeps its launcher until it is closed), rebuilt from today's code by putting back the three
  // changed parts. Each replacement must match exactly once, so this fails loudly if the snippet changes again.
+ // Changed 16/12/2026 (build 6.1, hide within a few seconds): today's code now says CHECK_MS = 5000 (was 15000) and its
+ // check pauses while the tab is hidden, so the strings put back for the old code are updated to match; the old code
+ // itself (20 s, no pause) is unchanged. The test was not wrong before; the code it rebuilds from changed.
  const oldSnippet=()=>{let code=buildSnippet(APP,workspace.embed_key);
-  for(const [now,then] of [['var CHECK_MS = 15000;','var CHECK_MS = 20000;'],
+  for(const [now,then] of [['var CHECK_MS = 5000;','var CHECK_MS = 20000;'],
+   ["var waiting = 0;\nfunction check() { if (document.visibilityState === 'hidden' || Date.now() - waiting < 30000) return; waiting = Date.now(); status(false, function (state) { waiting = 0; apply(state); }); }\nfunction start() { check(); setInterval(check, CHECK_MS); document.addEventListener('visibilitychange', check); }","function check() { status(false, apply); }\nfunction start() { check(); setInterval(check, CHECK_MS); }"],
    ["function apply(state, fromChat) {\nif (state === 'on') { removeOnClose = false; if (offSeen) { offSeen = false; layout(); } draw(); }\nelse if (state === 'off' && host) { if (open) { removeOnClose = true; offSeen = true; layout(); if (!fromChat) post('detent:off'); } else remove(); }","function apply(state) {\nif (state === 'on') { removeOnClose = false; draw(); }\nelse if (state === 'off' && host) { if (open) { removeOnClose = true; post('detent:off'); } else remove(); }"],
    ["if (e.data === 'detent:off') apply('off', true);","if (e.data === 'detent:off') apply('off');"],
    ["button.style.display=offSeen||s||m?'none':'flex';","button.style.display=s||m?'none':'flex';"]]){
@@ -159,6 +163,22 @@ try{
   await switches[0][1](true);await timed(p,()=>button.isVisible(),code+': launcher restored again',recheck+10_000);
   await p.close();
  }
+ // Build 6.1 (16/12/2026): the cost of the faster check. A visible page with today's code checks about every 5 s (12 a
+ // minute) and never while its tab is hidden; showing the tab checks at once, so a switch-off made while it was hidden
+ // removes the launcher as soon as the visitor comes back.
+ {const p=await context.newPage();const seen=[];p.on('request',r=>{if(r.url().includes('/api/widget-config?')&&!r.url().includes('fresh=1'))seen.push(Date.now());});
+  await p.goto(SITE);const button=p.locator('#detent-engage-widget button');await timed(p,()=>button.isVisible(),'load cost: launcher',30_000);
+  await afterRecheck(p);const from=seen.length;await p.waitForTimeout(30_000);const perMinute=(seen.length-from)*2;
+  check(perMinute>=10&&perMinute<=14,'a visible page checks '+perMinute+' times a minute (expected 12)');
+  const visibility=state=>p.evaluate(s=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>s});document.dispatchEvent(new Event('visibilitychange'));},state);
+  await visibility('hidden');const hiddenFrom=seen.length;await switches[0][1](false);await p.waitForTimeout(12_000);
+  check(seen.length===hiddenFrom&&await button.isVisible(),'a hidden tab makes no checks in 12 s ('+(seen.length-hiddenFrom)+' requests)');
+  await visibility('visible');const back=await timed(p,async()=>(await p.locator('#detent-engage-widget').count())===0,'load cost: removed on show',5_000);
+  check(back<=2_000,'switched off while hidden: the launcher goes '+(back/1000).toFixed(1)+' s after the tab is shown again');
+  await switches[0][1](true);const restored=await timed(p,()=>button.isVisible(),'load cost: restored',15_000);
+  check(restored<=kill.EMBED_RECHECK_MS+2_000,'switching back on draws the launcher again in '+(restored/1000).toFixed(1)+' s');
+  timings.push(['today\'s embed code','switched back on (no chat)',null,restored]);
+  await p.close();}
  for(const [code,c,line,launcherMs] of timings)console.log('  timing | '+code+' | '+c+' | switched-off line '+(line===null?'n/a':(line/1000).toFixed(1)+' s')+' | launcher '+(launcherMs===null?'until the chat is closed':(launcherMs/1000).toFixed(1)+' s'));
  console.log(checks+' kill switch browser checks passed.');
 }finally{
