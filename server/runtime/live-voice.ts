@@ -751,7 +751,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   entry.holdingStartedNow=(seq:number)=>{if(!Number.isInteger(seq)||seq<=0||seq!==entry.playCueSeq)return;entry.playCueSeq=0;try{brain.localHoldingStarted();}catch{}};
   entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
+   if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();entry.closeGate?.();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
    // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
    if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}
@@ -762,6 +762,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const decisions:any[]=[];entry.voiceDecisions=decisions;
   const gate=confirmsSpeech?createSpeechConfirmGate({deliver,send:sendProvider,prefixMs:Number(turnConfig.prefix_padding_ms)||0,silenceMs:Number(turnConfig.silence_duration_ms)||0,
    onDecision:(decision)=>{decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:decision.outcome,reason:decision.reason,speech_ms:decision.speechMs});if(decisions.length>20)decisions.shift();}}):null;
+  entry.closeGate=()=>gate?.close();
   entry.voiceConfirmedNow=()=>{if(!gate||entry.closed)return;if(gate.confirmVoice()){decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:'barge_in',reason:'voice_on_phone',speech_ms:null});if(decisions.length>20)decisions.shift();}};
   socket.on('message',(bytes:any)=>{let event:any;try{event=JSON.parse(bytes.toString());}catch{return;}if(event.type==='error'&&event.error?.type!=='invalid_request_error'){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.notify();}
    if(gate)gate.handle(event);else deliver(event);});

@@ -743,9 +743,49 @@ test('6.1.1 v0.101 (audit): TV and room noise transcribed as "Thank you" or "you
  g.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'s',audio_end_ms:6500});// 450 ms
  g.gate.handle({type:'input_audio_buffer.committed',item_id:'s'});
  g.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'s',transcript:''});
- assert.deepEqual(g.sent.slice(1),[{type:'response.cancel'},{type:'output_audio_buffer.clear'},{type:'conversation.item.delete',item_id:'s'}],'nothing regenerated');
+ // v0.102 (re-audit MAJOR B): this test was changed because the required behaviour changed: the stopped answer is now
+ // picked up again (not left silent); the noise itself is still removed and still gets no reply of its own.
+ assert.deepEqual(g.sent.slice(1,4),[{type:'response.cancel'},{type:'output_audio_buffer.clear'},{type:'conversation.item.delete',item_id:'s'}],'no reply to the noise');
+ assert.equal(g.sent[4]?.response?.metadata?.kind,'resume','the answer is picked up again');
  assert.equal(g.types().includes('input_audio_buffer.speech_stopped'),false,'no holding line is armed for it');
  // A transcript whose segment is no longer held still gets a reply when it has words.
  const e=phoneGate();e.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'gone',transcript:'Do you open on Sundays?'});
  assert.deepEqual(e.sent,[{type:'response.create'}]);assert.equal(e.types().at(-1),'conversation.item.input_audio_transcription.completed');
+});
+
+import {RESUME_AFTER_NOISE_INSTRUCTIONS,TRANSCRIPT_RELEASE_MS} from '../../server/shared/phone-voice.ts';
+test('6.1.1 v0.102 (re-audit): a loud noise that stopped the answer resumes it; a lost transcript is released after 3 s',()=>{
+ const timers=new Map<number,()=>void>();let seq=0;
+ const make=()=>{const delivered:any[]=[],sent:any[]=[],decisions:any[]=[];
+  const gate=createSpeechConfirmGate({deliver:e=>delivered.push(e),send:e=>sent.push(e),prefixMs:400,silenceMs:650,now:()=>5000,onDecision:d=>decisions.push(d),
+   setTimer:(fn,ms)=>{assert.equal(ms,TRANSCRIPT_RELEASE_MS);const id=++seq;timers.set(id,fn);return id;},clearTimer:id=>timers.delete(id)});
+  const answering=()=>{gate.handle({type:'response.created',response:{id:'r'+(++seq)}});gate.handle({type:'output_audio_buffer.started'});};
+  const segment=(item:string,start:number,end:number)=>{gate.handle({type:'input_audio_buffer.speech_started',item_id:item,audio_start_ms:start});gate.confirmVoice();
+   gate.handle({type:'input_audio_buffer.speech_stopped',item_id:item,audio_end_ms:end});gate.handle({type:'input_audio_buffer.committed',item_id:item});};
+  return {gate,delivered,sent,decisions,answering,segment};};
+ const resumeEvent={type:'response.create',response:{metadata:{kind:'resume'},instructions:RESUME_AFTER_NOISE_INSTRUCTIONS}};
+ // A door bang: the phone's voice check stopped the answer, the transcript is empty and short. It resumes, never silence.
+ const a=make();a.answering();a.segment('bang',1000,2400);// 350 ms
+ assert.equal(timers.size,1,'a release timer is armed at the end of speech');
+ a.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'bang',transcript:''});
+ assert.equal(timers.size,0,'the transcript clears it');
+ assert.deepEqual(a.sent,[{type:'response.cancel'},{type:'output_audio_buffer.clear'},{type:'conversation.item.delete',item_id:'bang'},resumeEvent]);
+ assert.deepEqual(a.decisions.map(d=>d.outcome+'/'+d.reason),['resumed/noise']);
+ assert.equal(a.delivered.some(e=>e.type==='input_audio_buffer.speech_stopped'),false,'no holding line is armed for the noise');
+ // The transcript never arrives. Short and confirmed over the answer: resumed. Long enough: a reply. Neither: removed.
+ const b=make();b.answering();b.segment('lost',1000,2400);[...timers.values()][0]();timers.clear();
+ assert.deepEqual(b.sent.slice(2),[{type:'conversation.item.delete',item_id:'lost'},resumeEvent]);
+ assert.equal(b.decisions[0].reason,'timeout');
+ b.gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'lost',transcript:'Hello there'});
+ assert.equal(b.sent.length,4,'a transcript after the release is not answered twice');
+ const c=make();c.gate.handle({type:'input_audio_buffer.speech_started',item_id:'long',audio_start_ms:0});
+ c.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'long',audio_end_ms:2050});[...timers.values()][0]();timers.clear();// 1000 ms
+ assert.deepEqual(c.sent,[{type:'response.create'}]);assert.deepEqual(c.decisions.map(d=>d.outcome+'/'+d.reason),['reply/timeout']);
+ assert.equal(c.delivered.at(-1).type,'input_audio_buffer.speech_stopped','the brain hears the turn end, then the reply');
+ const d=make();d.gate.handle({type:'input_audio_buffer.speech_started',item_id:'tap',audio_start_ms:0});
+ d.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'tap',audio_end_ms:1250});[...timers.values()][0]();timers.clear();// 200 ms
+ assert.deepEqual(d.sent,[{type:'conversation.item.delete',item_id:'tap'}]);assert.equal(d.decisions[0].outcome,'dropped');
+ // Closing the call clears any armed timer.
+ const e=make();e.gate.handle({type:'input_audio_buffer.speech_started',item_id:'x',audio_start_ms:0});e.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'x',audio_end_ms:2000});
+ assert.equal(timers.size,1);e.gate.close();assert.equal(timers.size,0);assert.equal(e.gate.pending,0);
 });

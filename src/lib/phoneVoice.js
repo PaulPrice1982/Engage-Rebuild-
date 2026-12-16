@@ -6,7 +6,7 @@
 //    the phone's own (echo-cancelled) microphone; voice that lasts VOICE_CONFIRM_MS outside a touch confirms a real
 //    interruption, so the answer stops without waiting for the transcript.
 //  - createVoiceDebug: the ?voicedebug=1 readout. Device class, listening settings and events only: no words, no keys.
-import {sharedAudioContext} from './audioUnlock.js';
+import {sharedAudioContext,unlockAudio} from './audioUnlock.js';
 export const TOUCH_GUARD_MS=300;
 // v0.101 (audit): a finger counted as down with no touch event for this long is a lost end event, not a touch.
 export const TOUCH_STALE_MS=3000;
@@ -88,6 +88,27 @@ export function createVoiceCheck({level,guard={active:()=>false},onConfirm,onIgn
 const FILLERS=new Set(['mm','mmm','hmm','hm','mhm','mmhm','um','umm','uh','uhh','er','erm','ah','ahh','oh','eh','huh','uhhuh','mmhmm','ugh','shh','tsk','psst','achoo','cough','ahem']);
 const words=text=>String(text||'').toLowerCase().replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^>]*>/g,' ').replace(/[’']/g,'').replace(/-/g,'').match(/[\p{L}\p{N}]+/gu)||[];
 export const realWords=text=>words(text).some(word=>!FILLERS.has(word)&&!/^m+$|^h+m+$|^a+h+$|^u+h+$/.test(word));
+// v0.102 (re-audit): mirrors server/shared/phone-voice.ts HALLUCINATIONS, HALLUCINATION_MIN_MS and likelyHallucination
+// (a test keeps them in agreement). What the transcriber writes for a TV or room noise is not captioned on a phone
+// unless the phone heard voice or the speech was long, the same rule the server uses to drop it.
+const HALLUCINATIONS=new Set(['you','thank you','thanks','thank you very much','thank you so much','thanks for watching','thank you for watching',
+ 'bye','bye bye','goodbye','so','the','i','oh','subtitles','please subscribe','thanks for listening','thank you for listening']);
+export const HALLUCINATION_MIN_MS=800;
+export const likelyHallucination=text=>HALLUCINATIONS.has(words(text).join(' '));
+/** Whether a finished transcript is shown as the visitor's caption on a phone. ms: the speech length, null when unknown.
+ * @param {string} text @param {{voiceConfirmed?:boolean,ms?:number|null}} [options] */
+export function phoneCaption(text,{voiceConfirmed=false,ms=null}={}){
+ if(!realWords(text))return false;
+ return !(likelyHallucination(text)&&!voiceConfirmed&&(ms===null||ms<HALLUCINATION_MIN_MS));
+}
+
+// v0.102 (re-audit): every tap during a phone call resumes the shared AudioContext (audioUnlock.js), so a context the
+// phone suspended (a call, the app switcher, a notification) comes back for the microphone check. Returns dispose.
+export function resumeAudioOnTap({target=globalThis,unlock=unlockAudio}={}){
+ const handler=()=>{try{unlock();}catch{}};const options={capture:true,passive:true};
+ try{for(const name of ['pointerdown','touchend'])target?.addEventListener?.(name,handler,options);}catch{}
+ return ()=>{try{for(const name of ['pointerdown','touchend'])target?.removeEventListener?.(name,handler,options);}catch{}};
+}
 
 // ?voicedebug=1 (or #voicedebug=1): a small panel at the bottom of the page listing what the voice call is doing.
 export function voiceDebugEnabled(location=globalThis.location){
