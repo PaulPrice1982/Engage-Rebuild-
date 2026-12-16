@@ -90,3 +90,7 @@ HubSpot, Salesforce and BridalLive are already decided. The Salesforce token des
 - BridalLive's API (host not on the allowed list).
 - Prices for an email supplier, an IP location supplier, and our current email and database hosting plans.
 - Database load on production.
+
+## Paul's answers (16/12/2026)
+
+All eleven questions are answered; the full wording is in docs/REPORTING-SPEC.md under "PHASE 0 DECISIONS". Two answers differ from the recommendation and add work before Live: Q1 keeps conversation records for 13 months (retention policy and privacy wording needed), and Q3 tracks full sessions only with cookie consent (a consent check on each customer site). Q5 uses the existing email sender, so no new supplier is needed before 04/01.
