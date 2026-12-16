@@ -203,6 +203,19 @@ async function ownProposal(service:any,workspace:any,id:string){
  const p=id?await service.entities.ConversationProposal.get(String(id)).catch(()=>null):null;
  return p&&p.workspace_id===workspace.id?p:null;
 }
+
+// 2026.12.16 gaps: Create instant reply on a suggestion opens the Add instant reply form; saving it there is the
+// business accepting that suggestion with its own wording. Only an open quick-reply suggestion of this workspace is
+// read (another workspace's id reads as nothing). Called under the instant-replies lock by manageInstantReplies 'add'.
+export async function openQuickReplyProposal(service:any,workspace:any,id:string){
+ const p=await ownProposal(service,workspace,clean(id,80));
+ return p&&p.type==='quick_reply'&&['ready','needs_answer'].includes(p.status)?p:null;
+}
+export async function acceptWrittenReply(service:any,p:any,{question,answer,actor}:{question:string,answer:string,actor:string}){
+ const at=nowIso();
+ return service.entities.ConversationProposal.update(p.id,{status:'accepted',accepted_reply:{question,answer,at},reviewer:actor,reviewed_at:at,snoozed_until:'',
+  revision:(Number(p.revision)||1)+1,audit:[...(p.audit||[]).slice(-30),{at,by:actor,action:'accepted',via:'add_instant_reply'}]});
+}
 const err=(status:number,error:string,extra:any={})=>({status,error,...extra});
 
 export async function supplyAnswer(service:any,workspace:any,{id,answer,expectedRevision,actor}:{id:string,answer:string,expectedRevision?:number,actor:string}){

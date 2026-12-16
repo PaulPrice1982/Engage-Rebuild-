@@ -438,7 +438,10 @@ export async function liveChatTurn(ctx:any){
  let pacedRemoved=false;
  if(answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown&&(nextStepDue||(gate.helpful&&(!gate.questionAllowed||!gate.offerAllowed)))){
   const questions=engagement?.questions||[];
-  const qualifying=(sentence:string)=>{const found=questionConcept(sentence,questions);return !!found&&(nextStepDue||!gate.questionAllowed);};
+  // Build 6.1: under Helpful first a conversational question (wedding date, style, timescale) is kept: only a booking or
+  // callback offer the pace does not allow is removed (withoutPacedQuestion's own offer check). A next-step turn still
+  // ends on no qualifying question or offer, as before.
+  const qualifying=(sentence:string)=>nextStepDue&&!!questionConcept(sentence,questions);
   const held=withoutPacedQuestion(answer,{isQualifying:qualifying});
   if(held.removed){answer=held.text;pacedRemoved=true;}
  }
@@ -513,7 +516,7 @@ export async function liveChatTurn(ctx:any){
  const askedConcept=String((asked.fields as any)?.bd_pending_question?.concept||'');
  const lastSentence=String(liveAnswer||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';
  const paceFields=pacePatch({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,asked:!!askedConcept&&askedConcept!==UNMAPPED_QUESTION&&!pacedRemoved,
-  offer:/\?\s*$/.test(lastSentence)&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(lastSentence)&&!pacedRemoved,intent:buyingIntent(visitorText)});
+  offer:/\?\s*$/.test(lastSentence)&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(lastSentence)&&!pacedRemoved,intent:buyingIntent(visitorText),paced:gate.questionAllowed});
  // v0.7 live END
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;

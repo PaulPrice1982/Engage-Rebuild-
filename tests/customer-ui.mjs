@@ -1054,7 +1054,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(created?.id==='g2'&&created.proposed_answer.startsWith('Parking is available'),'Create instant reply hands the question and its answer to the Add instant reply form');
  button('Can I book a fitting?','Create conversation flow').props.onClick();
  const target=new URL(assigned[0]||'/','https://engage.example');
- check(target.searchParams.get('section')==='flows'&&target.searchParams.get('workspace')==='w1'&&target.searchParams.get('gap_fix')==='flow'&&target.searchParams.get('gap_q')==='Can I book a fitting on Saturday?','Create conversation flow opens the Conversation Web for this workspace with the visitor question as the trigger');
+ check(target.searchParams.get('section')==='flows'&&target.searchParams.get('workspace')==='w1'&&target.searchParams.get('gap_fix')==='flow'&&target.searchParams.get('gap_q')==='Can I book a fitting on Saturday?'&&target.searchParams.get('gap_id')==='g3','Create conversation flow opens the Conversation Web for this workspace with the visitor question as the trigger');
  await button('Is there parking?','Snooze for a week').props.onClick();await flush();
  const snooze=calls.find(c=>c.action==='snooze_proposal');
  check(snooze&&snooze.body.id==='g2'&&snooze.body.days===7&&snooze.body.expectedRevision===1,'Snooze for a week is sent for that suggestion at the revision seen');
@@ -1062,6 +1062,10 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const replyForm=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
  const rf=replyForm.render({call:async()=>({}),initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.'}});
  check(nodes(rf).find(n=>n.props['aria-label']==='Question').props.value==='Is there parking?'&&nodes(rf).find(n=>n.props['aria-label']==='Answer').props.value.startsWith('Parking is available'),'Add instant reply opens with the question and answer filled in');
+ // Saving it there sends the suggestion's id, so the server accepts that suggestion and it does not stay open.
+ let sentAdd=null;const rf2=replyForm.render({call:async(action,body)=>{sentAdd={action,body};return {};},initial:{question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:'g2'}});
+ await nodes(rf2).find(n=>n.type==='Button'&&/Save|Add/.test(words(n))).props.onClick();
+ check(sentAdd?.action==='add'&&sentAdd.body.proposalId==='g2'&&sentAdd.body.question==='Is there parking?','saving an instant reply created from a suggestion names that suggestion, so it is marked accepted');
  let createdFlow=null;
  const addForm=mount('src/components/bd/ConversationWebList.jsx','AddConversationForm',{...components,AMBER_BUTTON:'',checkConversationName:()=>''});
  const ap={rows:[],busy:false,error:'',onCancel(){},onCreate:async(...args)=>{createdFlow=args;return true;},initial:{name:'Can I book a fitting?',trigger:'Can I book a fitting on Saturday?',response:'We hold fittings on Saturdays.'}};
@@ -2173,4 +2177,134 @@ console.log('9 small talk staff rule checks passed.');
   lCheck(tt.includes('Requested: 10/01/2027 14:30 GMT')&&tt.includes('As soon as possible')&&tt.includes('Added by owner@example.invalid'),'a requested time shows in the Time column, a simple callback says As soon as possible, and a lead added by hand says who added it');
  }
  console.log(leadChecks+' leads list checks passed.');
+}
+// Build 6.1 (2026.12.16v0.16): Conversation behaviour for live voice (src/components/VoiceConversationSettings.jsx) and
+// the visitor's microphone prompt (WidgetChat.jsx, widget/micPrompt.js).
+{
+ let rtChecks=0;const rCheck=(value,label)=>{assert.ok(value,label);rtChecks++;};
+ const base={settings:{mode:'recommended',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,eagerness:'high',idle_timeout_ms:null,functions_off:[]},customised:false,
+  recommended:{},limits:{threshold:{min:0.3,max:0.9,step:0.05},prefix_padding_ms:{min:100,max:1000,step:50},silence_duration_ms:{min:300,max:1500,step:50},idle_timeout_ms:{min:5000,max:30000,step:1000}},
+  modes:['recommended','server_vad','semantic_vad'],eagerness:['low','medium','high','auto'],moveBookings:true,
+  functions:[{key:'search_knowledge',label:'Look up your approved knowledge',help:'Always on.',locked:true,on:true},{key:'booking_options',label:'Booking and callback options',help:'Shows options.',locked:false,on:true,booking:true}],
+  mcp:{allowed:false,available:false,message:'Available on request. Contact your Detent account manager if you would like to connect your own MCP servers.',servers:[]}};
+ const mountAs=(payload,sent)=>{const view=uiMount.mount('src/components/VoiceConversationSettings.jsx','VoiceConversationSettings',{Button:'Button',Switch:'Switch',
+  base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='get'?payload:{...payload,...(body.action==='reset'?{customised:false}:{customised:true})}};}}}});
+  return view;};
+ // Read-only for an agent user: every field disabled, no Save or Reset.
+ {const sent=[];const view=mountAs({...base,canEdit:false,staff:false},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  rCheck(sent[0]?.name==='manageVoiceConversation'&&sent[0].body.action==='get','the section loads from manageVoiceConversation');
+  rCheck(uiMount.words(t).includes('Only the account owner or an admin can change these settings.'),'other users are told the settings are read-only');
+  rCheck(uiMount.nodes(t).filter(n=>n.type==='input'||n.type==='select').every(n=>n.props.disabled===true),'other users cannot edit any field');
+  rCheck(!uiMount.byText(t,'Save conversation behaviour')&&!uiMount.byText(t,'Reset to recommended'),'other users have no Save or Reset');
+  rCheck(uiMount.words(t).includes('Available on request')&&!uiMount.nodes(t).some(n=>n.props?.['data-mcp-gate']!==undefined),'MCP shows Available on request and no staff switch for customers');}
+ // The owner: plain labels with ranges, the knowledge lookup locked on, save sends the form, Reset to recommended.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:false,customised:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();let t=view.render({workspace:{id:'W1'}});
+  const w=uiMount.words(t);
+  rCheck(['Automatic turn detection','Turn detection type','Threshold','Prefix padding (ms)','Silence duration (ms)','Idle timeout (seconds)','Eagerness','Tools and functions','MCP servers'].every(x=>w.includes(x)),'every setting on the list has a plain label');
+  rCheck(w.includes('Between 300 and 1500 ms.')&&w.includes('Between 5 and 30 seconds.'),'each number shows its allowed range');
+  rCheck(!/—/.test(w),'no em dashes in the section');
+  const sw=uiMount.nodes(t).filter(n=>n.type==='Switch');
+  rCheck(sw.find(n=>n.props['aria-label']==='Look up your approved knowledge')?.props.disabled===true&&sw.find(n=>n.props['aria-label']==='Booking and callback options')?.props.disabled===false,'knowledge lookup is locked on; other functions can be switched');
+  rCheck(w.includes('Let your team move bookings is on'),'the booking function shows the move-booking switch');
+  uiMount.nodes(t).find(n=>n.type==='input'&&n.props.name==='silence_duration_ms').props.onChange({target:{value:'900'}});t=view.render({workspace:{id:'W1'}});
+  sw.find(n=>n.props['aria-label']==='Booking and callback options').props.onCheckedChange(false);t=view.render({workspace:{id:'W1'}});
+  await uiMount.nodes(t).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();
+  const save=sent.find(s=>s.body.action==='save');
+  rCheck(save&&save.body.settings.silence_duration_ms===900&&save.body.settings.idle_timeout_ms===null&&save.body.settings.functions_off.includes('booking_options'),'Save sends the values as numbers, idle timeout off, and the switched-off function');
+  t=view.render({workspace:{id:'W1'}});await uiMount.byText(t,'Reset to recommended').props.onClick();await uiMount.flush();
+  rCheck(sent.some(s=>s.body.action==='reset')&&uiMount.words(view.render({workspace:{id:'W1'}})).includes('Recommended settings restored'),'Reset to recommended restores the tuned settings');}
+ // Detent staff: the MCP servers allowed switch.
+ {const sent=[];const view=mountAs({...base,canEdit:true,staff:true},sent);view.render({workspace:{id:'W1'}});await uiMount.flush();const t=view.render({workspace:{id:'W1'}});
+  const gate=uiMount.nodes(t).find(n=>n.type==='Switch'&&n.props['aria-label']==='MCP servers allowed');
+  rCheck(gate&&gate.props.checked===false,'staff see MCP servers allowed, off by default');
+  await gate.props.onCheckedChange(true);rCheck(sent.some(s=>s.body.action==='set_mcp_gate'&&s.body.allowed===true),'the staff switch saves through set_mcp_gate');}
+ // The visitor's microphone prompt.
+ {const lib=fs.readFileSync('src/components/widget/micPrompt.js','utf8'),widget=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
+  const phrase="'To get started, enable microphone access.'";
+  rCheck(lib.includes('export const MIC_PROMPT='+phrase)&&widget.includes('const MIC_PROMPT = '+phrase),'the widget and the voice hooks use the same microphone prompt');
+  rCheck(['src/components/widget/useLiveVoiceConversation.js','src/components/widget/useVoiceConversation.js'].every(f=>/NotAllowedError'\?MIC_BLOCKED:/.test(fs.readFileSync(f,'utf8'))),'a blocked microphone gives the prompt with steps in both voice modes');
+  const micWin={location:{origin:'https://engage-dev.example'}};micWin.self=micWin.top=micWin;let starts=0,liveOpts=null;
+  const micChat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:micWin,
+   navigator:{permissions:{query:async({name})=>({state:name==='microphone'?'prompt':'granted'})}},
+   localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem:key=>String(key).startsWith('detent_voice_notice_')?'1':null,setItem(){},removeItem(){}},widgetHostOrigin:()=>micWin.location.origin,cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:opts=>{liveOpts=opts;return {phase:'idle',start(){starts++;}};},base44:{functions:{invoke:async()=>({data:{}})}}});
+  const props={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'mic-key'};
+  let t=micChat.render(props);
+  await uiMount.nodes(t).find(n=>n.type==='button'&&uiMount.words(n)==='Start voice conversation').props.onClick();await uiMount.flush();t=micChat.render(props);
+  rCheck(starts===1,'the microphone is still requested straight away (the permission check is not awaited)');
+  rCheck(uiMount.words(t).includes('To get started, enable microphone access. When your browser asks, choose Allow.'),'not yet granted: the chat shows To get started, enable microphone access.');
+  const blocked=lib.match(/MIC_BLOCKED=MIC_PROMPT\+'([^']+)'/)[1];
+  liveOpts.onError('To get started, enable microphone access.'+blocked);t=micChat.render(props);
+  rCheck(uiMount.words(t).includes('Your browser has blocked the microphone for this site.')&&!uiMount.nodes(t).some(n=>n.props?.role==='alert'&&uiMount.words(n).includes('microphone')),'blocked: the steps appear as a chat message (text mode and full screen), not an error');}
+ console.log(rtChecks+' conversation behaviour and microphone prompt checks passed.');
+}
+// Build 6.1 (Paul's feedback 16/12/2026: "extremely complex", "too many steps", features that duplicate each other): the
+// Conversation Web editor reads each flow as Trigger, then Preferred response, then optional follow-on steps, and
+// Build with AI drafts a flow from a short description for the business to check, edit and save. Synthetic data only.
+{
+ const uiMount=await import('./helpers/ui-mount.mjs');
+ const sf=await import('../src/lib/simpleFlow.js');
+ let flowChecks=0;const fcheck=(value,label)=>{assert.ok(value,label);flowChecks++;};
+ const icons=Object.fromEntries(['Button','Loader2','Sparkles','ArrowUp','ArrowDown','Trash2','Plus','LinesTextarea'].map(n=>[n,n]));
+ const libs={NEXT_ACTIONS:sf.NEXT_ACTIONS,SIMPLE_LIMITS:sf.SIMPLE_LIMITS,figureNote:sf.figureNote,flowProblems:sf.flowProblems};
+ const editor=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','SimpleFlowEditor',{...icons,...libs});
+ // An existing flow, saved before this build, with two follow-on steps.
+ const graph={routes:[{id:'r1',label:'Bringing guests',entry:'a'}],nodes:[{id:'a',purpose:'Start',phrases:['Can I bring my mum?','How many guests?'],variants:[{id:'v1',text:'Of course, guests are welcome.',evidence:[]}]},
+  {id:'b',purpose:'When is your wedding?',variants:[{id:'v1',text:'When is your wedding?',evidence:[]}]},{id:'c',purpose:'Offer',variants:[{id:'v1',text:'Shall I find you a time?',evidence:[]}],outcome:'calendar'}],
+  edges:[{id:'e1',from:'a',to:'b',priority:0,on:'visitor_input'},{id:'e2',from:'b',to:'c',priority:0,on:'visitor_input'}]};
+ let changed=null;const props=()=>({flow:sf.readFlow(graph,'a'),onChange:next=>{changed=next;},sources:[{id:'s1',title:'Prices'}]});
+ let tree=editor.render(props());
+ const sections=uiMount.nodes(tree).filter(n=>n.type==='section').map(n=>n.props['aria-label']);
+ fcheck(sections.join()==='Trigger,Preferred response,Follow-on steps','the editor reads in conversation order: Trigger, then Preferred response, then Follow-on steps');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='LinesTextarea').props.list.join('|')==='Can I bring my mum?|How many guests?','the trigger shows what a visitor might say, one per line');
+ fcheck(uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.value==='Of course, guests are welcome.','the preferred response shows the saved wording');
+ const stepBoxes=uiMount.nodes(tree).filter(n=>n.type==='textarea'&&/^Follow-on step/.test(n.props['aria-label']||''));
+ fcheck(stepBoxes.map(n=>n.props.value).join('|')==='When is your wedding?|Shall I find you a time?','the follow-on steps follow, in order');
+ fcheck(uiMount.nodes(tree).find(n=>n.type?.name==='NextStepSelect'&&n.props.label==='Next step after step 2').props.value==='calendar','each step shows its next step (Offer an appointment)');
+ fcheck(!/Step name|Skip this step once we know|The assistant asks for|Evidence source|Exact quote/.test(uiMount.words(tree)),'the simple editor holds no flowchart-only controls (they are under More options)');
+ uiMount.nodes(tree).find(n=>n.type==='textarea'&&n.props['aria-label']==='Preferred response').props.onChange({target:{value:'Of course! You can bring up to four guests.'}});
+ fcheck(changed.response.text==='Of course! You can bring up to four guests.'&&changed.steps.length===2,'editing the preferred response changes only that');
+ const after=sf.writeFlow(graph,changed);
+ fcheck(after.nodes.find(n=>n.id==='a').variants[0].text==='Of course! You can bring up to four guests.'&&JSON.stringify(after.edges)===JSON.stringify(graph.edges),'and is written back into the same saved graph');
+ uiMount.byText(tree,'Add a follow-on step').props.onClick();
+ fcheck(changed.steps.length===3&&changed.steps[2].text==='','Add a follow-on step adds an empty step at the end');
+ uiMount.byText(tree,'Remove step 1').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c','Remove takes that step out');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Move step 2 up').props.onClick();
+ fcheck(changed.steps.map(s=>s.nodeId).join()==='c,b','steps can be reordered');
+ // A figure needs its exact sentence from approved knowledge; the source fields appear only then.
+ tree=editor.render({...props(),flow:{...sf.readFlow(graph,'a'),response:{text:'Appointments cost £25.',evidence:[]}}});
+ const figure=uiMount.nodes(tree).find(n=>n.type?.name==='FigureSource'&&n.props.label==='the preferred response');
+ const source=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render(figure.props);
+ fcheck(/A price or figure is only said if it is in your approved knowledge/.test(uiMount.words(source))&&uiMount.nodes(source).some(n=>n.props['aria-label']==='Exact sentence for the preferred response'),'a figure asks for the approved sentence that contains it');
+ fcheck(uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FigureSource',{...icons,...libs}).render({...figure.props,text:'Guests are welcome.'})===null,'wording with no figure asks for no source');
+ // A flow with branches (built in the flowchart or imported) still opens: its later steps are left to the flowchart.
+ const branched={...graph,edges:[...graph.edges,{id:'e3',from:'a',to:'c',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]}]};
+ let advanced=0;tree=editor.render({flow:sf.readFlow(branched,'a'),onChange(){},onAdvanced:()=>advanced++});
+ fcheck(/This flow has branches, with 2 later steps/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>/^Follow-on step \d/.test(n.props?.['aria-label']||'')),'a branched flow loads, with its later steps left to the flowchart');
+ uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Open the flowchart').props.onClick();fcheck(advanced===1,'Open the flowchart goes to More options');
+ // Build with AI: describe, review and edit, save. Nothing is saved before Save to my draft.
+ const wizard=uiMount.mount('src/components/bd/SimpleFlowEditor.jsx','FlowWizard',{...icons,...libs,WIZARD_GOAL_OPTIONS:[{value:'answer',label:'Just get a helpful answer'},{value:'appointment',label:'Book an appointment'}]});
+ const drafts=[],saves=[];let refuse=true;
+ const drafted={name:'Bringing guests',triggers:['Can I bring my mum?'],response:{text:'Of course, guests are welcome.',evidence:[]},action:'',steps:[{text:'Shall I find you a time?',action:'calendar',evidence:[]}]};
+ const wprops={sources:[],onCancel(){},onDraft:async answers=>{drafts.push(answers);if(refuse){const e=new Error('502');e.response={data:{error:'The flow could not be drafted just now. Nothing was saved. Try again in a minute, or build the flow yourself with Add a conversation.'}};throw e;}return {flow:drafted,warnings:['Step 1 mentions £500, which could not be matched to your approved knowledge.']};},onSave:async flow=>{saves.push(flow);return true;}};
+ let w=wizard.render(wprops);
+ const form=()=>uiMount.nodes(w).find(n=>n.type==='form');
+ fcheck(/Step 1 of 2/.test(uiMount.words(w))&&['What do visitors ask or say?','What would you like the visitor to do next?','Tone','Anything to avoid?'].every(label=>uiMount.nodes(w).some(n=>n.props['aria-label']===label)),'step 1 asks what visitors say, what they should do next, the tone and anything to avoid');
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(!drafts.length&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/Describe what visitors ask/.test(uiMount.words(n))),'an empty description is explained and nothing is sent');
+ uiMount.nodes(w).find(n=>n.props['aria-label']==='What do visitors ask or say?').props.onChange({target:{value:'Brides ask whether they can bring family to the appointment.'}});w=wizard.render(wprops);
+ await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ fcheck(drafts.length===1&&drafts[0].goal==='appointment'&&uiMount.nodes(w).some(n=>n.props.role==='alert'&&/could not be drafted just now\. Nothing was saved/.test(uiMount.words(n)))&&form(),'a failed draft gives a clear reason and stays on step 1 with the answers kept');
+ refuse=false;await form().props.onSubmit({preventDefault(){}});w=wizard.render(wprops);
+ const review=uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor');
+ fcheck(/Step 2 of 2/.test(uiMount.words(w))&&review?.props.flow===drafted&&review.props.isNew&&/Step 1 mentions £500/.test(uiMount.words(w))&&!saves.length,'the draft opens for review and inline editing with its warnings; nothing is saved yet');
+ review.props.onChange({...drafted,response:{text:'',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();w=wizard.render(wprops);
+ fcheck(!saves.length&&/Finish the items above/.test(uiMount.words(w)),'a flow without a preferred response is not saved');
+ uiMount.nodes(w).find(n=>n.type?.name==='SimpleFlowEditor').props.onChange({...drafted,response:{text:'Of course! Bring whoever you like.',evidence:[]}});w=wizard.render(wprops);
+ await uiMount.byText(w,'Save to my draft').props.onClick();
+ fcheck(saves.length===1&&saves[0].response.text==='Of course! Bring whoever you like.','Save to my draft saves the edited flow, only when pressed');
+ fcheck(!/Publish/.test(uiMount.words(w))&&/visitors only see it after you publish/.test(uiMount.words(w)),'the wizard never publishes: visitors only see the flow after Publish');
+ console.log(flowChecks+' simple flow editor and Build with AI checks passed.');
 }

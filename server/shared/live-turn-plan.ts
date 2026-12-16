@@ -143,6 +143,9 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  if(guidance?.back_to_topic&&!deferTopics)lines.push('- The side topic is finished: gently return to "'+guidance.back_to_topic+'".');
  if(onlyAnswers)lines.push('- The visitor only wants answers for now: do not ask qualifying questions or offer a booking unless they ask.');
  if(askNext.length)lines.push('- If you ask a question this turn, ask about only this: '+askNext.slice(0,1).map(conceptLabel).join('')+'. One question at most.');
+ // Build 6.1: under Helpful first (pace given and no next-step message) the visitor is not left with a bare answer: Live
+ // asks one relevant question of its own (live-brain.ts HELPFUL_FIRST_RULE). Book actively and next-step turns unchanged.
+ else if(pace&&!pace.nextStep&&!onlyAnswers)lines.push(HELPFUL_FOLLOW_UP_LINE);
  else lines.push('- Do not ask a qualifying question this turn. Answer, help and keep the conversation warm.');
  if(settledList.length)lines.push('- Already settled, never ask about these again: '+settledList.map(conceptLabel).join(', ')+'.');
  if(declined.length)lines.push('- The visitor declined to give: '+declined.map(c=>conceptLabel(c).toLowerCase()).join(', ')+'. Do not ask for it again and do not suggest anything that needs it.');
@@ -153,6 +156,8 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   web:route&&node?{route,node}:null,paced,
   instructions:lines.length?'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):\n'+lines.join('\n'):''};
 }
+// Build 6.1: the Helpful first line for a turn with no question from the business's flow due.
+export const HELPFUL_FOLLOW_UP_LINE='- Answer first. Then ask one short follow-up question of your own about their situation, as HELPFUL FIRST describes (not a booking offer, not contact details), unless they are wrapping up.';
 // v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.
 const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|(?:speak|talk) to (?:someone|a person|the team)|(?:i(?:'|’)?d like|i would like|i want|i(?:'|’)d love|can i|could i|may i|let me|help me)\s+(?:to\s+)?(?:book|make a booking|arrange|schedule))\b/i;
 // "Call me Jane" is a name introduction, not a request to be called: it is taken out before looking for a contact request,

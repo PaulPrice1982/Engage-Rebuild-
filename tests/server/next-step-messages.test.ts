@@ -4,12 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {blockedConversation,normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
-import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck} from '../../server/shared/pace.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck,followUpHeld,followUpTopics} from '../../server/shared/pace.ts';
 import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
-import {liveTurnPlan} from '../../server/shared/live-turn-plan.ts';
-import {buildInstructions,HELPFUL_FIRST_RULE} from '../../server/shared/live-brain.ts';
+import {liveTurnPlan,HELPFUL_FOLLOW_UP_LINE} from '../../server/shared/live-turn-plan.ts';
+import {buildInstructions,HELPFUL_FIRST_RULE,APPROVED_ANSWER_RETURN_HELPFUL,APPROVED_ANSWER_RETURN} from '../../server/shared/live-brain.ts';
 import {normaliseAssistantBehaviour,assistantBehaviour,readAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
 import {newCustomer} from '../../server/shared/customer-onboarding.ts';
 import {TDR_NEXT_STEP_MESSAGES,seededNextSteps,configureDemoNextSteps} from '../../server/shared/configure-demo-next-steps.ts';
@@ -407,6 +408,105 @@ test('a turn that sends a next-step message asks no question and makes no offer;
  assert.equal(stepped.paced,true);assert.deepEqual(stepped.askNext,[]);assert.match(stepped.instructions,/next-step message is shown straight after your reply/);
  assert.equal(plain.paced,false);assert.doesNotMatch(plain.instructions,/next-step/);
 });
+
+// --- Helpful first follow-up questions (build 6.1) -----------------------------------------------------------------
+// Defect: Helpful first only answered and never asked a question of its own. It must answer, then ask one relevant
+// follow-up chosen for the situation, the visitor's feelings and the business's sector, and still offer a booking when
+// the moment is right. Book actively must not change.
+
+test('6.1 Helpful first: the instructions require one relevant follow-up question, by sentiment and sector, in text and voice',()=>{
+ assert.match(HELPFUL_FIRST_RULE,/end most replies with one short, relevant question of your own/);
+ assert.match(HELPFUL_FIRST_RULE,/how they feel \(anxious, excited, worried about budget or short of time/);
+ assert.match(HELPFUL_FIRST_RULE,/this business's sector, worded naturally and never the same way twice/,'Varied, never templated');
+ assert.match(HELPFUL_FIRST_RULE,/Never ask what they have already told you, never two questions at once, no interrogation, and none when they are wrapping up/);
+ assert.match(HELPFUL_FIRST_RULE,/When they ask to book, call booking_options straight away/,'Booking is still served at once');
+ assert.doesNotMatch(HELPFUL_FIRST_RULE,/let them lead|Do not ask qualifying questions/,'No longer told to stay silent');
+ assert.ok(!/—/.test(HELPFUL_FIRST_RULE+HELPFUL_FOLLOW_UP_LINE+followUpTopics('bridal')),'No em dashes');
+ assert.ok(HELPFUL_FIRST_RULE.length<800,'Short: no noticeable latency ('+HELPFUL_FIRST_RULE.length+' chars)');
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ for(const channel of ['text','voice'] as const){
+  const bridal=buildInstructions({workspace:{business_name:'Synthetic Bridal',sector:'bridal'},behaviour,channel,approved:[{question:'Q?',answer:'A.'}]});
+  assert.ok(bridal.includes(HELPFUL_FIRST_RULE),channel);
+  assert.match(bridal,/Good topics here: the wedding date or season, the dress styles they love, how the dress search is going/,channel);
+  assert.ok(bridal.includes(APPROVED_ANSWER_RETURN_HELPFUL)&&/then ask one relevant follow-up question/.test(APPROVED_ANSWER_RETURN_HELPFUL),channel);
+  const hotel=buildInstructions({workspace:{business_name:'Synthetic Hotel',sector:'hospitality'},behaviour,channel});
+  assert.match(hotel,/Good topics here: the occasion, the date, how many people/,channel);assert.doesNotMatch(hotel,/wedding date or season/,channel);
+  assert.match(buildInstructions({workspace:{business_name:'Synthetic Co'},behaviour,channel}),/Good topics here: what they hope to achieve/,channel);
+ }
+ assert.match(followUpTopics('healthcare'),/never a clinical question/);
+});
+
+test('6.1 Book actively and workspaces with no pace: Live instructions and turn plan are byte for byte as in build six',()=>{
+ const hash=(text:string)=>createHash('sha256').update(text).digest('hex').slice(0,16);
+ const workspace={business_name:'Synthetic Bridal',sector:'bridal'};
+ // Frozen from the released build six (beaefd6) before this change.
+ const frozen:Record<string,string>={text:'91e23c60afe7ee71',voice:'dc2357270182dd03'};
+ for(const behaviour of [{pace:'book_actively',goal:'qualify_and_book'},{goal:'qualify_and_book'}])for(const channel of ['text','voice'] as const){
+  const text=buildInstructions({workspace,behaviour,channel,approved:[{question:'Q?',answer:'A.'}]});
+  assert.equal(hash(text),frozen[channel],JSON.stringify(behaviour)+' '+channel);
+  assert.ok(text.includes(APPROVED_ANSWER_RETURN)&&!text.includes('HELPFUL FIRST')&&!text.includes('Good topics here'));
+ }
+ const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'Do you do alterations?'};
+ assert.equal(hash(liveTurnPlan(base as any).instructions),'c10c494fb0f6f1e5');
+ assert.equal(hash(liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:true}} as any).instructions),'0afb6072b5504f64');
+});
+
+test('6.1 Helpful first turn plan: a held turn asks for a follow-up of its own; next-step and answer-only turns still ask nothing',()=>{
+ const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'Do you have lace dresses?'};
+ const held=liveTurnPlan({...base,pace:{questionAllowed:false,offerAllowed:false,nextStep:false}} as any);
+ assert.ok(held.instructions.includes(HELPFUL_FOLLOW_UP_LINE));
+ assert.doesNotMatch(held.instructions,/Do not ask a qualifying question this turn/);
+ assert.match(held.instructions,/Do not offer a booking, appointment or callback this turn unless the visitor asks/,'The offer is still held');
+ assert.match(HELPFUL_FOLLOW_UP_LINE,/not a booking offer, not contact details/);
+ const allowed=liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:false}} as any);
+ assert.ok(allowed.instructions.includes(HELPFUL_FOLLOW_UP_LINE));assert.doesNotMatch(allowed.instructions,/Do not offer a booking/);
+ const step=liveTurnPlan({...base,pace:{questionAllowed:false,offerAllowed:false,nextStep:true}} as any);
+ assert.ok(!step.instructions.includes(HELPFUL_FOLLOW_UP_LINE));assert.match(step.instructions,/Do not ask a qualifying question this turn/);
+ const only=liveTurnPlan({...base,text:'I only want to know the answer, I am just browsing',pace:{questionAllowed:false,offerAllowed:false,nextStep:false}} as any);
+ assert.ok(!only.instructions.includes(HELPFUL_FOLLOW_UP_LINE),'A visitor who only wants answers is not asked');
+});
+
+test('6.1 Helpful first instant follow-up: kept as a conversational question, offers and repeats still held; Book actively unchanged',()=>{
+ const early=paceGate({behaviour:{pace:'helpful_first',goal:'qualify_and_book'},conversation:{},turn:1,text:'Do you have lace dresses?'});
+ assert.equal(early.questionAllowed,false);
+ assert.equal(followUpHeld({key:'wedding_date',wording:'When is the big day?',repeat:false},early),false,'Asked');
+ assert.equal(followUpHeld({key:'wedding_date',wording:'When is the big day?',repeat:true},early),true,'Not re-asked before interest');
+ assert.equal(followUpHeld({key:'handoff_interest',wording:'Would you like me to arrange a consultation?',repeat:false},early),true,'No offer yet');
+ assert.equal(followUpHeld({key:'x',wording:'Would you like to book a fitting?',repeat:false},early),true,'An offer by its words');
+ const book=paceGate({behaviour:{pace:'book_actively',goal:'qualify_and_book'},conversation:{},turn:1,text:'Hi'});
+ assert.equal(followUpHeld({key:'handoff_interest',wording:'Would you like to book?',repeat:true},book),false);
+ const chat=readFileSync(new URL('../../server/functions/chatWithAgent/entry.ts',import.meta.url),'utf8');
+ assert.ok(chat.includes('if(stepDue||followUpHeld(follow,paced))follow=null;'));
+});
+
+test('6.1 Helpful first: a conversational question does not delay the booking offer once the visitor shows interest',()=>{
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ assert.deepEqual(pacePatch({behaviour,conversation:{},turn:1,asked:true,offer:false,intent:false,paced:false}),{},'Conversational: not counted');
+ assert.deepEqual(pacePatch({behaviour,conversation:{},turn:2,asked:true,offer:false,intent:true,paced:true}),{pace_question_turn:2,pace_intent:true});
+ // Live voice cannot tell: only a question after interest, outside the current window, is counted.
+ assert.deepEqual(pacePatch({behaviour,conversation:{},turn:1,asked:true,offer:false,intent:false}),{});
+ assert.deepEqual(pacePatch({behaviour,conversation:{pace_intent:true,pace_question_turn:2},turn:3,asked:true,offer:false}),{});
+ assert.deepEqual(pacePatch({behaviour,conversation:{pace_intent:true,pace_question_turn:2},turn:5,asked:true,offer:false}),{pace_question_turn:5});
+ // Questions every turn before interest leave the offer free the moment interest is shown.
+ assert.equal(paceGate({behaviour,conversation:{},turn:4,visitorTexts:['Hi','Do you have lace?','Lovely'],text:'How much are they?'}).offerAllowed,true);
+});
+
+test('6.1 Live typed under Helpful first keeps its own follow-up question and still removes an early booking offer',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;
+ try{
+  process.env.OPENAI_API_KEY='test-key';
+  for(const [reply,expected] of [
+   ['Yes, we stock lace gowns in several styles. When is your wedding date?','Yes, we stock lace gowns in several styles. When is your wedding date?'],
+   ['Yes, we stock lace gowns in several styles. Would you like to book an appointment to try them?','Yes, we stock lace gowns in several styles.']]){
+   const seen:string[]=[];
+   useLiveTurn(async(args:any)=>{seen.push(String(args.instructions||''));return {reply,calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+   const ctx=await fixture({workspaceExtra:{assistant_pace:'helpful_first',sector:'bridal'}});
+   const body=await (await ctx.post(ctx.chat,{message:'Do you have lace dresses?',inputMode:'text'})).json();
+   assert.equal(body.answer,expected,reply);
+   assert.ok(seen.some(text=>text.includes(HELPFUL_FIRST_RULE)&&text.includes(HELPFUL_FOLLOW_UP_LINE)),'Live was told to ask a follow-up');
+  }
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
 
 // --- Link clicks --------------------------------------------------------------------------------------------------
 

@@ -16,7 +16,7 @@ import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared
 import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
 import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
 import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
-import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck } from '../../shared/proposals.ts';
+import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck, openQuickReplyProposal, acceptWrittenReply } from '../../shared/proposals.ts';
 import { replyProblem, evidenceMessage, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
 import { recordStaffAudit } from '../../shared/staff-audit.ts';
 
@@ -135,8 +135,12 @@ export default async function (req) {
         const existing = current.find((row) => normaliseQuestion(row.question) === normaliseQuestion(question));
         if (existing && existing.status !== 'removed' && body.replace !== true) return { refused: Response.json({ error: 'You already have an instant reply for this question. Edit that reply instead.', existing: existing.question }, { status: 409 }) };
         if (!existing && current.length >= INSTANT_REPLY_LIMITS.entries) return { refused: Response.json({ error: 'You can have up to ' + INSTANT_REPLY_LIMITS.entries + ' instant replies. Disable or remove some first.' }, { status: 400 }) };
-        const instant_replies = setInstantReply(latest, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual' });
+        // 2026.12.16 gaps: saved from a suggestion's Create instant reply, the suggestion is accepted in the same locked
+        // write, so it does not stay open in Suggested quick replies.
+        const proposal = body.proposalId ? await openQuickReplyProposal(service, workspace, String(body.proposalId)) : null;
+        const instant_replies = setInstantReply(latest, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual', ...(proposal ? { proposal_id: proposal.id } : {}) });
         await service.entities.Workspace.update(workspace.id, { instant_replies, instant_reply_version: (Number(latest.instant_reply_version) || 0) + 1 });
+        if (proposal) await acceptWrittenReply(service, proposal, { question, answer, actor: String(user.email || '') });
         return { instant_replies, latest };
       });
       if (added.refused) return added.refused;

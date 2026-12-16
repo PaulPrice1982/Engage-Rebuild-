@@ -9,6 +9,7 @@ import {liveModel,auditReply,messageText,TOOLS,FIGURE_LOOKUPS} from '../shared/l
 import {redactCardNumbers} from '../shared/card-data.ts';
 import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
+import {conversationTurnDetection,voiceToolsAllowed,type VoiceConversation} from '../shared/voice-conversation-settings.ts';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -22,17 +23,20 @@ const realtimeApi='https://api.openai.com/v1/realtime';
 export const LIVE_SPEAKER_SILENCE_MS=650;
 export const liveSpeakerSilenceMs=()=>{const n=Number(String(process.env.LIVE_VOICE_SILENCE_MS??'').trim());
  return String(process.env.LIVE_VOICE_SILENCE_MS??'').trim()&&Number.isFinite(n)&&n>=400&&n<=1200?Math.round(n):LIVE_SPEAKER_SILENCE_MS;};
-export function liveTurnDetection(deviceClassName:string){
+// Build 6.1: conversation is the workspace's Conversation behaviour (shared/voice-conversation-settings.ts). Unset, the
+// result is exactly the tuned default above; set, the owner's turn detection, threshold, padding, silence and idle
+// timeout apply from the next call.
+export function liveTurnDetection(deviceClassName:string,conversation:VoiceConversation={}){
  const loud=['speakerphone','mobile','desktop','default',''].includes(String(deviceClassName||''));
- return loud?{type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:liveSpeakerSilenceMs(),create_response:true,interrupt_response:true}
-  :{type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true};
+ return conversationTurnDetection(loud,conversation,{silenceDefault:liveSpeakerSilenceMs()});
 }
 export const liveNoiseReduction=(deviceClassName:string)=>['wired_headset','bluetooth_headset'].includes(String(deviceClassName||''))?'near_field':'far_field';
 
 // toolDefinitions: extra tools registered for this workspace (v0.7 Detent Actions), offered after the four lookups.
-export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinitions=[]}:{instructions:string,voice:string,deviceClassName:string,toolDefinitions?:any[]}){
- return {type:'realtime',model:liveModel(),instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['audio'],
-  audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName)},
+// conversation (Build 6.1): the workspace's Conversation behaviour; functions the owner switched off are not offered.
+export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinitions=[],conversation={}}:{instructions:string,voice:string,deviceClassName:string,toolDefinitions?:any[],conversation?:VoiceConversation}){
+ return {type:'realtime',model:liveModel(),instructions,tools:voiceToolsAllowed([...TOOLS,...toolDefinitions],conversation),tool_choice:'auto',output_modalities:['audio'],
+  audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName,conversation)},
    output:{voice:voice||'marin'}}};
 }
 

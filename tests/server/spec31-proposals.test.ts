@@ -286,3 +286,39 @@ test('gaps: new conversations queue the analysis on a schedule, once per workspa
  assert.ok(after.some((j:any)=>j.status==='queued')&&after.some((j:any)=>j.id===job.id),'a conversation since the last analysis queues the next one; the latest finished run is kept');
  assert.ok(!after.some((j:any)=>j.id===older.id),'older finished scheduled runs are removed, so they never crowd uploads out of the jobs list');
 });
+
+// 2026.12.16 gaps: Create instant reply on a suggestion opens the Add instant reply form with the suggestion's id; saving
+// the reply there accepts that suggestion, so it does not stay open. Another workspace's suggestion id is ignored.
+test('gaps: a reply saved from a suggestion through the Add instant reply form accepts that suggestion, in its own workspace only',async()=>{
+ const {loadSource}=await import('./helpers/load-source.ts');
+ const user={email:'owner@example.invalid',role:'user'};
+ const handler=async(ws:any)=>{
+  const {default:run}=await loadSource('server/functions/manageInstantReplies/entry.ts',{
+   '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},
+   '../../shared/pilot.ts':{requestUser:async()=>user},
+   '../../shared/access.ts':{authorizeWorkspace:async()=>({workspace:await service.entities.Workspace.get(ws.id)})},
+   '../../shared/speech-prewarm.ts':{scheduleAnswerWarm:()=>{}},
+  });
+  return async(body:any)=>{const res=await run(new Request('https://engage.example/api/functions/manageInstantReplies',{method:'POST',body:JSON.stringify({workspaceId:ws.id,...body})}));return {status:res.status,data:await res.json()};};
+ };
+ const knowledgeWs=async(name:string)=>{const ws=await service.entities.Workspace.create({business_name:name,owner_email:user.email});
+  await service.entities.KnowledgeSource.create({workspace_id:ws.id,title:'Visiting us',type:'text',content:KNOWLEDGE,status:'ready',approved:true});return ws;};
+ const a=await knowledgeWs('Accept A'),b=await knowledgeWs('Accept B');
+ const gap=(ws:any,title:string)=>service.entities.ConversationProposal.create({workspace_id:ws.id,type:'quick_reply',status:'ready',title,canonical_intent:title,
+  proposed_answer:'Parking is available behind the shop on Bridge Street.',aliases:[],knowledge_refs:[],revision:1,audit:[]});
+ const mine=await gap(a,'Is there parking?'),theirs=await gap(b,'Where can I park?');
+ const callA=await handler(a);
+ const saved=await callA({action:'add',question:'Is there parking?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:mine.id});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const after=await service.entities.ConversationProposal.get(mine.id);
+ assert.equal(after.status,'accepted','the suggestion the reply was created from is accepted');
+ assert.equal(after.accepted_reply.answer,'Parking is available behind the shop on Bridge Street.');
+ assert.equal(after.revision,2);assert.equal(after.audit.at(-1).action,'accepted');
+ assert.equal(instantReplies(await service.entities.Workspace.get(a.id)).find((r:any)=>r.question==='Is there parking?')?.proposal_id,mine.id,'the reply records its suggestion');
+ assert.ok(!(await proposals.listProposals(service,a,{type:'quick_reply',status:'open'})).items.some((p:any)=>p.id===mine.id),'it no longer shows as open');
+ const cross=await callA({action:'add',question:'Where can I park nearby?',answer:'Parking is available behind the shop on Bridge Street.',proposalId:theirs.id});
+ assert.equal(cross.status,200,'the reply itself is saved');
+ assert.equal((await service.entities.ConversationProposal.get(theirs.id)).status,'ready','another workspace\'s suggestion is never changed');
+ const plain=await callA({action:'add',question:'Do you do alterations?',answer:'We offer alterations in our own workroom.'});
+ assert.equal(plain.status,200,'a reply written without a suggestion is saved as before');
+});

@@ -36,6 +36,8 @@ export function gapCreateHref(item, href) {
     const fix = item?.recommended_fix === 'flow' ? 'flow' : 'instant_reply';
     url.searchParams.set('section', fix === 'flow' ? 'flows' : 'instant');
     url.searchParams.set('gap_fix', fix);
+    // gap_id: the suggestion, so saving the reply from the Add instant reply form marks it accepted.
+    if (item?.id) url.searchParams.set('gap_id', String(item.id).slice(0, 80)); else url.searchParams.delete('gap_id');
     url.searchParams.set('gap_name', String(item?.title || item?.canonical_intent || '').slice(0, 80));
     url.searchParams.set('gap_q', String(item?.example_question || item?.canonical_intent || '').slice(0, 300));
     if (item?.proposed_answer) url.searchParams.set('gap_a', String(item.proposed_answer).slice(0, 800)); else url.searchParams.delete('gap_a');

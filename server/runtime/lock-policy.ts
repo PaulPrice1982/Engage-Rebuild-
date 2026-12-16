@@ -73,6 +73,9 @@ const VOICE_UNLOCKED=['edit','answer','transcript','status','start','ready','sto
 export function lockKeyFor(name:string,body:any,fallback:string){
  if(UNLOCKED.has(name))return null;
  if(name==='manageLiveVoice'&&VOICE_UNLOCKED.includes(body?.action))return null;
+ // Build 6.1 Build with AI: drafting a flow only reads approved knowledge and waits for the model (up to 60 s); it
+ // writes nothing, so it holds no transaction (the business saves the reviewed flow with the locked 'save').
+ if(name==='manageConversationWeb'&&body?.action==='draft_flow')return null;
  const workspace=String(body?.workspaceId||body?.key||'');
  const area=SCOPED[name];
  if(area){

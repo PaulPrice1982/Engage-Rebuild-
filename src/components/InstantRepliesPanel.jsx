@@ -53,8 +53,8 @@ function takeGapPrefill(fix){
  try{
   const url=new URL(globalThis.location.href);
   if(url.searchParams.get('gap_fix')!==fix)return null;
-  const out={name:url.searchParams.get('gap_name')||'',trigger:url.searchParams.get('gap_q')||'',response:url.searchParams.get('gap_a')||''};
-  for(const key of ['gap_fix','gap_name','gap_q','gap_a'])url.searchParams.delete(key);
+  const out={name:url.searchParams.get('gap_name')||'',trigger:url.searchParams.get('gap_q')||'',response:url.searchParams.get('gap_a')||'',id:url.searchParams.get('gap_id')||''};
+  for(const key of ['gap_fix','gap_name','gap_q','gap_a','gap_id'])url.searchParams.delete(key);
   globalThis.history?.replaceState?.(globalThis.history.state,'',url.pathname+url.search+url.hash);
   return out;
  }catch{return null;}
@@ -105,7 +105,7 @@ export default function InstantRepliesPanel({ workspace }) {
   // Create instant reply on a suggestion from another page arrives here with the question and answer filled in.
   useEffect(() => {
     const from = takeGapPrefill('instant_reply');
-    if (from) { setPrefill({ question: from.trigger, answer: from.response }); setTool('add'); }
+    if (from) { setPrefill({ question: from.trigger, answer: from.response, proposalId: from.id }); setTool('add'); }
   }, []);
 
   const act = async (action, payload, message) => {
@@ -314,7 +314,7 @@ export default function InstantRepliesPanel({ workspace }) {
           )}
         </section>
         <SuggestionsDrawer kind="quick_reply" open={suggestions} call={call} listAction="proposals" onClose={closeSuggestions}
-          onCreate={(item) => { setSuggestions(false); setPrefill({ question: item.canonical_intent || item.example_question || '', answer: item.proposed_answer || '' }); setTool('add'); }} />
+          onCreate={(item) => { setSuggestions(false); setPrefill({ question: item.canonical_intent || item.example_question || '', answer: item.proposed_answer || '', proposalId: item.id || '' }); setTool('add'); }} />
       </div>
       <QuickActions items={[
         { label: 'Add instant reply', detail: 'Write a question and its answer', icon: Plus, onClick: () => setTool('add'), disabled: working },

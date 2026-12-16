@@ -183,23 +183,62 @@ export function approvedSpeech(workspace:any,{opening='',callback=null,questions
  return out;
 }
 
+// 2026.12.16 voice speed: the wording a live call plays from recordings rather than through the model, most used first:
+// the holding lines, the opening, then the accepted instant replies (as approvedSpeech admits them). prewarmSpeech
+// records these first, so a call soon after a voice change already has them in the new voice.
+export function liveCallSpeech(workspace:any,{opening='',chunks=[]}:{opening?:string,chunks?:any[]}={}){
+ const out:string[]=[],seen=new Set<string>(),push=(text:any)=>add(out,seen,text);
+ for(const text of localHoldingLines())push(text);
+ push(opening);
+ const knowledge=(chunks||[]).map((chunk:any)=>String(chunk?.content||'')).join('\n');
+ for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&supportedNow(reply.answer,knowledge))push(reply.answer);
+ return out;
+}
+
 async function pool<T>(items:T[],limit:number,work:(item:T)=>Promise<void>){
  let next=0;await Promise.all(Array.from({length:Math.min(Math.max(1,limit),items.length)},async()=>{while(next<items.length){const item=items[next++];await work(item);}}));
 }
 
 // Synthesise approved wording that is not yet recorded, at bounded concurrency and up to the cap, and delete recorded
-// audio that is no longer approved (changed or withdrawn knowledge). voices: [{provider, model, voice, synthesise}].
+// audio that is no longer approved (changed or withdrawn knowledge). voices: [{provider, model, voice, synthesise}]
 // The manifest is written before synthesis so live sessions store only currently approved wording.
-export async function prewarmSpeech({store,workspace,texts,voices,cap=SPEECH_CACHE_CAP,concurrency=SPEECH_PREWARM_CONCURRENCY}:{store:SpeechStore,workspace:any,texts:string[],voices:(SpeechVoice&{synthesise:(text:string)=>Promise<any>})[],cap?:number,concurrency?:number}){
+// 2026.12.16 voice speed (a changed voice was slow for minutes, and slowest for voices only the realtime engine has):
+//  - The cap applies to each voice. It was shared, so a workspace whose call voice differs from its standard voice
+//    (ash, ballad and verse, which the standard speech list lacks) got half the recordings in its call voice, and the
+//    instant replies, listed last, were cut.
+//  - priority: wording a live call plays from recordings (the holding lines, the opening and the instant replies) is
+//    recorded first, in the first voice listed (the call voice), and the rest after. A new voice used to be recorded
+//    in list order with the instant replies last, about two minutes after the change.
+//  - The recordings of the last RETAINED_VOICES voices used before are kept while their wording is still approved,
+//    so choosing an earlier voice again is ready at once instead of being recorded again.
+export const RETAINED_VOICES=2;
+const voiceId=(voice:any)=>JSON.stringify([String(voice?.provider||''),String(voice?.model||''),String(voice?.voice||'')]);
+async function readVoiceHistory(store:SpeechStore,workspaceId:string):Promise<SpeechVoice[]>{
+ try{const bytes=await store.read(workspaceId,MANIFEST);const manifest=bytes?JSON.parse(bytes.toString('utf8')):{};
+  return [...(Array.isArray(manifest?.voices)?manifest.voices:[]),...(Array.isArray(manifest?.retained)?manifest.retained:[])].filter((v:any)=>v&&typeof v.provider==='string'&&typeof v.model==='string'&&typeof v.voice==='string').map((v:any)=>({provider:v.provider,model:v.model,voice:v.voice}));}
+ catch{return [];}
+}
+export async function prewarmSpeech({store,workspace,texts,voices,cap=SPEECH_CACHE_CAP,concurrency=SPEECH_PREWARM_CONCURRENCY,priority=[]}:{store:SpeechStore,workspace:any,texts:string[],voices:(SpeechVoice&{synthesise:(text:string)=>Promise<any>})[],cap?:number,concurrency?:number,priority?:string[]}){
  const workspaceId=checkWorkspace(workspaceIdOf(workspace));
- const entries:{key:string,text:string,voice:any}[]=[],keys=new Set<string>();
- for(const text of texts)for(const voice of voices){if(entries.length>=cap)break;const key=speechCacheKey(workspaceId,voice,text);if(!keys.has(key)){keys.add(key);entries.push({key,text,voice});}}
+ const entries:{key:string,text:string,voice:any,rank:number}[]=[],keys=new Set<string>(),perVoice=new Map<string,number>();
+ const ranks=new Map<string,number>();for(const voice of voices)if(!ranks.has(voiceId(voice)))ranks.set(voiceId(voice),ranks.size);
+ // Live-call wording that is approved comes first, so the cap never leaves it out; everything else keeps its order.
+ const first=new Map<string,number>();(priority||[]).forEach((text,index)=>{for(const segment of speechSegments(String(text||'')))if(!first.has(segment))first.set(segment,index);});
+ const approvedTexts=new Set(texts),ordered=[...[...first.keys()].filter(text=>approvedTexts.has(text)),...texts.filter(text=>!first.has(text))];
+ for(const text of ordered)for(const voice of voices){const id=voiceId(voice),count=perVoice.get(id)||0;if(count>=cap)continue;const key=speechCacheKey(workspaceId,voice,text);if(!keys.has(key)){keys.add(key);perVoice.set(id,count+1);entries.push({key,text,voice,rank:ranks.get(id)!});}}
  const report={approved:entries.length,synthesised:0,reused:0,removed:0,failed:0};
  if(!entries.length){const existing=await store.list(workspaceId);report.removed=existing.filter(name=>AUDIO.test(name)).length;if(existing.length)await store.remove(workspaceId);return report;}
- await store.write(workspaceId,MANIFEST,Buffer.from(JSON.stringify({version:SPEECH_CACHE_VERSION,keys:[...keys]})));
+ const current=[...new Map(voices.map(voice=>[voiceId(voice),{provider:voice.provider,model:voice.model,voice:voice.voice}])).values()];
+ const retained=[...new Map((await readVoiceHistory(store,workspaceId)).filter(voice=>!ranks.has(voiceId(voice))).map(voice=>[voiceId(voice),voice])).values()].slice(0,RETAINED_VOICES);
+ const kept=new Set<string>();
+ for(const voice of retained){let count=0;for(const text of ordered){if(count>=cap)break;const key=speechCacheKey(workspaceId,voice,text);if(!kept.has(key)){kept.add(key);count++;}}}
+ await store.write(workspaceId,MANIFEST,Buffer.from(JSON.stringify({version:SPEECH_CACHE_VERSION,keys:[...keys],voices:current,retained})));
  const present=new Set<string>();
- for(const name of await store.list(workspaceId)){const match=AUDIO.exec(name);if(!match)continue;if(keys.has(match[1]))present.add(match[1]);else{await store.remove(workspaceId,name);report.removed++;}}
- const missing=entries.filter(entry=>!present.has(entry.key));report.reused=entries.length-missing.length;
+ for(const name of await store.list(workspaceId)){const match=AUDIO.exec(name);if(!match)continue;if(keys.has(match[1]))present.add(match[1]);else if(!kept.has(match[1])){await store.remove(workspaceId,name);report.removed++;}}
+ const order=(entry:any)=>first.has(entry.text)?[0,entry.rank,first.get(entry.text)!]:[1,0,0];
+ const missing=entries.filter(entry=>!present.has(entry.key)).map((entry,index)=>({entry,index,order:order(entry)}))
+  .sort((a,b)=>a.order[0]-b.order[0]||a.order[1]-b.order[1]||a.order[2]-b.order[2]||a.index-b.index).map(item=>item.entry);
+ report.reused=entries.length-missing.length;
  await pool(missing,concurrency,async entry=>{
   try{
    const result=await entry.voice.synthesise(entry.text);

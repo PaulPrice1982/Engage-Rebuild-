@@ -21,6 +21,7 @@ const SAVABLE = ['new', 'update'];
 export const CSV_TEMPLATE = '/templates/instant-replies-template.csv';
 
 // initial: a suggestion's question and its answer from approved knowledge (Create instant reply), to check and save.
+// initial.proposalId is that suggestion; the server marks it accepted when the reply is saved, so it does not stay open.
 export function InstantReplyForm({ call, onSaved, onCancel, initial = null }) {
   const [question, setQuestion] = useState(() => String(initial?.question || ''));
   const [answer, setAnswer] = useState(() => String(initial?.answer || ''));
@@ -31,7 +32,7 @@ export function InstantReplyForm({ call, onSaved, onCancel, initial = null }) {
     setBusy(true);
     setError('');
     try {
-      const data = await call('add', { question: question.trim(), answer: answer.trim(), aliases: aliases.split('\n').map((line) => line.trim()).filter(Boolean) });
+      const data = await call('add', { question: question.trim(), answer: answer.trim(), aliases: aliases.split('\n').map((line) => line.trim()).filter(Boolean), ...(initial?.proposalId ? { proposalId: String(initial.proposalId) } : {}) });
       onSaved?.(data);
     } catch (err) {
       setError(readError(err));

@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Info,Lightbulb,Search,GitBranch,PlayCircle,FolderOpen,Upload,BookOpen} from 'lucide-react';
+import {Info,Lightbulb,Search,GitBranch,PlayCircle,FolderOpen,Upload,BookOpen,Sparkles} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 import RowMenu from '@/components/portal/RowMenu';
@@ -12,6 +12,8 @@ import {useRangeSelection} from '@/hooks/useRangeSelection';
 // The header actions row puts Suggested flows first, then Add a conversation, search and status. Below it sit the info
 // banner, whatever is open (the add form, the editor or the upload steps, passed in as `panel`), the list of
 // conversations and Quick actions. Nothing opens on a separate screen, so the list stays in view while editing.
+// Build 6.1 (Paul's feedback 16/12/2026): Build with AI sits beside Add a conversation, and Quick actions no longer repeat
+// the buttons in the header row (Suggested flows, Add a conversation); they keep only what the header does not offer.
 const BADGE={Live:'ep-badge ep-live',Draft:'ep-badge ep-review','Not published':'ep-badge ep-disabled'};
 
 // Add a conversation, inline. It replaces a browser prompt(), which embedded and preview browsers block or suppress
@@ -42,7 +44,7 @@ export function AddConversationForm({rows,busy,error,onCreate,onCancel,initial=n
  </form>;
 }
 
-export default function ConversationWebList({workspace,rows,revision,liveVersion,busy,dirty,suggestOpen,onSuggest,onAdd,onOpen,onSimulate,onSteps,onTranscripts,onHistory,onUpload,onTest,panel=null,openEntry='',knowledgeHref='?section=knowledge'}){
+export default function ConversationWebList({workspace,rows,revision,liveVersion,busy,dirty,suggestOpen,onSuggest,onAdd,onBuild=null,onOpen,onSimulate,onSteps,onTranscripts,onHistory,onUpload,onTest,panel=null,openEntry='',knowledgeHref='?section=knowledge'}){
  const [query,setQuery]=useState(''),[status,setStatus]=useState('all'),[month,setMonth]=useState(currentMonth()),[activity,setActivity]=useState('all');
  const [selected,setSelected]=useState([]),[showInfo,setShowInfo]=useState(true);
  const {hits}=useUsageHits(workspace.id,'flows',month);
@@ -57,6 +59,7 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
  return <section aria-label="Conversation Web list">
   <div className="ep-toolbar">
    <Button type="button" className={AMBER_BUTTON} disabled={busy} aria-expanded={!!suggestOpen} onClick={onSuggest}><Lightbulb className="mr-2 h-4 w-4"/>Suggested flows</Button>
+   {onBuild&&<Button type="button" variant="outline" disabled={busy} onClick={onBuild}><Sparkles className="mr-2 h-4 w-4"/>Build with AI</Button>}
    <Button type="button" variant="outline" disabled={busy} onClick={onAdd}><GitBranch className="mr-2 h-4 w-4"/>Add a conversation</Button>
    <label className="ep-search"><span className="sr-only">Search conversation web</span><Search aria-hidden="true"/>
     <input className="ep-field" type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search conversation web..."/>
@@ -79,7 +82,7 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
    <span className={chosen.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
    {chosen.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
   </div>}
-  {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Start from Suggested flows, add one yourself, or upload example conversations.'}</p>:
+  {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Start from Suggested flows, Build with AI, add one yourself, or upload example conversations.'}</p>:
    <ul aria-label="Conversations" className="ep-rows">{visible.map(row=>{const isChosen=chosen.includes(row.id),isOpen=!!openEntry&&row.entry===openEntry;return <li key={row.id} className="ep-row" data-selected={isChosen} data-open={isOpen||undefined}>
     <input type="checkbox" className="ep-check" aria-label={'Select '+row.label} checked={isChosen} {...range.input(row.id,visibleIds)}/>
     <div className="ep-row-copy"><strong>{row.label}</strong><p>{row.description}</p><HitsLine count={hits.get(row.id)}/></div>
@@ -90,14 +93,12 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
      </div>
     </div>
     <RowMenu label={'More actions for '+row.label} items={[
-     {label:'Show all steps',onSelect:()=>onSteps(row)},
+     {label:'Open the flowchart',onSelect:()=>onSteps(row)},
      {label:'Transcripts',onSelect:onTranscripts},
      {label:'Published versions',onSelect:onHistory},
     ]}/>
    </li>;})}</ul>}
   <QuickActions items={[
-   {label:'Suggested flows',detail:'Paths taken from your visitors’ conversations and the ones you uploaded. Open one to start a draft.',icon:Lightbulb,onClick:onSuggest,disabled:busy},
-   {label:'Add a conversation',detail:'Start a new route in your draft and open it in the editor.',icon:GitBranch,onClick:onAdd,disabled:busy},
    {label:'Upload example conversations',detail:'Turn conversations from a spreadsheet, Word or text file into draft journeys, then go live.',icon:Upload,onClick:onUpload},
    {label:'Test the Conversation Web',detail:'Try visitor messages against your draft. Nothing is booked or sent.',icon:PlayCircle,onClick:onTest},
    {label:'Knowledge',detail:'Add and approve the facts the assistant may state, on the Knowledge page.',icon:BookOpen,onClick:()=>{globalThis.location?.assign?.(knowledgeHref);}},
