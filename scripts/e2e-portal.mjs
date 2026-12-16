@@ -410,9 +410,10 @@ const PHASES=[
   await card.waitFor({timeout:15000}).catch(()=>{});
   await shot(page,'conversation-web-suggestion-drawer');
   if(proposal){
-   await card.getByRole('button',{name:'Open in editor'}).click();
+   // Since gaps v0.15 a flow proposal carries recommended_fix 'flow', so its button reads Create conversation flow (same openFlow).
+   await card.getByRole('button',{name:'Create conversation flow'}).click();
    const fromSuggestion=await until(async()=>/Showing 1 suggested flow/.test(await editor.innerText().catch(()=>'')),20000,'the suggestion in the editor').then(()=>true,()=>false);
-   check(fromSuggestion&&/Editing: /.test(await editor.innerText()),'Open in editor starts a draft from the suggestion, in the editor inside the page');
+   check(fromSuggestion&&/Editing: /.test(await editor.innerText()),'Create conversation flow starts a draft from the suggestion, in the editor inside the page');
    await shot(page,'conversation-web-draft-from-suggestion');
    const was=await web({action:'get'});
    await editor.getByRole('button',{name:'Save draft'}).click();
