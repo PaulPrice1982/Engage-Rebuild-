@@ -66,7 +66,7 @@ import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/li
 import {readVoiceConversation,voiceToolAllowed,FUNCTION_OFF_RESULT,functionsOffInstructions} from '../shared/voice-conversation-settings.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveConfirmsSpeech,liveNoiseReduction} from './live-brain-voice.ts';
 // Build 6.1.1: phones on their own loudspeaker confirm real words before the answer is stopped or a reply starts.
-import {isPhoneDevice,createSpeechConfirmGate,confirmedSpeech,PHONE_TURN} from '../shared/phone-voice.ts';
+import {isPhoneDevice,createSpeechConfirmGate,confirmedSpeech,PHONE_TURN,RESUME_AFTER_NOISE_INSTRUCTIONS} from '../shared/phone-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
 import {createLocalClips} from '../shared/local-voice-clips.ts';
@@ -580,7 +580,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    void entity('AgentUsage').update(usageRecord.id,{duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,last_seen_at:new Date().toISOString()}).catch(()=>{});},VOICE_CHECKPOINT_MS):null;
   (checkpoint as any)?.unref?.();
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
-  const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
+  // v0.103 (re-audit D): the instructions the voice session holds now (the start, then every session.update sent), so a
+  // phone's resume after a noise keeps the business's full instructions.
+  let sessionInstructions=String(liveSession.instructions??instructions);
+  const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN){socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));if(event?.type==='session.update'&&typeof event.session?.instructions==='string')sessionInstructions=event.session.instructions;}};
   // v0.7 (auditor B5): the form block reaches the call the moment booking_options opens a form, before Live's next words.
   const refreshInstructions=()=>sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});
   approvedChanged=()=>{if(!entry.closed){refreshInstructions();void clips.refresh(instantAnswers());void checkWeb().catch(()=>{});}};
@@ -760,10 +763,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // Build 6.1.1: the phone's speech confirm gate. Its decisions (numbers and reasons only, never words) are kept for the
   // ?voicedebug=1 readout. voiceConfirmedNow: the phone's browser heard sustained voice, not a touch, over the answer.
   const decisions:any[]=[];entry.voiceDecisions=decisions;
-  const gate=confirmsSpeech?createSpeechConfirmGate({deliver,send:sendProvider,prefixMs:Number(turnConfig.prefix_padding_ms)||0,silenceMs:Number(turnConfig.silence_duration_ms)||0,
+  const gate=confirmsSpeech?createSpeechConfirmGate({deliver,send:sendProvider,resumeInstructions:()=>sessionInstructions+'\n\n'+RESUME_AFTER_NOISE_INSTRUCTIONS,prefixMs:Number(turnConfig.prefix_padding_ms)||0,silenceMs:Number(turnConfig.silence_duration_ms)||0,
    onDecision:(decision)=>{decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:decision.outcome,reason:decision.reason,speech_ms:decision.speechMs});if(decisions.length>20)decisions.shift();}}):null;
   entry.closeGate=()=>gate?.close();
-  entry.voiceConfirmedNow=()=>{if(!gate||entry.closed)return;if(gate.confirmVoice()){decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:'barge_in',reason:'voice_on_phone',speech_ms:null});if(decisions.length>20)decisions.shift();}};
+  // v0.103 (re-audit E): after repeated resumes the stop is ignored ('ignored'), and the phone plays the answer on.
+  entry.voiceConfirmedNow=()=>{if(!gate||entry.closed)return;if(gate.limited){decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:'ignored',reason:'resume_limit',speech_ms:null});if(decisions.length>20)decisions.shift();return 'ignored';}if(gate.confirmVoice()){decisions.push({seq:decisions.length?decisions.at(-1).seq+1:1,outcome:'barge_in',reason:'voice_on_phone',speech_ms:null});if(decisions.length>20)decisions.shift();}};
   socket.on('message',(bytes:any)=>{let event:any;try{event=JSON.parse(bytes.toString());}catch{return;}if(event.type==='error'&&event.error?.type!=='invalid_request_error'){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.notify();}
    if(gate)gate.handle(event);else deliver(event);});
   // What the voice service says reaches the brain and the next-step messages here; on a phone, through the gate.

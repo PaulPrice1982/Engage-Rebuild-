@@ -251,7 +251,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // microphone check confirms voice over it; the server then cancels the reply and clears its audio.
   if(realtime&&result.confirmSpeech===true){phoneMode=true;
    const confirmVoice=()=>{if(closed||!lease)return;segment.confirmed=true;debug.log('voice over the answer: stopping it '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}));bargeMuted=true;if(player)player.muted=true;stopClips('visitor');stopHolding('visitor');playing=false;newWait();onVisitorSpeech?.();onState('listening');
-    void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).catch(()=>{});};
+    // v0.103 (re-audit E): after repeated resumes the server ignores the stop; the answer is unmuted and plays on.
+    void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,voiceConfirmed:true}).then(response=>{if(response?.data?.voiceStopIgnored===true&&bargeMuted&&!closed){bargeMuted=false;if(player)player.muted=false;playing=true;onState('speaking');debug.log('repeated noise: the answer plays on');}}).catch(()=>{});};
    touchGuard=(dependencies.createTouchGuard||createTouchGuard)({target:dependencies.touchTarget||globalThis});
    // v0.102 (re-audit): any tap during the call resumes the shared audio context if the phone suspended it.
    tapResume=(dependencies.resumeAudioOnTap||resumeAudioOnTap)({target:dependencies.touchTarget||globalThis});

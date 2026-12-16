@@ -39,8 +39,14 @@ export const BARGE_REPLY_MIN_MS=700;
 // v0.102 (re-audit): a segment whose transcript has not arrived this long after the end of speech is treated as failed,
 // so a lost transcription event cannot hold the turn (and the brain) for ever.
 export const TRANSCRIPT_RELEASE_MS=3000;
+// v0.103 (re-audit E): after this many resumes in one answer, or within RESUME_WINDOW_MS, the phone's voice check no
+// longer stops the answer until it ends; the transcript alone decides, so a TV or a child cannot cut it again and again.
+export const MAX_RESUMES=2;
+export const RESUME_WINDOW_MS=20000;
 // v0.102 (re-audit): the phone's microphone heard something loud enough to stop the answer (a door, a clap, a bark), but
-// no words came. The answer is picked up again instead of leaving silence. Sent as the response's instructions.
+// no words came. The answer is picked up again instead of leaving silence.
+// v0.103 (re-audit D): response.instructions replaces the session's instructions for that response, so the caller
+// passes resumeInstructions: the session's current instructions with this line added, never this line alone.
 export const RESUME_AFTER_NOISE_INSTRUCTIONS='You were interrupted by a noise, not by the visitor. Do not mention the noise. Briefly pick up your last answer from about where you stopped, without starting it again from the beginning.';
 const SHORT_ANSWERS=new Set(['yes','yeah','yep','yup','no','nope','ok','okay','sure','stop','wait','hello','hi','hey','pardon','sorry','what']);
 // Fillers and noises on their own are not a turn. Transcribers often write a noise as a bracketed tag ("[coughs]",
@@ -92,13 +98,16 @@ export function isPhoneDevice(device:any){
 // holding line, "listening", saving) happens for a tap. Every other event passes straight through.
 export type GateDecision={item:string,outcome:'reply'|'barge_in'|'dropped'|'resumed',reason:string,speechMs:number|null};
 export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=MIN_SPEECH_MS,now=Date.now,onDecision=(_d:GateDecision)=>{},
- releaseMs=TRANSCRIPT_RELEASE_MS,setTimer=(fn:()=>void,ms:number)=>{const t:any=setTimeout(fn,ms);t?.unref?.();return t;},clearTimer=(t:any)=>clearTimeout(t)}:{
+ resumeInstructions=()=>RESUME_AFTER_NOISE_INSTRUCTIONS,releaseMs=TRANSCRIPT_RELEASE_MS,setTimer=(fn:()=>void,ms:number)=>{const t:any=setTimeout(fn,ms);t?.unref?.();return t;},clearTimer=(t:any)=>clearTimeout(t)}:{
  deliver:(event:any)=>void,send:(event:any)=>void,prefixMs:number,silenceMs:number,minMs?:number,now?:()=>number,onDecision?:(decision:GateDecision)=>void,
- releaseMs?:number,setTimer?:(fn:()=>void,ms:number)=>any,clearTimer?:(timer:any)=>void}){
+ resumeInstructions?:()=>string,releaseMs?:number,setTimer?:(fn:()=>void,ms:number)=>any,clearTimer?:(timer:any)=>void}){
  type Held={key:string,itemId:string,events:any[],startedAt:number,stoppedAt?:number,audioStart?:number,audioEnd?:number,confirmed:boolean,bargedIn:boolean,timer?:any};
  const items=new Map<string,Held>();let current='',anon=0,audioPlaying=false,closed=false;const active=new Set<string>();
  // Segments released by the timer: a transcript that arrives for one later is ignored, so it is never answered twice.
  const released=new Set<string>();
+ // v0.103 (re-audit E): resumes in the answer now playing (streak, cleared when an answer plays to its end) and their times.
+ const resumes:number[]=[];let streak=0,lastDone='';
+ const limited=()=>streak>=MAX_RESUMES||resumes.filter(at=>now()-at<RESUME_WINDOW_MS).length>=MAX_RESUMES;
  const busy=()=>audioPlaying||active.size>0;
  const keyOf=(event:any)=>String(event?.item_id||'');
  const flush=(item:Held)=>{const events=item.events;item.events=[];for(const event of events)deliver(event);};
@@ -109,7 +118,8 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
  const remove=(item:Held)=>{item.events=[];if(item.itemId)send({type:'conversation.item.delete',item_id:item.itemId});};
  // v0.102 (re-audit): stopped by the phone's microphone, but no words. The noise is removed and the answer picked up.
  const resume=(item:Held,ms:number|null,reason:string)=>{remove(item);
-  send({type:'response.create',response:{metadata:{kind:'resume'},instructions:RESUME_AFTER_NOISE_INSTRUCTIONS}});
+  resumes.push(now());if(resumes.length>MAX_RESUMES*2)resumes.shift();streak++;
+  send({type:'response.create',response:{metadata:{kind:'resume'},instructions:resumeInstructions()}});
   onDecision({item:item.key,outcome:'resumed',reason,speechMs:ms});};
  // The decision for one finished segment. event is the transcript event (completed or failed), or null when the
  // release timer ran out with neither.
@@ -163,17 +173,21 @@ export function createSpeechConfirmGate({deliver,send,prefixMs,silenceMs,minMs=M
     // A reply in progress (Live's own, or a forced instant or guarded reply). Holding lines are out of band and the
     // brain stops them itself when the visitor speaks.
     case 'response.created':{const id=String(event.response?.id||'');if(id&&event.response?.metadata?.kind!=='holding')active.add(id);if(active.size>8)active.delete(active.values().next().value as string);break;}
-    case 'response.done':active.delete(String(event.response?.id||''));break;
+    case 'response.done':active.delete(String(event.response?.id||''));if(event.response?.metadata?.kind!=='holding')lastDone=String(event.response?.status||'');break;
     case 'output_audio_buffer.started':audioPlaying=true;break;
-    case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':audioPlaying=false;break;
+    // An answer that finished and played to its end clears the resume streak.
+    case 'output_audio_buffer.stopped':audioPlaying=false;if(lastDone==='completed')streak=0;break;
+    case 'output_audio_buffer.cleared':audioPlaying=false;break;
    }
    deliver(event);
   },
   // The phone's browser heard sustained voice (not a touch) while the assistant was speaking: the answer stops now
   // and the brain is told the visitor is speaking, without waiting for the transcript. Returns whether it acted.
-  confirmVoice(){const item=current?items.get(current):undefined;if(!item||item.confirmed)return false;
+  confirmVoice(){const item=current?items.get(current):undefined;if(!item||item.confirmed||limited())return false;
    item.confirmed=true;item.bargedIn=busy();if(item.bargedIn)stopAnswer();if(item.events.length)deliver(item.events.shift());return true;},
   get pending(){return items.size;},
+  // v0.103 (re-audit E): the voice check is being ignored after repeated resumes.
+  get limited(){return limited();},
   // v0.102 (re-audit): the call ended; no release timer may fire after it.
   close(){closed=true;for(const item of items.values())disarm(item);items.clear();},
  };

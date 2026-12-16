@@ -789,3 +789,28 @@ test('6.1.1 v0.102 (re-audit): a loud noise that stopped the answer resumes it; 
  const e=make();e.gate.handle({type:'input_audio_buffer.speech_started',item_id:'x',audio_start_ms:0});e.gate.handle({type:'input_audio_buffer.speech_stopped',item_id:'x',audio_end_ms:2000});
  assert.equal(timers.size,1);e.gate.close();assert.equal(timers.size,0);assert.equal(e.gate.pending,0);
 });
+
+import {MAX_RESUMES} from '../../server/shared/phone-voice.ts';
+test('6.1.1 v0.103 (re-audit D and E): the resume uses the caller\'s instructions at that moment; three noises in one answer give two resumes, then it plays through',()=>{
+ let clock=0,instructions='SESSION v1';const sent:any[]=[];
+ const gate=createSpeechConfirmGate({deliver:()=>{},send:e=>sent.push(e),prefixMs:400,silenceMs:650,now:()=>clock,setTimer:()=>0,clearTimer:()=>{},
+  resumeInstructions:()=>instructions+'\n\n'+RESUME_AFTER_NOISE_INSTRUCTIONS});
+ gate.handle({type:'response.created',response:{id:'a'}});gate.handle({type:'output_audio_buffer.started'});
+ const noise=(id:string)=>{clock+=2000;gate.handle({type:'input_audio_buffer.speech_started',item_id:id,audio_start_ms:clock});const stopped=gate.confirmVoice();
+  gate.handle({type:'input_audio_buffer.speech_stopped',item_id:id,audio_end_ms:clock+1400});gate.handle({type:'conversation.item.input_audio_transcription.completed',item_id:id,transcript:''});
+  return stopped;};
+ const resumes=()=>sent.filter(e=>e.response?.metadata?.kind==='resume'),cancels=()=>sent.filter(e=>e.type==='response.cancel').length;
+ assert.equal(noise('n1'),true);assert.equal(resumes()[0].response.instructions,'SESSION v1\n\n'+RESUME_AFTER_NOISE_INSTRUCTIONS);
+ instructions='SESSION v2';// a session.update since
+ gate.handle({type:'response.created',response:{id:'b'}});gate.handle({type:'output_audio_buffer.started'});
+ assert.equal(noise('n2'),true);assert.equal(resumes()[1].response.instructions,'SESSION v2\n\n'+RESUME_AFTER_NOISE_INSTRUCTIONS,'not a stale copy');
+ assert.equal(MAX_RESUMES,2);assert.equal(gate.limited,true);
+ gate.handle({type:'response.created',response:{id:'c'}});gate.handle({type:'output_audio_buffer.started'});
+ assert.equal(noise('n3'),false,'the third noise does not stop the answer');
+ assert.equal(cancels(),2,'no third cancel');assert.equal(resumes().length,2);
+ assert.deepEqual(sent.at(-1),{type:'conversation.item.delete',item_id:'n3'},'the noise is still removed');
+ // The answer plays to its end: the streak clears; after 20 s with no resume the voice check stops answers again.
+ gate.handle({type:'response.done',response:{id:'c',status:'completed'}});gate.handle({type:'output_audio_buffer.stopped'});
+ assert.equal(gate.limited,true,'still within 20 s of two resumes');clock+=20001;assert.equal(gate.limited,false);
+ gate.handle({type:'response.created',response:{id:'d'}});gate.handle({type:'output_audio_buffer.started'});assert.equal(noise('n4'),true);
+});

@@ -442,3 +442,14 @@ test('6.1.1 v0.102 (re-audit): the phone caption follows the server noise rule; 
  assert.ok(p.state.captions.some(c=>c[0]==='You'&&c[1]==='Okay.'),'a quick "okay" is still captioned');
  connection.close();assert.equal(removed,1);
 });
+
+test('6.1.1 v0.103 (re-audit E): when the server ignores the stop after repeated resumes, the phone unmutes and the answer plays on',async()=>{
+ const p=phoneFixture();const original=p.options.invoke;
+ p.options.invoke=async(name,body)=>{if(body.action==='status'&&body.voiceConfirmed===true){p.state.calls.push({name,body});return {data:{turns:[],voiceStopIgnored:true}};}return original(name,body);};
+ const connection=await connectLiveVoice(p.options,p.deps);
+ p.send({type:'session.created'});p.send({type:'output_audio_buffer.started'});
+ p.send({type:'input_audio_buffer.speech_started'});await tick(600);
+ assert.equal(p.confirmations(),1);
+ assert.equal(p.state.player.muted,false,'unmuted again: the answer plays on');assert.equal(p.state.phases.at(-1),'speaking');
+ connection.close();
+});
