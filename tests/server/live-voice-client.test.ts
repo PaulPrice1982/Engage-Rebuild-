@@ -332,3 +332,77 @@ test('6.1 sequencing: holding lines in one wait play one at a time, never repeat
   assert.equal(played.length,3,'No holding line with or after a reply clip');
  }finally{connection.close();}
 });
+
+// Build 6.1.1: phones. A tap, a scroll or noise does nothing on a phone; sustained voice over the answer stops it at once.
+import {createTouchGuard,createVoiceCheck,realWords as clientRealWords,createVoiceDebug} from '../../src/lib/phoneVoice.js';
+import {realWords as serverRealWords} from '../../server/shared/phone-voice.ts';
+test('6.1.1 touch guard: a touch, a scroll and the 300 ms after it count as touching; the microphone is never muted',()=>{
+ let clock=0;const listeners={};const target={addEventListener(name,fn){listeners[name]=fn;},removeEventListener(name){delete listeners[name];}};
+ const guard=createTouchGuard({target,now:()=>clock});
+ assert.equal(guard.active(),false);
+ listeners.touchstart();clock=5000;assert.equal(guard.active(),true,'finger down, however long');
+ listeners.touchend();clock=5299;assert.equal(guard.active(),true);clock=5300;assert.equal(guard.active(),false,'300 ms after');
+ listeners.scroll();clock=5500;assert.equal(guard.active(),true,'momentum scrolling');clock=5900;assert.equal(guard.active(),false);
+ listeners.pointerdown({pointerType:'mouse'});assert.equal(guard.active(),false,'a mouse is not a touch');
+ listeners.pointerdown({pointerType:'touch'});assert.equal(guard.active(),true);listeners.pointerup({pointerType:'touch'});clock=6300;assert.equal(guard.active(),false);
+ guard.dispose();assert.deepEqual(Object.keys(listeners),[]);
+});
+test('6.1.1 voice check: sustained voice confirms; a tap, or voice under a touch or scroll, does not',()=>{
+ const run=({levels,touching=()=>false})=>{let frames=null,i=0,confirmed=0,ignored='';
+  const check=createVoiceCheck({level:()=>levels(i++),guard:{active:()=>touching(i)},onConfirm:()=>confirmed++,onIgnore:reason=>{ignored=reason;},schedule:fn=>{frames=fn;return 1;},cancel:()=>{frames=null;}});
+  for(let n=0;n<10;n++)check.idle();check.start();while(frames)frames();return {confirmed,ignored,last:check.last};};
+ assert.equal(run({levels:n=>n>=10?0.12:0.003}).confirmed,1,'voice for 300 ms');
+ const tap=run({levels:n=>n>=10&&n<13?0.5:0.003});assert.equal(tap.confirmed,0);assert.equal(tap.ignored,'short');
+ const scroll=run({levels:n=>n>=10?0.12:0.003,touching:()=>true});assert.equal(scroll.confirmed,0);assert.equal(scroll.ignored,'touch','rustle under a finger is ignored');
+ assert.equal(run({levels:n=>n>=10?0.01:0.003}).confirmed,0,'quiet room noise is under the level');
+});
+test('6.1.1 the browser and the server agree on what real words are',()=>{
+ for(const text of ['','.','[tapping]','(coughs)','Mm.','mm-hm','Um, uh','Yes','Thank you.','Do you have it in ivory?','Ah','hmm hello'])assert.equal(clientRealWords(text),serverRealWords(text),JSON.stringify(text));
+});
+test('6.1.1 the debug readout is off unless the page asks for it, and holds no words',()=>{
+ assert.equal(createVoiceDebug({enabled:false}).enabled,false);
+ const appended=[];const doc={createElement:()=>({style:{},setAttribute(){},textContent:''}),querySelector:()=>null,body:{appendChild:el=>appended.push(el)}};
+ const debug=createVoiceDebug({enabled:true,document:doc,now:()=>1500});debug.log('speech started');assert.equal(appended.length,1);assert.match(appended[0].textContent,/speech started/);
+});
+function phoneFixture({playing=true,level=()=>0.15,touching=false}={}){
+ const {state,deps,options}=fixture(),original=options.invoke;
+ options.voiceProvider='openai-realtime';
+ options.invoke=async(name,body)=>{if(body.action==='status'&&body.voiceConfirmed!==true)return {data:{turns:[]}};const result=await original(name,body);if(body.action==='start'){result.data.voiceProvider='openai-realtime';result.data.confirmSpeech=true;}return result;};
+ const listeners={};
+ deps.createMicLevel=()=>({level,dispose(){}});
+ deps.createTouchGuard=()=>({active:()=>touching,dispose(){}});
+ deps.createVoiceDebug=()=>({enabled:false,log(){},close(){}});
+ deps.formFactorOf=()=>'phone';
+ const send=event=>state.peer.channel.onmessage({data:JSON.stringify(event)});
+ return {state,deps,options,send,listeners,playing,confirmations:()=>state.calls.filter(c=>c.body?.voiceConfirmed===true).length};
+}
+test('6.1.1 phone: a tap while the assistant speaks changes nothing; sustained voice mutes the answer at once and tells the server',async()=>{
+ const p=phoneFixture({level:()=>0.002});
+ const connection=await connectLiveVoice(p.options,p.deps);
+ const start=p.state.calls.find(c=>c.body?.action==='start');assert.equal(start.body.device.formFactor,'phone');
+ p.send({type:'session.created'});p.send({type:'output_audio_buffer.started'});
+ const phases=p.state.phases.length;
+ p.send({type:'input_audio_buffer.speech_started'});await tick(1000);
+ assert.equal(p.confirmations(),0,'a tap: nothing sent');assert.equal(p.state.player.muted,false,'the answer keeps playing');
+ assert.deepEqual(p.state.phases.slice(phases),[],'no "listening" for a tap');
+ p.send({type:'input_audio_buffer.speech_stopped'});
+ p.send({type:'conversation.item.input_audio_transcription.completed',item_id:'i1',transcript:'(tapping)'});
+ assert.equal(p.state.captions.some(c=>c[0]==='You'),false,'no caption for noise');
+ connection.close();
+});
+test('6.1.1 phone: voice over the answer stops it at once; under a touch it does not; words get a caption',async()=>{
+ const p=phoneFixture();
+ const connection=await connectLiveVoice(p.options,p.deps);
+ p.send({type:'session.created'});p.send({type:'output_audio_buffer.started'});
+ p.send({type:'input_audio_buffer.speech_started'});await tick(600);
+ assert.equal(p.confirmations(),1,'the server is told');assert.equal(p.state.player.muted,true,'silenced here at once');
+ assert.equal(p.state.phases.at(-1),'listening');
+ p.send({type:'output_audio_buffer.cleared'});assert.equal(p.state.player.muted,false,'ready for the reply');
+ p.send({type:'conversation.item.input_audio_transcription.completed',item_id:'i2',transcript:'What about a size 16?'});
+ assert.ok(p.state.captions.some(c=>c[0]==='You'&&c[1]==='What about a size 16?'));
+ connection.close();
+ const t=phoneFixture({touching:true});const c2=await connectLiveVoice(t.options,t.deps);
+ t.send({type:'session.created'});t.send({type:'output_audio_buffer.started'});t.send({type:'input_audio_buffer.speech_started'});await tick(1000);
+ assert.equal(t.confirmations(),0,'scrolling while the assistant talks is not an interruption');assert.equal(t.state.player.muted,false);
+ c2.close();
+});

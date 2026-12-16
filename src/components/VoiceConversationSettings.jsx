@@ -55,7 +55,7 @@ export default function VoiceConversationSettings({workspace}){
    <select name="mode" value={form.mode} disabled={readOnly} onChange={e=>set('mode',e.target.value)} className="h-11 w-full rounded-md border bg-background px-3" aria-describedby="vc-mode-help">
     {data.modes.map(value=><option key={value} value={value}>{MODE_LABELS[value]||value}</option>)}
    </select>
-   <span id="vc-mode-help" className="block text-xs text-muted-foreground">Recommended uses pause based detection on loudspeakers (phones, tablets and computers) and meaning based detection on headsets. Pause based waits for a set silence. Meaning based listens for a finished sentence.</span>
+   <span id="vc-mode-help" className="block text-xs text-muted-foreground">Recommended uses pause based detection on loudspeakers (phones, tablets and computers) and meaning based detection on headsets. Pause based waits for a set silence. Meaning based listens for a finished sentence. On Recommended, a phone on its own speaker ignores taps, scrolling and short noises, and stops talking only when the visitor really speaks; it uses threshold 0.8 and 400 ms padding unless you set your own.</span>
   </label>
   <div className="grid gap-4 sm:grid-cols-2">
    {number('threshold','Threshold','How loud speech must be to count. Raise it in a noisy room.',limits.threshold,{disabled:!serverVad})}

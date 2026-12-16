@@ -40,6 +40,25 @@ export function classifyAudioDevice({mobile=false,tablet=false,input='',output='
  if(labels.some(label=>label&&BUILT_IN.test(label)))return 'desktop';
  return 'default';
 }
+// Build 6.1.1: phone, tablet or desktop, for the phone voice profile (server/shared/phone-voice.ts). Only a phone changes
+// anything; a tablet or computer is treated exactly as before. In order:
+// - a touch screen whose shorter side is under 600 CSS pixels is a phone (this also catches an iPhone or Android phone
+//   set to "Request desktop website", which reports a computer's user agent);
+// - an iPad (including iPadOS Safari's Macintosh user agent with touch) or a Kindle or other named tablet is a tablet;
+// - an iPhone or iPod is a phone; Android with "Mobile" in its user agent is a phone, Android without it (or whose
+//   client hints say it is not mobile, or Firefox's "Tablet" token) a tablet;
+// - a browser that reports itself as mobile (client hints or "Mobi") is a phone; anything else is a desktop.
+/** @param {any} [nav] @param {any} [screen] */
+export function formFactorOf(nav={},screen=undefined){
+ const ua=String(nav?.userAgent||''),touch=Number(nav?.maxTouchPoints)>0;
+ const shortSide=Math.min(Number(screen?.width)||0,Number(screen?.height)||0);
+ if(touch&&shortSide>0&&shortSide<600)return 'phone';
+ if(isIPad(nav)||/\bTablet\b|PlayBook|Silk|Kindle/i.test(ua))return 'tablet';
+ if(/iPhone|iPod/.test(ua))return 'phone';
+ if(/Android/i.test(ua))return /Mobile/i.test(ua)&&nav?.userAgentData?.mobile!==false?'phone':'tablet';
+ if(nav?.userAgentData?.mobile===true||/Mobi|Windows Phone/i.test(ua))return 'phone';
+ return 'desktop';
+}
 export async function describeDevice(dependencies={}){
  const nav=dependencies.navigator||globalThis.navigator||{};
  const tablet=isIPad(nav);
