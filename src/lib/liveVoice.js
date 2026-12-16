@@ -97,7 +97,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  // Build 6.1.1: the phone voice profile (phoneVoice.js), on only when the server says this call confirms speech (a phone
  // on its own loudspeaker). debug: the ?voicedebug=1 readout, off unless the page address asks for it.
  const debug=realtime?(dependencies.createVoiceDebug||createVoiceDebug)():{enabled:false,log(){},close(){}};
- let phoneMode=false,touchGuard=null,micLevel=null,voiceCheck=null,floorTimer=null,bargeMuted=false,decisionAfter=0;
+ let phoneMode=false,regionalPhone=false,touchGuard=null,micLevel=null,voiceCheck=null,floorTimer=null,bargeMuted=false,decisionAfter=0;
  const hooks=voiceHooks(dependencies);if(debug.enabled){const clipHook=hooks.clip;hooks.clip=(kind,state,reason='')=>{debug.log('clip '+kind+' '+state+(reason?' ('+reason+')':''));clipHook(kind,state,reason);};}
  let holdingClips=null,holdingPlayer=null,makeHoldingPlayer=null,cueAfter=0,visitorSpeaking=false,nativePlaying=false;
  // holdingFailed: a holding clip could not be played (missing, undecodable or blocked). The server is told at once and
@@ -219,7 +219,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    }
    if(event.type==='session.started'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');greet();}
    if(event.type==='error'){fail('Live voice is unavailable. Please try again or type your question.');return;}
-   if(event.type==='session.input_transcript.delta'){if(String(event.delta||'').trim())stopForVisitor();onCaption('You',event.delta||'',true);}
+   // v0.122: on a regional phone call only words stop the reply, not a transcribed tap or filler (phoneVoice.js realWords).
+   if(event.type==='session.input_transcript.delta'){if(regionalPhone?realWords(event.delta):String(event.delta||'').trim())stopForVisitor();onCaption('You',event.delta||'',true);}
    // Never expose the live model's unverified speech or transcript. Spoken
    // answers and captions come only from the trusted application commentary.
   };
@@ -254,7 +255,22 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    micLevel=(dependencies.createMicLevel||createMicLevel)(stream,dependencies);
    voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:confirmVoice,onIgnore:reason=>debug.log('not an interruption ('+reason+') '+JSON.stringify({...(voiceCheck?.last||{}),audio:micLevel?.state||'none'}))}):null;
    if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);debug.log('microphone check '+(micLevel?'on, audio '+micLevel.state:'unavailable: waiting for words'));}
-  if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
+  // v0.122: a regional (GPT-Live) call on a phone. GPT-Live does its own listening, so the server's phone profile and
+  // confirm flag never reach it, and its replies can only be heard as clips. What does apply is the client check: sound
+  // over a reply stops it only when the microphone check confirms voice outside a touch or scroll (phoneVoice.js), not on
+  // the first loud sound. Without audio analysis, a touch or scroll alone is ignored.
+  regionalPhone=regional&&device.formFactor==='phone';
+  if(regionalPhone){
+   touchGuard=(dependencies.createTouchGuard||createTouchGuard)({target:dependencies.touchTarget||globalThis});
+   micLevel=(dependencies.createMicLevel||createMicLevel)(stream,dependencies);
+   voiceCheck=micLevel?createVoiceCheck({level:()=>micLevel.level(),guard:touchGuard,onConfirm:()=>{if(closed)return;debug.log('voice over the answer: stopping it '+JSON.stringify(voiceCheck?.last||{}));stopForVisitor();onVisitorSpeech?.();},
+    onIgnore:reason=>{debug.log('not an interruption ('+reason+') '+JSON.stringify(voiceCheck?.last||{}));if(playing&&!closed)onset?.start();}}):null;
+   if(voiceCheck)floorTimer=setInterval(()=>voiceCheck?.idle(),100);debug.log('regional phone: microphone check '+(micLevel?'on':'unavailable: touch guard only'));}
+  const onSpeech=()=>{
+   if(regionalPhone&&voiceCheck){voiceCheck.start();return;}
+   if(regionalPhone&&touchGuard?.active()){debug.log('not an interruption (touch)');if(playing&&!closed)onset?.start();return;}
+   stopForVisitor();onVisitorSpeech?.();};
+  if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech},dependencies);
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.
   const ownPlayback=muted=>{if(realtime&&player)player.muted=muted;};

@@ -417,3 +417,46 @@ test('6.1.1 v0.101 (audit): a lost touch end cannot latch the guard; leaving the
  assert.equal(made,1);assert.equal(meter.state,'running');assert.ok(Math.abs(meter.level()-0.1)<1e-6);
  meter.dispose();assert.deepEqual(nodes,['source','analyser']);assert.equal(made,1,'the shared context is not closed');
 });
+// v0.122: a regional (GPT-Live) call. GPT-Live does its own listening, so the server's phone profile never reaches it and
+// the start reply carries no confirm flag. On a phone the browser still decides: a tap, a scroll, a short noise or a
+// transcribed filler does not stop the reply; sustained voice outside a touch, or real words, does. Elsewhere as before.
+function regionalFixture({formFactor='phone',level=()=>0.15,touching=false}={}){
+ const {state,deps,options}=fixture(),original=options.invoke;let interrupts=0,onSpeech=null,onsetStarts=0;
+ options.voiceProvider='openai-gpt-live';
+ options.invoke=async(name,body)=>{if(body.action==='start'){const result=await original(name,body);result.data.voiceProvider='openai-gpt-live';return result;}
+  if(body.action==='status')return {data:{turns:[],audioGeneration:1,audioClips:[{seq:1,generation:1,audio:'SUQz',text:'Our veils start at £150.'}]}};return {data:{turns:[]}};};
+ deps.createClipPlayer=callbacks=>({enqueue:clip=>callbacks.onStart(clip.text),interrupt(){interrupts++;return true;},close(){}});
+ deps.createSpeechOnset=(_stream,callbacks)=>{onSpeech=callbacks.onSpeech;return {start(){onsetStarts++;},stop(){},dispose(){},supported:true};};
+ deps.createMicLevel=()=>({level,dispose(){},state:'running'});
+ deps.createTouchGuard=()=>({active:()=>touching,dispose(){}});
+ deps.formFactorOf=()=>formFactor;
+ const send=event=>state.peer.channel.onmessage({data:JSON.stringify(event)});
+ return {state,deps,options,send,speech:()=>onSpeech(),interrupts:()=>interrupts,onsetStarts:()=>onsetStarts};
+}
+test('v0.122 regional voice on a phone: a tap, a short noise or a filler leaves the reply playing; sustained voice or words stop it',async()=>{
+ const p=regionalFixture({level:()=>0.002});
+ const connection=await connectLiveVoice(p.options,p.deps);
+ try{
+  assert.equal(p.state.calls.find(c=>c.body?.action==='start').body.device.formFactor,'phone');
+  await tick(550);const starts=p.onsetStarts(),before=p.interrupts();assert.ok(starts>=1,'the reply is playing and listened over');
+  p.speech();await tick(1100);
+  assert.equal(p.interrupts(),before,'a short or quiet sound is not an interruption');assert.ok(p.onsetStarts()>starts,'listening again for the visitor');
+  p.send({type:'session.input_transcript.delta',delta:'(tapping)'});p.send({type:'session.input_transcript.delta',delta:'Mm.'});
+  assert.equal(p.interrupts(),before,'a transcribed tap or filler does not stop it');
+  p.send({type:'session.input_transcript.delta',delta:'Actually'});assert.equal(p.interrupts(),before+1,'words stop it at once');
+ }finally{connection.close();}
+ const v=regionalFixture();const c2=await connectLiveVoice(v.options,v.deps);
+ try{await tick(550);const before=v.interrupts();v.speech();await tick(600);assert.equal(v.interrupts(),before+1,'sustained voice over the reply stops it without waiting for words');}
+ finally{c2.close();}
+ const t=regionalFixture({touching:true});const c3=await connectLiveVoice(t.options,t.deps);
+ try{await tick(550);const before=t.interrupts();t.speech();await tick(1100);assert.equal(t.interrupts(),before,'voice-level sound under a touch or scroll is not an interruption');}
+ finally{c3.close();}
+});
+test('v0.122 regional voice on a tablet or computer: unchanged, the first sound over the reply stops it',async()=>{
+ const p=regionalFixture({formFactor:'tablet'});
+ const connection=await connectLiveVoice(p.options,p.deps);
+ try{await tick(550);const before=p.interrupts();
+  p.speech();assert.equal(p.interrupts(),before+1);
+  p.send({type:'session.input_transcript.delta',delta:'Mm.'});assert.equal(p.interrupts(),before+2,'any transcript stops it, as before');}
+ finally{connection.close();}
+});

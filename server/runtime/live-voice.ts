@@ -222,7 +222,10 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  if(liveEnabled&&!regional)return openLiveBrainSession(req,body,auth,conversation,dependencies,reservation);
  const realtime=!regional&&body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
  const eleven=!regional&&!realtime&&auth.workspace.voice_provider==='elevenlabs';if(eleven)await (dependencies.validateElevenVoice||validateElevenVoice)(auth.workspace);
- const upstream=dependencies.fetch||fetch,Socket=dependencies.Socket||WebSocket;
+ // v0.122: tests can stand in for GPT-Live on a regional call (never in production), so a regional voice turn is proven
+ // end to end through the real conversation path.
+ const regionalTest=regional?testTransport():null;
+ const upstream=dependencies.fetch||regionalTest?.fetch||fetch,Socket=dependencies.Socket||regionalTest?.Socket||WebSocket;
  const behaviour=await readAssistantBehaviour({entities:{BDConfigVersion:entity('BDConfigVersion')}},auth.workspace);
  const requestOpening=conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)?formQuestion(conversation.voice_form):'';
  // CH06: voice started part-way through a conversation continues it instead of greeting again.
@@ -303,7 +306,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   const withNativeClaims=(exact:any)=>claimRenderer?nativeClaimSpeech({fallback:exact,transcribe:claimTranscriber,verify:verifyMode(auth.workspace),stats:entry.nativeClaimStats,
    render:async(text:string,signal?:AbortSignal)=>{const result=await claimRenderer.render(text,signal);void dbContext.run(undefined,()=>recordSpeechUsage(usageService,auth.workspace,'openai',BRIDAL_REALTIME_MODEL,'speech',{characters_submitted:Array.from(text).length})).catch(()=>console.error('Claim render usage failed.'));return result;}}):exact;
   // Recommendation 1: approved wording already recorded in this voice plays from the speech cache.
-  const regionalSpeech=regional?(dependencies.regionalVoiceSpeech||regionalVoiceSpeech)(usageService,auth.workspace,regional.value,auth.apiKey):null;
+  const regionalSpeech=regional?(dependencies.regionalVoiceSpeech||regionalTest?.regionalVoiceSpeech||regionalVoiceSpeech)(usageService,auth.workspace,regional.value,auth.apiKey):null;
   entry.speech=createApplicationVoiceOutput({speak:regionalSpeech||liveSpeechCache(auth.workspace,{realtime,eleven,nativeClaims,store:dependencies.speechCacheStore})(withNativeClaims(dependencies.applicationSpeech||(eleven?((text,signal)=>dbContext.run(undefined,async()=>{const result=await (dependencies.elevenSpeech||elevenSpeech)(text,auth.workspace,{signal});if(dependencies.recordSpeechUsage)await dependencies.recordSpeechUsage(auth.workspace,auth.workspace.elevenlabs_model,text.length);else await recordElevenUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,auth.workspace.elevenlabs_model,text.length);return result;})):(async (text,signal)=>{
    const settings=validateAI(tenantAI(auth.workspace));
    const instructions='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
