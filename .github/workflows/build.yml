@@ -39,7 +39,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The speed gate (tests/server/responsiveness.test.ts, via scripts/latency-bench.ts) drives a real Chromium. Its
+      # default path is the dev container's; on GitHub's ubuntu runner use the Google Chrome the image already has.
       - run: pnpm test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
       - run: pnpm test:workflows
       - run: pnpm lint
       - run: pnpm typecheck
